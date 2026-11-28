@@ -1,0 +1,148 @@
+# Rustcord's egui fork
+
+Source: GitHub `emilk/egui`, commit `c61b45f6570465f6445d6fc4251d1395db440223` (egui 0.37.0
+plus unreleased `main`), MIT OR Apache-2.0. Each crate directory is the output of
+`cargo package --no-verify` for that crate after applying `patches/` on top of that commit:
+it keeps upstream sources, the original manifest (`Cargo.toml.orig`) and both license files.
+The packaged manifests point their egui-family dependencies at the same git revision as the
+Rustcord workspace, and the root `[patch."https://github.com/emilk/egui"]` table maps the six
+vendored crates here, so Cargo resolves one copy of each. Unpatched egui crates (`emath`,
+`ecolor`, `epaint_default_fonts`, `egui_glow`) still come from the pinned git revision.
+Rustcord's workspace `Cargo.lock` controls resolution.
+
+## Patch series
+
+`patches/` holds the series as `git format-patch` output, in application order. Upstream pull
+requests are squashed from the PR head that was reviewed; all of them are unmerged upstream
+(Preview) and may change before they land.
+
+| Patch | Upstream | Crates | Effect |
+| --- | --- | --- | --- |
+| 0001 | [#8849](https://github.com/emilk/egui/pull/8849) | `egui_system_font_provider` | System fallback also finds fullwidth forms and CJK punctuation (Unicode script `Common`). |
+| 0002 | [#8804](https://github.com/emilk/egui/pull/8804) | `epaint` | Fallback-font glyphs (CJK, emoji) sit on the row's shared baseline instead of their own face's. |
+| 0003 | [#8768](https://github.com/emilk/egui/pull/8768) | `egui`, `eframe` | `App::repaint_on_window_event`/`repaint_on_device_event` and `RawInput::repaint_on_pointer_move` let an app skip motion-only repaints. Rustcord declines repaints for raw device motion only. |
+| 0004 | [#8775](https://github.com/emilk/egui/pull/8775) | `egui` | Dragging an `egui::Window` title bar no longer accumulates rounding drift. |
+| 0005 | [#8710](https://github.com/emilk/egui/pull/8710) | `egui-winit` | Mouse buttons are not dropped after `CursorLeft` (Windows reports it when another window appears over the pointer). |
+| 0006 | [#8764](https://github.com/emilk/egui/pull/8764) | `egui` | A click elsewhere takes focus from a widget only when that widget is shown. |
+| 0007 | [#8801](https://github.com/emilk/egui/pull/8801) | `egui-wgpu` | `SurfaceConfig::pre_present_notify` (default on, unchanged behavior) can be turned off for immediate viewports on Wayland. Rustcord keeps the default. |
+| 0008 | Rustcord | `egui-winit` | Windows drag repaints and Wayland image paste, described below. |
+| 0009 | Rustcord | `epaint` | Opt-in RTL shaping metadata for logical message layout, described below. |
+| 0010 | [#8774](https://github.com/emilk/egui/pull/8774) | `epaint` | Invisible shapes between two images on the same texture no longer split their draw batch. |
+| 0011 | [#8732](https://github.com/emilk/egui/pull/8732) | `eframe`, `egui-winit` | Every native window gets the app's initial light/dark theme before it is first shown. Supersedes #8730. |
+| 0012 | [#8737](https://github.com/emilk/egui/pull/8737) | `eframe` | A root window built with `with_visible(false)` stays hidden after the first frame. Rustcord's root is not built hidden. |
+| 0013 | [#8785](https://github.com/emilk/egui/pull/8785) | `egui` | The AccessKit root window node is named after the viewport title. |
+| 0014 | [#8810](https://github.com/emilk/egui/pull/8810) | `eframe` | Child viewports get their own AccessKit adapter. |
+| 0015 | [#8799](https://github.com/emilk/egui/pull/8799) | `egui` | Resizing a panel below its content's minimum no longer shrinks its clip rect past that minimum. |
+| 0016 | [#8705](https://github.com/emilk/egui/pull/8705) | `egui` | Explicitly sized widgets keep their size in sizing passes, so a bottom-pivoted `Area` no longer jumps on its first frame. The PR's demo snapshot image is not carried. |
+| 0017 | [#8722](https://github.com/emilk/egui/pull/8722) | `egui`, `egui-winit`, `eframe` | Native and web key events keep keypad Enter's physical key; the logical key stays `Key::Enter`. |
+| 0018 | [#8766](https://github.com/emilk/egui/pull/8766) | `egui` | On macOS, Control-click is a secondary click. Rustcord's chat selection plugin already did this for its own input; both agree. |
+| 0019 | [#5180](https://github.com/emilk/egui/pull/5180) | `egui` | Right-clicking a `TextEdit` keeps its cursor and selection (completed by 0022). |
+| 0020 | [#8734](https://github.com/emilk/egui/pull/8734) | `egui` | A `ScrollArea` that cannot scroll on an axis passes that axis's scroll target to its parent. |
+| 0021 | [#8814](https://github.com/emilk/egui/pull/8814) | `egui` | Requesting focus for the widget that already has it no longer interrupts IME composition. |
+| 0022 | Rustcord | `egui` | Fixes 0019 for a right-click whose press and release arrive in one pass: it checked the button's state after the pass, so the cursor still moved. Adds `tests/text_edit_right_click.rs`; suggest upstream on #5180. |
+| 0023 | Rustcord | `epaint`, `egui_system_font_provider` | Emoji-presentation clusters (🆕, or ♾ with U+FE0F) use a face that draws them in color instead of an earlier text font's plain glyph, and the system font provider asks for the emoji font first. Text presentation is unchanged. |
+| 0024 | [#8698](https://github.com/emilk/egui/pull/8698) | `epaint`, `egui` | Right-to-left runs get one glyph per char instead of `2n - 1`, so editor cursors stay inside the text (End then Ctrl+ArrowLeft in Arabic text no longer overflows). Merged with 0009's direction override, and ported to harfrust 0.15's in-place `Buffer`, which the PR head predates. |
+| 0025 | Rustcord | `epaint` | Laying out a multi-paragraph job one paragraph at a time keeps an empty first section, which carries `Label`'s wrap indentation, so text continuing a line after an inline widget (a heading after a channel chip) is no longer painted over that line. |
+| 0026 | Rustcord | `epaint` | The glyph atlas starts over once it outgrows 16 MiB, described below. |
+| 0027 | Rustcord | `egui` | Opt-in `SelectionOrder` keeps a label selection whose ends scroll out of a virtualized list, described below. |
+
+## Rustcord patch: RTL shaping metadata
+
+`FontsView::layout_single_line_with_clusters` shapes one already bidi-ordered visual line with
+an explicit direction per section and returns the galley plus each native shaping cluster's
+UTF-8 source range and advance rect. Rustcord (`crates/ui/src/rtl.rs`) does bounded logical line
+breaking and per-line Unicode bidi ordering, then uses that cluster map for painting, hit
+testing and logical selection/copy. The single-line path skips upstream's ascending-only
+continuation-glyph bookkeeping, which misplaces RTL clusters. `FontsView::layout_generation`
+is a process-wide counter that changes whenever fonts are rebuilt or native galleys are
+invalidated (including atlas resets), so Rustcord's bounded layout cache never reuses meshes with
+stale atlas UVs. Default `LayoutJob` layout is unchanged. The direction override is set on
+harfrust 0.15's in-place `Buffer` (upstream #8874). Remove this patch when upstream exposes
+equivalent direction and cluster-mapping APIs with correct wrapped bidi layout. It does not
+provide bidirectional `TextEdit`, IME or screen-reader parity.
+
+## Rustcord patch: glyph atlas byte budget
+
+Upstream starts the shared glyph atlas over only when 80% of its rows are used. Its width is
+`max_texture_side` (8192 with egui-wgpu's limits), so it could hold 256 MiB in RAM plus the same
+texture on the GPU before that, mostly glyphs from text no longer shown. An installed Rustcord had
+grown it to 8192×512 (16 MiB each side) after 23 hours. `Fonts::begin_pass` now also starts it
+over past 16 MiB, at most once per 600 passes since the previous clear. Text that outgrows the
+budget again within that wait doubles the next wait (up to 4,800 passes) instead of being
+rasterized again every few passes; a clear that holds for a whole wait restores 600. The wait
+counts passes, not time: an app that stops painting keeps its atlas until it paints again,
+and a session painting once a second may keep an oversized atlas for up to 80 minutes. Clears bump
+`layout_generation` and empty the galley caches like the existing reset, so caches outside egui
+that keep galleys must key on `layout_generation` (Rustcord's composer and RTL caches do).
+
+Limit: a clear runs at any viewport's `begin_pass`. An immediate viewport opened in the middle of
+its parent's pass could clear the atlas under the parent's already-queued text, as the upstream
+reset could. Rustcord opens no immediate viewports.
+
+## Rustcord patch: ordered label selection
+
+Upstream pairs the two ends of a label selection by the order labels are shown in a pass and
+drops the selection when either end is not shown, so scrolling an end out of Rustcord's
+virtualized timeline lost it. `LabelSelectionState::ordered_label_text_selection` takes a
+`SelectionOrder { item, index }` (Rustcord: message snowflake, or the nonce above 2^63 for a
+pending row, then the label's place in its row). When both ends are in ordered labels, labels
+are ranked by that order instead of by pass order or stale screen positions, unordered labels
+are left out, and the selection is kept while an end is not laid out. It is cleared when an end
+is missing between labels that are shown (the row was removed).
+
+Copy with an end out of view assembles each ordered label's retained selected text (an
+`Arc<LayoutJob>` and byte range, at most 4 MiB charged with its allocations and 4,096 labels).
+It copies only when every label of the selection was shown with the characters the selection's
+final ends give it since the selection last changed around it, so rows skipped by a jump or a
+shift-click, or a label that did not fit, are never silently left out: Copy then copies nothing
+until they are shown. `forget_items` marks edited or removed rows out of date the same way. A
+widget that already copied in the pass (a focused text edit with a selection) keeps the
+clipboard. `is_dragging` and `selection_rect` let Rustcord scroll the timeline while a selection
+is dragged past its edge and keep right-clicks outside the shown selection for their own menus.
+
+Unordered labels keep upstream behavior. Rustcord's bidi selection engine (`crates/ui/src/select`)
+is separate and unchanged. Limit: Copy pressed in the same pass a drag moves an end past a
+label that the drag rules skip (a centered rule outside the selection's column) uses that
+pass's shown text, as upstream does.
+
+## Rustcord patch: Windows window-drag repaints
+
+The drag changes in `egui-winit/src/lib.rs` apply on Windows only:
+
+- `State::on_window_event`: a new arm replaces the immediate `WindowEvent::Moved(_)` repaint
+  with a delayed 500 ms repaint, so a final placement/monitor sample occurs even without
+  subsequent client input.
+- `State::on_mouse_motion`: raw `DeviceEvent::MouseMotion` is no longer forwarded as
+  `egui::Event::MouseMoved` and never requests a repaint. Rustcord reads neither that event nor
+  `PointerState::motion`; `Response::drag_motion` falls back to pointer deltas.
+
+Why: dragging the custom title strip enters the OS modal move loop. Every `WM_WINDOWPOSCHANGED`
+became a repaint, and raw input kept arriving during the loop: each motion event requested a
+repaint, and any frame that received the forwarded events requested the next one
+(`InputState::wants_repaint_after`). The loop dispatches `WM_PAINT` synchronously, so the full UI
+pass ran and the `PresentMode::Fifo` present blocked on vsync before the loop could advance — the
+window moved at most once per refresh and trailed the cursor. Moving a window leaves its contents
+unchanged, so neither repaint was needed; with either change alone the drag stays paced at the
+refresh rate. Upstream tracks the symptom as
+[emilk/egui#3953](https://github.com/emilk/egui/issues/3953) (open, no fix).
+
+## Rustcord patch: Wayland image paste and clipboard fixes
+
+On Wayland, `Clipboard::get_image` first reads `image/png` through the patched smithay-clipboard
+(32 MiB read, 64 MiB decode allocation) before falling back to arboard; see
+`vendor/smithay-clipboard/PATCH.md`. Empty clipboard text counts as absent so image paste
+can fall back, and image copies log success only on success. Other platform input behavior is
+inherited from the pinned upstream revision.
+
+## Updating
+
+1. Check out the new upstream commit, apply `patches/` with `git am -3`, and drop any patch whose
+   PR has merged. Refresh a PR patch from its current head when it changed upstream.
+2. Run `cargo package --no-verify -p eframe -p egui -p egui-wgpu -p egui-winit
+   -p egui_system_font_provider -p epaint`, extract each `.crate` here without `Cargo.lock`
+   or `.cargo_vcs_info.json`, copy `LICENSE-APACHE`/`LICENSE-MIT`, and add `git`/`rev` to each
+   `[*dependencies.<egui crate>]` table. Packaging keeps only `.rs` files of `epaint`, so also copy
+   `src/text/test_fonts/` (fixtures for patch 0023's test).
+3. Regenerate `patches/` with `git format-patch -N --zero-commit --no-signature`, update the
+   revision in the root `Cargo.toml`, `THIRD_PARTY_NOTICES.md` and license provenance, and
+   remove a crate from this directory and the `[patch]` table once none of its patches remain.

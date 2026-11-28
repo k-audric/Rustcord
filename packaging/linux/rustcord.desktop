@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Rustcord
+Comment=Experimental unofficial native Discord client
+Exec=rustcord
+Icon=rustcord
+StartupWMClass=dev.kaudric.rustcord
+Terminal=false
+Categories=Network;InstantMessaging;

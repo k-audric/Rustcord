@@ -1,0 +1,11 @@
+[package]
+name = "app-toolbox"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rustcord-extension-sdk.workspace = true

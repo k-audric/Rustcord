@@ -1,0 +1,26 @@
+{
+  "api_version": 1,
+  "id": "rgb-cycle",
+  "name": "RGB Cycle",
+  "version": "1.1.0",
+  "author": "Rustcord contributors",
+  "license": "MIT",
+  "source": "https://github.com/k-audric/Rustcord",
+  "kind": "plugin",
+  "capabilities": [
+    "appearance",
+    "storage"
+  ],
+  "actions": [
+    {
+      "id": "tick",
+      "label": "Animate theme colors",
+      "surface": "tick"
+    },
+    {
+      "id": "settings",
+      "label": "RGB Cycle settings",
+      "surface": "panel"
+    }
+  ]
+}

@@ -1,0 +1,116 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Rustcord
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue with Rustcord!
+
+        > [!TIP]
+        > **Copy client diagnostics quickly:** Open **Settings → Updates** in Rustcord and click **Copy issue diagnostics** (or **Copy issue info** in the Settings sidebar) to copy your version, OS, and display scale.
+
+        > [!CAUTION]
+        > **NEVER** include Discord authentication tokens, passwords, emails, or private message content in issues.
+        > Double-check any logs or screenshots before submitting.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description
+      description: Clear, concise description of the bug.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Launch Rustcord
+        2. Navigate to server / channel '...'
+        3. Perform action '...'
+        4. Observe the bug
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - "Windows 11"
+        - "Windows 10"
+        - "Linux (Wayland)"
+        - "Linux (X11)"
+        - "Other"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: installation
+    attributes:
+      label: Installation Method
+      options:
+        - "Windows Installer (Setup.exe)"
+        - "Windows Portable Archive (.zip)"
+        - "Debian / Ubuntu package (.deb)"
+        - "Fedora / openSUSE package (.rpm)"
+        - "Arch Linux package (.pkg.tar.zst)"
+        - "Built from source"
+        - "Other"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Rustcord Version / Commit
+      placeholder: "e.g. 1.0.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Environment Diagnostics & Logs
+      description: |
+        Paste diagnostics from **Settings → Updates → Copy issue diagnostics**, or capture runtime logs if relevant (redact any private data first):
+
+        **Windows (PowerShell):**
+        ```powershell
+        $env:RUSTCORD_VOICE_DIAGNOSTICS="1"
+        $env:RUSTCORD_FRAME_DIAGNOSTICS="1"
+        & "C:\path\to\rustcord.exe" 2> rustcord-diagnostics.log
+        Remove-Item Env:RUSTCORD_VOICE_DIAGNOSTICS, Env:RUSTCORD_FRAME_DIAGNOSTICS
+        ```
+
+        **Linux:**
+        ```sh
+        RUSTCORD_VOICE_DIAGNOSTICS=1 RUSTCORD_FRAME_DIAGNOSTICS=1 rustcord 2> rustcord-diagnostics.log
+        ```
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues to confirm this is not a duplicate.
+          required: true
+        - label: I verified that no Discord tokens, credentials, or private messages are included.
+          required: true

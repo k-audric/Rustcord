@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation & Compatibility
+    url: https://github.com/k-audric/Rustcord#readme
+    about: Consult the README, Discord compatibility notes, and platform support guides.

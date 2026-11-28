@@ -1,0 +1,13 @@
+[package]
+name = "rgb-cycle"
+version = "1.1.0"
+edition = "2024"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rustcord-extension-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true

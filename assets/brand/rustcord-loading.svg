@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="157 196 710 710" role="img" aria-labelledby="rustcord-loading-title">
+  <title id="rustcord-loading-title">Loading Rustcord</title>
+  <defs>
+    <linearGradient id="rustcord-loading-orange" x1="705" y1="354" x2="226" y2="697" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FF7845"/>
+      <stop offset="0.52" stop-color="#F36030"/>
+      <stop offset="1" stop-color="#D84923"/>
+    </linearGradient>
+    <linearGradient id="rustcord-loading-steel" x1="780" y1="390" x2="409" y2="624" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#C6D0DA"/>
+      <stop offset="1" stop-color="#8895A5"/>
+    </linearGradient>
+  </defs>
+  <style>
+    @media (prefers-reduced-motion: no-preference) {
+      .rustcord-loading-link {
+        stroke-width: 12;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        stroke-dasharray: 1 1;
+        animation: var(--draw) 2.4s cubic-bezier(0.65, 0, 0.35, 1) infinite,
+          rustcord-loading-fade 2.4s ease-in-out infinite;
+      }
+      .rustcord-loading-orange {
+        --draw: rustcord-loading-draw-orange;
+        stroke: #FF7845;
+      }
+      .rustcord-loading-steel {
+        --draw: rustcord-loading-draw-steel;
+        stroke: #C6D0DA;
+      }
+    }
+    @keyframes rustcord-loading-draw-orange {
+      0% { stroke-dashoffset: 1; stroke-opacity: 0; fill-opacity: 0; }
+      5% { stroke-opacity: 1; }
+      34% { stroke-dashoffset: 0; stroke-opacity: 1; fill-opacity: 0; }
+      47%, 100% { stroke-dashoffset: 0; stroke-opacity: 0; fill-opacity: 1; }
+    }
+    @keyframes rustcord-loading-draw-steel {
+      0%, 18% { stroke-dashoffset: 1; stroke-opacity: 0; fill-opacity: 0; }
+      23% { stroke-opacity: 1; }
+      53% { stroke-dashoffset: 0; stroke-opacity: 1; fill-opacity: 0; }
+      66%, 100% { stroke-dashoffset: 0; stroke-opacity: 0; fill-opacity: 1; }
+    }
+    @keyframes rustcord-loading-fade {
+      0%, 85% { opacity: 1; }
+      98%, 100% { opacity: 0; }
+    }
+  </style>
+  <path class="rustcord-loading-link rustcord-loading-steel" pathLength="1" fill="url(#rustcord-loading-steel)" d="M 547 304 H 661 Q 699 304 720 337 L 809 477 Q 831 512 809 547 L 720 687 Q 699 720 661 720 H 600 Q 575 720 557 702 L 408 553 Q 379 524 401 480 L 453 400 Q 458 392 465 399 L 495 429 Q 501 435 496 442 L 453 505 Q 447 514 455 522 L 594 661 Q 597 664 602 664 H 658 Q 666 664 671 656 L 756 523 Q 763 512 756 501 L 671 368 Q 666 360 657 360 H 596 Q 591 360 587 356 L 542 311 Q 535 304 547 304 Z"/>
+  <path class="rustcord-loading-link rustcord-loading-orange" pathLength="1" fill="url(#rustcord-loading-orange)" d="M 412 304 H 467 Q 491 304 509 322 L 663 476 Q 693 506 670 544 L 615 627 Q 610 634 604 628 L 573 597 Q 567 591 572 584 L 618 519 Q 623 512 617 506 L 474 363 Q 471 360 466 360 H 412 C 328 360 260 428 260 512 C 260 571 293 621 344 647 Q 361 656 361 675 V 707 Q 361 719 371 712 L 428 672 Q 439 664 453 664 H 473 Q 477 664 481 668 L 525 712 Q 533 720 522 720 H 460 Q 455 720 451 723 L 352 792 C 332 806 305 792 305 768 V 693 Q 305 688 300 685 C 240 647 204 582 204 512 C 204 397 297 304 412 304 Z"/>
+</svg>

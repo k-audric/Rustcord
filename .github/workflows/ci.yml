@@ -1,0 +1,140 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Free disk space on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo bash packaging/linux/install-build-deps.sh
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav xvfb xauth
+          sudo apt-get clean
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check production build without development fixtures
+        run: cargo check --locked -p rustcord --bin rustcord --no-default-features
+      - name: Check offline demo targets
+        run: cargo check --locked -p rustcord -p ui --all-targets --features rustcord/demo
+      - name: Run workspace checks
+        run: cargo xtask check
+      - name: Verify login handoff checks
+        run: node tests/login-handoff.cjs
+      - name: Linux package regression
+        if: runner.os == 'Linux'
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 packaging/linux/test_package.py
+      - name: Ensure NSIS is installed
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis --no-progress -y
+          }
+      - name: Windows installer script regression
+        if: runner.os == 'Windows'
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python packaging/windows/test_installer.py
+
+  extension-sdk:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            . -> target
+            examples/extensions -> target
+            extensions -> target
+      - name: Check extension workspace formatting
+        run: |
+          cargo fmt --manifest-path examples/extensions/Cargo.toml --all -- --check
+          cargo fmt --manifest-path extensions/Cargo.toml --all -- --check
+      - name: Test extension crates and contract
+        run: |
+          cargo test --manifest-path examples/extensions/Cargo.toml --workspace --locked
+          cargo test --manifest-path extensions/Cargo.toml --workspace --locked
+          cargo test --locked -p extensions --test app_contract --example manifest_check
+      - name: Clippy extension workspaces
+        run: |
+          cargo clippy --manifest-path examples/extensions/Cargo.toml --workspace --all-targets --locked -- -D warnings
+          cargo clippy --manifest-path extensions/Cargo.toml --workspace --all-targets --locked -- -D warnings
+      - name: Build and verify Wasm examples
+        run: |
+          cargo build --manifest-path examples/extensions/Cargo.toml --workspace --locked --release --target wasm32-unknown-unknown
+          cargo run --locked --release -p extensions --example sdk_check -- examples/extensions/target/wasm32-unknown-unknown/release
+          cargo run --locked --release -p extensions --example legacy_sdk_check
+
+  licenses:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cargo-deny-0.20.2
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo install cargo-deny --version 0.20.2 --locked
+      - run: cargo fetch --locked
+      - run: cargo fetch --locked --manifest-path fuzz/Cargo.toml
+      - run: cargo xtask licenses
+      - run: node tests/license-policy.cjs

@@ -1,0 +1,275 @@
+name: Release
+run-name: ${{ inputs.channel || (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-nightly.') && 'production') || 'nightly' }} release by @${{ github.actor }}
+
+on:
+  push:
+    tags:
+      - 'v*'
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel
+        type: choice
+        options: [nightly, production]
+        default: nightly
+        required: true
+      version:
+        description: Optional semantic version override for production (e.g. 1.0.1)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rustcord-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      channel: ${{ steps.plan.outputs.channel }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Determine release version and channel
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_CHANNEL: ${{ inputs.channel || '' }}
+          INPUT_VERSION: ${{ inputs.version || '' }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          base_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"
+            version="${tag#v}"
+            if [[ "$version" == *"-nightly."* ]]; then
+              channel="nightly"
+              prerelease="true"
+            else
+              channel="production"
+              prerelease="false"
+            fi
+            release="true"
+          elif [ "$INPUT_CHANNEL" = "production" ]; then
+            version="${INPUT_VERSION:-$base_version}"
+            version="${version#v}"
+            tag="v$version"
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+              echo "Tag $tag already exists on origin." >&2
+              exit 1
+            fi
+            channel="production"
+            prerelease="false"
+            release="true"
+          else
+            channel="nightly"
+            prerelease="true"
+            last_tag=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" \
+              --jq '[.[] | select(.prerelease == true and .draft == false and (.tag_name | contains("-nightly.")))][0].tag_name // empty' || true)
+            if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ -n "$last_tag" ]; then
+              last_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${last_tag}" --jq '.sha' || true)
+              if [ "$last_sha" = "$GITHUB_SHA" ]; then
+                echo "No new commits since $last_tag; skipping nightly release."
+                echo "release=false" >> "$GITHUB_OUTPUT"
+                echo "tag=" >> "$GITHUB_OUTPUT"
+                echo "version=" >> "$GITHUB_OUTPUT"
+                echo "channel=nightly" >> "$GITHUB_OUTPUT"
+                echo "prerelease=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+            IFS=. read -r major minor patch_rest <<< "${base_version%%-*}"
+            next_patch=$((patch_rest + 1))
+            stamp=$(date -u +%Y%m%d)
+            version="${major}.${minor}.${next_patch}-nightly.${stamp}.${RUN_NUMBER}"
+            tag="v${version}"
+            release="true"
+          fi
+
+          {
+            echo "release=$release"
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "channel=$channel"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+          python3 .github/release/version.py "$version"
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.release == 'true'
+        with:
+          name: release-manifests
+          path: |
+            Cargo.toml
+            Cargo.lock
+            fuzz/Cargo.lock
+            packaging/macos/Info.plist
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      RUSTCORD_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-manifests
+          path: .
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Ensure NSIS is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis --no-progress -y
+          }
+      - name: Run checks and login handoff tests
+        run: |
+          cargo xtask check
+          node tests/login-handoff.cjs
+      - name: Package Windows release and installer
+        shell: pwsh
+        run: |
+          cargo xtask package
+          if (-not $?) { exit 1 }
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Compress-Archive -Path "dist/*" -DestinationPath "release-assets/rustcord-$env:TAG-Windows-X64.zip" -Force
+          $installer = Get-ChildItem -Path "dist-installer/*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $installer) { throw "Expected NSIS setup installer in dist-installer" }
+          Copy-Item -LiteralPath $installer.FullName -Destination "release-assets/rustcord-$env:TAG-Windows-X64-Setup.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustcord-windows-x64
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distribution: ubuntu-26.04
+            image: ubuntu:26.04
+            format: deb
+          - distribution: fedora-43
+            image: fedora:43
+            format: rpm
+          - distribution: opensuse-tumbleweed
+            image: opensuse/tumbleweed:latest
+            format: rpm
+          - distribution: arch
+            image: archlinux:base
+            format: arch
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-manifests
+          path: .
+      - name: Install native build tools
+        run: bash packaging/linux/install-build-deps.sh
+      - name: Create unprivileged builder
+        run: |
+          useradd --create-home builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+      - name: Build and verify native package
+        env:
+          FORMAT: ${{ matrix.format }}
+          RUSTCORD_CHANNEL: ${{ needs.prepare.outputs.channel }}
+        run: |
+          chown -R builder:builder /home/builder "$GITHUB_WORKSPACE"
+          runuser -u builder -- env HOME=/home/builder RUSTCORD_CHANNEL="$RUSTCORD_CHANNEL" bash <<'BUILD'
+            set -euo pipefail
+            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            export PATH="$HOME/.cargo/bin:$PATH"
+            rustup show active-toolchain
+            PYTHONDONTWRITEBYTECODE=1 python3 packaging/linux/test_package.py --format "$FORMAT"
+            cargo xtask package --format "$FORMAT"
+          BUILD
+      - name: Collect distribution package
+        env:
+          DISTRIBUTION: ${{ matrix.distribution }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          mkdir -p release-assets
+          for package in dist/*.deb dist/*.rpm dist/*.pkg.tar.zst; do
+            test -f "$package" || continue
+            cp "$package" "release-assets/rustcord-$TAG-Linux-$DISTRIBUTION-$(basename "$package" | tr '~' '.')"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustcord-linux-${{ matrix.distribution }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [prepare, windows, linux]
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rustcord-*
+          path: release-assets
+          merge-multiple: true
+      - name: Generate checksums
+        working-directory: release-assets
+        run: sha256sum ./* > SHA256SUMS.txt
+      - name: Publish GitHub Release
+        run: |
+          set -euo pipefail
+          flags=(--title "Rustcord $TAG" --target "$GITHUB_SHA" --generate-notes)
+          if [ "$PRERELEASE" = "true" ]; then
+            flags+=(--prerelease)
+          else
+            flags+=(--latest)
+          fi
+          gh release create "$TAG" release-assets/* "${flags[@]}"

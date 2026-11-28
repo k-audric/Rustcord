@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title description">
+  <title id="title">Rustcord - Linked Conversation</title>
+  <desc id="description">A rust-orange speech loop interlocks with an angular steel link on a graphite app tile.</desc>
+  <defs>
+    <linearGradient id="orange" x1="705" y1="354" x2="226" y2="697" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FF7845" />
+      <stop offset="0.52" stop-color="#F36030" />
+      <stop offset="1" stop-color="#D84923" />
+    </linearGradient>
+    <linearGradient id="steel" x1="780" y1="390" x2="409" y2="624" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#C6D0DA" />
+      <stop offset="1" stop-color="#8895A5" />
+    </linearGradient>
+  </defs>
+  <path fill="#171A22" d="M 302 0 H 722 C 827 0 880 0 926 28 C 968 54 998 93 1013 142 C 1024 178 1024 229 1024 302 V 722 C 1024 827 1024 880 996 926 C 970 968 931 998 882 1013 C 846 1024 795 1024 722 1024 H 302 C 197 1024 144 1024 98 996 C 56 970 26 931 11 882 C 0 846 0 795 0 722 V 302 C 0 197 0 144 28 98 C 54 56 93 26 142 11 C 178 0 229 0 302 0 Z" />
+  <g transform="translate(512 512) scale(1.15) translate(-512 -538)">
+    <path fill="url(#steel)" d="M 547 304 H 661 Q 699 304 720 337 L 809 477 Q 831 512 809 547 L 720 687 Q 699 720 661 720 H 600 Q 575 720 557 702 L 408 553 Q 379 524 401 480 L 453 400 Q 458 392 465 399 L 495 429 Q 501 435 496 442 L 453 505 Q 447 514 455 522 L 594 661 Q 597 664 602 664 H 658 Q 666 664 671 656 L 756 523 Q 763 512 756 501 L 671 368 Q 666 360 657 360 H 596 Q 591 360 587 356 L 542 311 Q 535 304 547 304 Z" />
+    <path fill="url(#orange)" d="M 412 304 H 467 Q 491 304 509 322 L 663 476 Q 693 506 670 544 L 615 627 Q 610 634 604 628 L 573 597 Q 567 591 572 584 L 618 519 Q 623 512 617 506 L 474 363 Q 471 360 466 360 H 412 C 328 360 260 428 260 512 C 260 571 293 621 344 647 Q 361 656 361 675 V 707 Q 361 719 371 712 L 428 672 Q 439 664 453 664 H 473 Q 477 664 481 668 L 525 712 Q 533 720 522 720 H 460 Q 455 720 451 723 L 352 792 C 332 806 305 792 305 768 V 693 Q 305 688 300 685 C 240 647 204 582 204 512 C 204 397 297 304 412 304 Z" />
+  </g>
+</svg>
