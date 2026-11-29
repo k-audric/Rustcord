@@ -596,10 +596,9 @@ fn asset_name_for(
 }
 
 fn on_channel(release: &Release, version: &semver::Version, nightly: bool) -> bool {
-	let is_nightly = version.pre.as_str().starts_with("nightly.");
-	!release.draft
-		&& ((nightly && release.prerelease && is_nightly)
-			|| (!nightly && !release.prerelease && version.pre.is_empty()))
+	let is_stable = !release.prerelease && version.pre.is_empty();
+	let is_nightly = release.prerelease && version.pre.as_str().starts_with("nightly.");
+	!release.draft && (is_stable || (nightly && is_nightly))
 }
 
 fn release_log(
@@ -1077,12 +1076,62 @@ mod tests {
 		assert_eq!(pkg.version, "1.0.1");
 		assert_eq!(pkg.archive.unwrap().name, "rustcord-v1.0.1-Windows-X64.zip");
 
-		let nightly_pkg = select_release_with_asset(vec![nightly], true, &current, |tag| {
+		let nightly_pkg = select_release_with_asset(vec![nightly.clone()], true, &current, |tag| {
 			asset_name_for(tag, true, false, false, "X64")
 		})
 		.unwrap()
 		.unwrap();
 		assert_eq!(nightly_pkg.version, "1.0.1-nightly.20261129.1");
+
+		let combined = vec![stable.clone(), nightly.clone()];
+		let combined_pkg = select_release_with_asset(combined.clone(), true, &current, |tag| {
+			asset_name_for(tag, true, false, false, "X64")
+		})
+		.unwrap()
+		.unwrap();
+		assert_eq!(combined_pkg.version, "1.0.1");
+		let log_versions: Vec<_> = release_log(&combined, true, &current)
+			.into_iter()
+			.map(|entry| entry.version)
+			.collect();
+		assert_eq!(log_versions, vec!["1.0.1", "1.0.1-nightly.20261129.1"]);
+
+		let current_nightly = semver::Version::parse("1.0.1-nightly.20261129.1").unwrap();
+		let upgrade_to_stable =
+			select_release_with_asset(combined, true, &current_nightly, |tag| {
+				asset_name_for(tag, true, false, false, "X64")
+			})
+			.unwrap()
+			.unwrap();
+		assert_eq!(upgrade_to_stable.version, "1.0.1");
+
+		let v101 = semver::Version::new(1, 0, 1);
+		let newer_nightly = release(
+			"v1.0.2-nightly.20261130.1",
+			true,
+			vec![
+				repo_asset(
+					"v1.0.2-nightly.20261130.1",
+					"rustcord-v1.0.2-nightly.20261130.1-Windows-X64.zip",
+					1024,
+				),
+				repo_asset("v1.0.2-nightly.20261130.1", "SHA256SUMS.txt", 128),
+			],
+		);
+		let with_newer = vec![stable, newer_nightly];
+		let next_nightly = select_release_with_asset(with_newer.clone(), true, &v101, |tag| {
+			asset_name_for(tag, true, false, false, "X64")
+		})
+		.unwrap()
+		.unwrap();
+		assert_eq!(next_nightly.version, "1.0.2-nightly.20261130.1");
+		assert!(
+			select_release_with_asset(with_newer, false, &v101, |tag| {
+				asset_name_for(tag, true, false, false, "X64")
+			})
+			.unwrap()
+			.is_none()
+		);
 	}
 
 	#[test]
