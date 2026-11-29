@@ -43,7 +43,10 @@ impl State {
 		// A thread message can list the thread beneath its parent, so it refreshes the rows.
 		let guild_message = matches!(event, Event::Message(message)
 		if self.channel(message.channel).is_some_and(|channel| {
-			channel.guild.is_some() && !matches!(channel.kind, 10..=12)
+			channel.guild.is_some()
+				&& !matches!(channel.kind, 10..=12)
+				&& self.mention_count(channel.id) == 0
+				&& !self.counts_toward_mention_badge(message)
 		}));
 		let revisions = &mut self.navigation_index.view_revisions;
 		// These events cannot replace guild catalogs or channel/role labels. Message
@@ -136,6 +139,60 @@ mod tests {
 			[before[0], before[1] + 1, before[2], before[3] + 1]
 		);
 		assert_eq!(state.channel(Id(1)).unwrap().last_message, Some(Id(11)));
+	}
+
+	#[test]
+	fn guild_mention_message_advances_channel_list_revision() {
+		let owner = model::User {
+			primary_guild: None,
+			cosmetics: None,
+			id: Id(1),
+			name: "Synthetic".into(),
+			avatar: None,
+			webhook: false,
+			kind: Default::default(),
+			discriminator: 0,
+		};
+		let mut state = State {
+			user: Some(owner.clone()),
+			channels: vec![Channel {
+				user_limit: None,
+				slowmode: 0,
+				id: Id(1),
+				guild: Some(Id(10)),
+				parent_id: None,
+				position: 0,
+				name: "Synthetic".into(),
+				kind: 0,
+				recipients: vec![],
+				last_message: None,
+				icon: None,
+				member_list_id: None,
+				tags: None,
+				message_count: None,
+			}],
+			..State::default()
+		};
+		let before = keys(&state);
+		state.apply(Envelope {
+			generation: state.generation,
+			event: Event::Message(crate::tests::message(1)),
+		});
+		assert_eq!(
+			keys(&state),
+			[before[0], before[1], before[2], before[3] + 1]
+		);
+
+		let mut mention = crate::tests::message(2);
+		mention.mentions.push(owner);
+		state.apply(Envelope {
+			generation: state.generation,
+			event: Event::Message(mention),
+		});
+		assert_eq!(
+			keys(&state),
+			[before[0], before[1] + 1, before[2], before[3] + 2]
+		);
 	}
 
 	#[test]

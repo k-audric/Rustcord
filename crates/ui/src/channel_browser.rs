@@ -163,7 +163,7 @@ fn groups<'a>(
 	let mut groups = vec![(None, children(None, false))];
 	for category in &categories {
 		let list = children(Some(category.id), matches(category));
-		if !list.is_empty() || matches(category) {
+		if !list.is_empty() || (state.can_manage_channel(category.id) && matches(category)) {
 			groups.push((Some(*category), list));
 		}
 	}
@@ -264,4 +264,67 @@ fn channel_row(ui: &mut egui::Ui, state: &State, channel: &Channel) -> Option<bo
 	);
 	checkbox(ui, response.rect, on);
 	response.clicked().then_some(!on)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn channel(id: u64, kind: u8, name: &str, parent_id: Option<Id>) -> Channel {
+		Channel {
+			user_limit: None,
+			slowmode: 0,
+			last_message: None,
+			id: Id(id),
+			guild: Some(Id(100)),
+			parent_id,
+			position: id as i32,
+			name: name.into(),
+			kind,
+			recipients: vec![],
+			member_list_id: None,
+			tags: None,
+			message_count: None,
+			icon: None,
+		}
+	}
+
+	#[test]
+	fn empty_categories_stay_hidden_from_non_managers() {
+		let mut state = test_support::demo_state();
+		state.guilds[0].id = Id(100);
+		state.channels = vec![
+			channel(4, 4, "Staff Area", None),
+			channel(5, 4, "General Area", None),
+			channel(6, 0, "general-chat", Some(Id(5))),
+		];
+		state.invalidate_navigation();
+		let mut permissions = test_support::permission_snapshot(&state);
+		for guild in &mut permissions.guilds {
+			if let Some(roles) = &mut guild.roles {
+				for role in roles {
+					role.bits &= !model::permissions::MANAGE_CHANNELS;
+				}
+			}
+		}
+		state.permissions.replace(permissions).unwrap();
+		assert!(!state.can_manage_channel(Id(4)));
+
+		let cat_ids = |state: &State, query: &str| -> Vec<u64> {
+			groups(state, Id(100), query)
+				.into_iter()
+				.filter_map(|(cat, _)| cat.map(|c| c.id.0))
+				.collect()
+		};
+		assert_eq!(cat_ids(&state, ""), [5]);
+		assert!(cat_ids(&state, "staff").is_empty());
+
+		state
+			.permissions
+			.replace(test_support::permission_snapshot(&state))
+			.unwrap();
+		assert!(state.can_manage_channel(Id(4)));
+		assert_eq!(cat_ids(&state, ""), [4, 5]);
+		assert_eq!(cat_ids(&state, "staff"), [4]);
+	}
 }

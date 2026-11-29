@@ -304,13 +304,13 @@ fn slot_move(
 			.iter()
 			.position(|c| c.id == before_id)
 			.unwrap_or(siblings.len())
-	} else if slot.collapsed_category {
-		0
 	} else if let Some(after_id) = slot.after {
 		siblings
 			.iter()
 			.position(|c| c.id == after_id)
 			.map_or(siblings.len(), |idx| idx + 1)
+	} else if slot.collapsed_category {
+		0
 	} else {
 		siblings.len()
 	};
@@ -1033,6 +1033,44 @@ struct ThreadRules {
 	hide_muted: bool,
 }
 
+fn focused_channel_parent(state: &State) -> Option<Id> {
+	state
+		.selected
+		.and_then(|id| state.channel(id))
+		.map(|selected| {
+			if matches!(selected.kind, 10..=12) {
+				selected.parent_id.unwrap_or(selected.id)
+			} else {
+				selected.id
+			}
+		})
+}
+
+fn channel_hidden_by_mute(
+	state: &State,
+	channel: &Channel,
+	focus: Option<Id>,
+	hide_muted: bool,
+) -> bool {
+	if !hide_muted || channel.guild.is_none() {
+		return false;
+	}
+	if focus == Some(channel.id)
+		|| state.mention_count(channel.id) > 0
+		|| state
+			.voice
+			.active
+			.as_ref()
+			.is_some_and(|call| call.channel == channel.id)
+	{
+		return false;
+	}
+	state.guild_channel_muted(channel.id) == Some(true)
+		|| channel
+			.parent_id
+			.is_some_and(|parent| state.guild_channel_muted(parent) == Some(true))
+}
+
 fn rows_at<'a>(
 	state: &'a State,
 	scope: Scope,
@@ -1044,6 +1082,7 @@ fn rows_at<'a>(
 ) -> Vec<Row<'a>> {
 	let guild = scope.guild();
 	let channels = &state.channels;
+	let focus = focused_channel_parent(state);
 	let mut categories: Vec<_> = channels
 		.iter()
 		.filter(|c| guild.is_some() && c.guild == guild && c.kind == 4)
@@ -1051,7 +1090,7 @@ fn rows_at<'a>(
 	categories.sort_unstable_by_key(|c| (c.position, c.id));
 	let category_ids: BTreeSet<_> = categories.iter().map(|c| c.id).collect();
 	let mut groups: BTreeMap<Option<Id>, Vec<&Channel>> = BTreeMap::new();
-	let admitted = |c: &Channel| {
+	let admitted_base = |c: &Channel| {
 		scope.admits(c, state)
 			&& (show_hidden || state.can_view(c.id))
 			&& !roster.lifted(c.id)
@@ -1062,13 +1101,26 @@ fn rows_at<'a>(
 		state.sidebar_threads(guild, rules.now, rules.hide_muted)
 	});
 	for list in threads.values_mut() {
-		list.retain(|c| admitted(c));
+		list.retain(|c| admitted_base(c));
 	}
+	let hidden_by_mute = |c: &Channel| {
+		channel_hidden_by_mute(state, c, focus, rules.hide_muted)
+			&& !threads
+				.get(&c.id)
+				.is_some_and(|list| list.iter().any(|t| state.mention_count(t.id) > 0))
+	};
+	let mut muted_child_categories: BTreeSet<Id> = BTreeSet::new();
 	for channel in channels
 		.iter()
-		.filter(|c| !matches!(c.kind, 10..=12) && admitted(c))
+		.filter(|c| !matches!(c.kind, 10..=12) && admitted_base(c))
 	{
 		let parent = channel.parent_id.filter(|id| category_ids.contains(id));
+		if hidden_by_mute(channel) {
+			if let Some(cat_id) = parent {
+				muted_child_categories.insert(cat_id);
+			}
+			continue;
+		}
 		groups.entry(parent).or_default().push(channel);
 	}
 	for group in groups.values_mut() {
@@ -1116,31 +1168,68 @@ fn rows_at<'a>(
 		}
 	}
 	for section in roster.sections() {
+		let section_channels: Vec<_> = section
+			.channels
+			.iter()
+			.copied()
+			.filter(|channel| !hidden_by_mute(channel))
+			.collect();
+		if section_channels.is_empty() {
+			continue;
+		}
 		rows.push(Row::Heading(section.heading));
-		for channel in &section.channels {
+		for channel in section_channels {
 			append(channel, Slot::Roster(section.kind), false, &mut rows);
 		}
 	}
+	let occupied_voice: BTreeSet<Id> = guild
+		.map(|g| {
+			state
+				.voice
+				.roster
+				.iter()
+				.filter(|entry| entry.guild == g)
+				.map(|entry| entry.channel)
+				.chain(
+					state
+						.voice
+						.active
+						.as_ref()
+						.filter(|call| {
+							state
+								.channel(call.channel)
+								.is_some_and(|c| c.guild == Some(g))
+						})
+						.map(|call| call.channel),
+				)
+				.collect()
+		})
+		.unwrap_or_default();
 	let mut tree = Vec::new();
 	for channel in groups.remove(&None).unwrap_or_default() {
 		append(channel, Slot::Tree, false, &mut tree);
 	}
 	for category in categories {
 		let children = groups.remove(&Some(category.id)).unwrap_or_default();
-		// Empty categories stay visible to channel managers (matching Discord) or when
-		// showing hidden channels, unless opt-in mode explicitly unlisted the category.
+		let muted_out = rules.hide_muted
+			&& (state.guild_channel_muted(category.id) == Some(true)
+				|| muted_child_categories.contains(&category.id));
 		if children.is_empty()
-			&& !((show_hidden || state.can_manage_channel(category.id))
-				&& state.channel_listed(category))
+			&& !(state.can_manage_channel(category.id)
+				&& state.channel_listed(category)
+				&& !muted_out)
 		{
 			continue;
 		}
 		tree.push(Row::Category(category, count(&children)));
+		let cat_collapsed = collapsed.contains(&category.id);
 		for channel in children {
+			let stay_visible =
+				matches!(channel.kind, 2 | 13) && occupied_voice.contains(&channel.id);
 			append(
 				channel,
 				Slot::Tree,
-				collapsed.contains(&category.id),
+				cat_collapsed && !stay_visible,
 				&mut tree,
 			);
 		}
@@ -1803,7 +1892,7 @@ impl MessagingUi {
 				.iter()
 				.copied()
 				.collect();
-			let mut channel_rows = rows_at(
+			let channel_rows = rows_at(
 				state,
 				scope,
 				&roster,
@@ -1812,37 +1901,6 @@ impl MessagingUi {
 				self.message_requests_collapsed,
 				ThreadRules { now, hide_muted },
 			);
-			if hide_muted {
-				// Thread rows already follow Discord's mute and mention rules; they leave only
-				// with their parent.
-				let focus = state
-					.selected
-					.and_then(|id| state.channel(id))
-					.map(|selected| match selected.kind {
-						10..=12 => selected.parent_id,
-						_ => Some(selected.id),
-					});
-				let mut parent_kept = true;
-				channel_rows.retain(|row| match row {
-					Row::Channel(_, _, true) => parent_kept,
-					Row::Channel(channel, ..) => {
-						parent_kept = focus == Some(Some(channel.id))
-							|| state.guild_channel_muted(channel.id) != Some(true);
-						parent_kept
-					}
-					_ => true,
-				});
-				let mut index = 0;
-				while index < channel_rows.len() {
-					if matches!(channel_rows[index], Row::Heading(..))
-						&& !matches!(channel_rows.get(index + 1), Some(Row::Channel(..)))
-					{
-						channel_rows.remove(index);
-					} else {
-						index += 1;
-					}
-				}
-			}
 			let mut participants = BTreeMap::<Id, Vec<_>>::new();
 			for entry in &state.voice.roster {
 				if Some(entry.guild) == self.guild {
@@ -3684,6 +3742,7 @@ impl MessagingUi {
 		let mut below_count = 0u32;
 		let mut below_target = None;
 		let mut seen = BTreeSet::new();
+		let focus = focused_channel_parent(state);
 		let mut cur_y = header_y;
 		for (r_idx, &row) in self.channel_cache.rows.iter().enumerate() {
 			let h = cached_row_height(state, row, row_height);
@@ -3735,7 +3794,7 @@ impl MessagingUi {
 								&& !matches!(c.kind, 4 | 10..=12)
 								&& (self.show_hidden_channels || state.can_view(c.id))
 								&& state.channel_listed(c)
-								&& (!hide_muted || state.guild_channel_muted(c.id) != Some(true))
+								&& !channel_hidden_by_mute(state, c, focus, hide_muted)
 						})
 						.collect();
 					children.sort_unstable_by_key(|c| sidebar_rank(c));
@@ -4491,7 +4550,6 @@ mod tests {
 			.len(),
 			2
 		);
-		// Obfuscated children may be omitted from navigation entirely.
 		state.channels.retain(|c| c.id != Id(7));
 		assert!(
 			rows(
@@ -4504,7 +4562,7 @@ mod tests {
 			)
 			.is_empty()
 		);
-		assert_eq!(
+		assert!(
 			rows(
 				&state,
 				Scope::Guild(Id(100)),
@@ -4513,8 +4571,7 @@ mod tests {
 				true,
 				false,
 			)
-			.len(),
-			1
+			.is_empty()
 		);
 		// Channel managers see empty categories even without Show hidden channels,
 		// unless opt-in mode explicitly unlists the category.
@@ -6158,5 +6215,256 @@ mod tests {
 		});
 		let (you_y, robin_y, fern_y) = y_of(&mut view, &mut state);
 		assert!(robin_y < you_y && you_y < fern_y);
+	}
+
+	#[test]
+	fn hide_muted_prunes_emptied_categories_and_keeps_active_or_mentioned_channels() {
+		let mut state = test_support::demo_state();
+		state.guilds[0].id = Id(100);
+		state.channels = vec![
+			channel(1, 4, 0, None),
+			channel(2, 0, 0, Some(Id(1))),
+			channel(3, 4, 1, None),
+			channel(4, 0, 0, Some(Id(3))),
+			channel(5, 2, 1, Some(Id(3))),
+			channel(6, 0, 2, Some(Id(3))),
+			channel(7, 4, 2, None),
+			channel(8, 4, 3, None),
+			channel(9, 0, 0, Some(Id(8))),
+		];
+		state.invalidate_navigation();
+		state
+			.permissions
+			.replace(test_support::permission_snapshot(&state))
+			.unwrap();
+		assert!(state.can_manage_channel(Id(1)));
+		assert!(state.can_manage_channel(Id(7)));
+		assert!(state.can_manage_channel(Id(8)));
+
+		state
+			.apply_notification_preferences(client_core::notifications::Event::Settings {
+				entries: vec![client_core::notifications::Setting {
+					overrides_known: true,
+					guild: Some(Id(100)),
+					hide_muted_channels: Some(true),
+					channels: vec![
+						(Id(2), Some(true), None),
+						(Id(4), Some(true), None),
+						(Id(5), Some(true), None),
+						(Id(6), Some(true), None),
+						(Id(8), Some(true), None),
+					],
+					..Default::default()
+				}],
+				replace: true,
+			})
+			.unwrap();
+
+		let ids = |rows: Vec<Row<'_>>| -> Vec<u64> {
+			rows.into_iter()
+				.filter_map(|row| match row {
+					Row::Category(c, _) | Row::Channel(c, ..) => Some(c.id.0),
+					_ => None,
+				})
+				.collect()
+		};
+		let collapsed_none = BTreeSet::new();
+		let collapsed_all = BTreeSet::from([Id(1), Id(3)]);
+		let rules = ThreadRules {
+			now: 0,
+			hide_muted: true,
+		};
+
+		assert_eq!(
+			ids(rows_at(
+				&state,
+				Scope::Guild(Id(100)),
+				&Roster::default(),
+				&collapsed_none,
+				false,
+				false,
+				rules,
+			)),
+			[7]
+		);
+		assert_eq!(
+			ids(rows_at(
+				&state,
+				Scope::Guild(Id(100)),
+				&Roster::default(),
+				&collapsed_all,
+				false,
+				false,
+				rules,
+			)),
+			[7]
+		);
+
+		state.select(Id(4));
+		state.voice.active = Some(client_core::voice::Call {
+			channel: Id(5),
+			guild: Some(Id(100)),
+			connected_at: None,
+			channel_started_at: None,
+			server_muted: false,
+			server_deafened: false,
+			request: 1,
+			phase: client_core::voice::Phase::Connected,
+			muted: false,
+			deafened: false,
+			participants: vec![],
+			camera: false,
+			watching: None,
+			error: None,
+			reconnecting: None,
+		});
+		state
+			.apply_read_state(client_core::read_state::Event::Snapshot {
+				entries: Some(vec![(Id(6), None, 2)]),
+				version: Some(1),
+				partial: false,
+			})
+			.unwrap();
+
+		assert_eq!(
+			ids(rows_at(
+				&state,
+				Scope::Guild(Id(100)),
+				&Roster::default(),
+				&collapsed_none,
+				false,
+				false,
+				rules,
+			)),
+			[3, 4, 6, 5, 7]
+		);
+	}
+
+	#[test]
+	fn occupied_voice_channels_stay_visible_in_opt_in_mode_and_collapsed_categories() {
+		let ctx = egui::Context::default();
+		design::apply(&ctx);
+		let mut state = test_support::demo_state();
+		state.demo = false;
+		state.gateway_connected = true;
+		state.guilds[0].id = Id(100);
+		state.channels = vec![
+			channel(4, 4, 0, None),
+			channel(10, 0, 0, Some(Id(4))),
+			channel(11, 2, 1, Some(Id(4))),
+			channel(12, 2, 2, Some(Id(4))),
+			channel(13, 2, 3, Some(Id(4))),
+		];
+		state.invalidate_navigation();
+		state
+			.permissions
+			.replace(test_support::permission_snapshot(&state))
+			.unwrap();
+		state
+			.apply_notification_preferences(client_core::notifications::Event::Settings {
+				entries: vec![client_core::notifications::Setting {
+					overrides_known: true,
+					guild: Some(Id(100)),
+					flags: Some(client_core::channel_list::OPT_IN_CHANNELS_ON),
+					channel_flags: vec![],
+					..Default::default()
+				}],
+				replace: true,
+			})
+			.unwrap();
+		state.voice.roster = vec![client_core::voice::RosterEntry {
+			guild: Id(100),
+			channel: Id(12),
+			participant: client_core::voice::Participant {
+				user: Id(77),
+				muted: false,
+				deafened: false,
+				server_muted: false,
+				server_deafened: false,
+				video: false,
+				streaming: false,
+				suppressed: false,
+				requesting_to_speak: false,
+			},
+			member: None,
+		}];
+
+		let mut view = MessagingUi {
+			guild: Some(Id(100)),
+			..Default::default()
+		};
+		let run_list = |view: &mut MessagingUi, state: &mut State| {
+			let output = ctx.run_ui(
+				egui::RawInput {
+					screen_rect: Some(egui::Rect::from_min_size(
+						egui::Pos2::ZERO,
+						egui::vec2(260.0, 500.0),
+					)),
+					..Default::default()
+				},
+				|ui| {
+					let _ = view.channel_list(ui, state);
+				},
+			);
+			output.drop_without_applying_deltas();
+			view.channel_cache
+				.rows
+				.iter()
+				.map(|row| match *row {
+					CachedRow::Category(idx, n) => format!("cat:{}:{n}", state.channels[idx].id.0),
+					CachedRow::Channel(idx, ..) => format!("ch:{}", state.channels[idx].id.0),
+					CachedRow::Participant(idx) => {
+						format!("user:{}", state.voice.roster[idx].participant.user.0)
+					}
+					CachedRow::Heading(..) => "heading".into(),
+					CachedRow::Requests(..) => "requests".into(),
+				})
+				.collect::<Vec<_>>()
+		};
+
+		assert_eq!(
+			run_list(&mut view, &mut state),
+			["cat:4:1", "ch:12", "user:77"]
+		);
+
+		state
+			.apply_notification_preferences(client_core::notifications::Event::Settings {
+				entries: vec![client_core::notifications::Setting {
+					overrides_known: true,
+					guild: Some(Id(100)),
+					flags: Some(client_core::channel_list::OPT_IN_CHANNELS_OFF),
+					channel_flags: vec![],
+					..Default::default()
+				}],
+				replace: true,
+			})
+			.unwrap();
+		assert!(matches!(
+			view.channel_preferences.set_category_collapsed(Id(4), true),
+			model::PreferenceEdit::Changed
+		));
+		state.voice.active = Some(client_core::voice::Call {
+			channel: Id(13),
+			guild: Some(Id(100)),
+			connected_at: None,
+			channel_started_at: None,
+			server_muted: false,
+			server_deafened: false,
+			request: 1,
+			phase: client_core::voice::Phase::Connected,
+			muted: false,
+			deafened: false,
+			participants: vec![],
+			camera: false,
+			watching: None,
+			error: None,
+			reconnecting: None,
+		});
+		state.invalidate_navigation();
+		view.channel_cache.invalidate();
+		assert_eq!(
+			run_list(&mut view, &mut state),
+			["cat:4:4", "ch:12", "user:77", "ch:13"]
+		);
 	}
 }

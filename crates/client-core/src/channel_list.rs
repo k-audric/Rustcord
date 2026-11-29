@@ -239,6 +239,16 @@ impl State {
 				.active
 				.as_ref()
 				.is_some_and(|call| call.channel == channel.id)
+			|| (matches!(channel.kind, 2 | 13)
+				&& self.can_view(channel.id)
+				&& self
+					.voice
+					.roster
+					.iter()
+					.any(|entry| entry.guild == guild && entry.channel == channel.id))
+			|| (channel.kind != 4
+				&& self.can_view(channel.id)
+				&& self.mention_count(channel.id) > 0)
 	}
 	/// Whether the account explicitly opted in to this channel or category, ignoring the
 	/// focused-channel exception. Browse Channels shows this as the checkbox state.
@@ -1133,5 +1143,125 @@ mod tests {
 		assert!(state.flush_channel_list().is_none());
 		assert_eq!(listed(&state), [2, 3, 6]);
 		assert!(state.channel_list_status(Id(100)).is_some());
+	}
+
+	#[test]
+	fn occupied_viewable_voice_and_unread_mentions_stay_listed_in_opt_in_mode() {
+		let mut state = state(OPT_IN_CHANNELS_ON, vec![]);
+		state.channels = vec![
+			channel(1, 4, None),
+			channel(2, 0, Some(1)),
+			channel(7, 2, Some(1)),
+			channel(8, 13, Some(1)),
+			channel(9, 2, Some(1)),
+		];
+		state.invalidate_navigation();
+		let mut snapshot = model::permissions::Snapshot {
+			guilds: vec![model::permissions::Guild {
+				id: Id(100),
+				owner: Some(Id(999)),
+				roles: Some(vec![model::permissions::Role {
+					id: Id(100),
+					bits: model::permissions::VIEW_CHANNEL,
+					name: "@everyone".into(),
+					color: 0,
+					secondary_color: None,
+					tertiary_color: None,
+					position: 0,
+					hoist: false,
+					managed: false,
+				}]),
+				member: Some(model::permissions::Member {
+					roles: vec![],
+					timeout_until: None,
+				}),
+			}],
+			channels: [Id(1), Id(2), Id(7), Id(8)]
+				.into_iter()
+				.map(|id| model::permissions::Channel {
+					id,
+					guild: Id(100),
+					overwrites: Some(vec![]),
+				})
+				.collect(),
+		};
+		snapshot.channels.push(model::permissions::Channel {
+			id: Id(9),
+			guild: Id(100),
+			overwrites: Some(vec![model::permissions::Overwrite {
+				id: Id(100),
+				kind: 0,
+				allow: 0,
+				deny: model::permissions::VIEW_CHANNEL,
+			}]),
+		});
+		state.permissions.replace(snapshot).unwrap();
+		assert!(listed(&state).is_empty());
+
+		let participant = crate::voice::Participant {
+			user: Id(42),
+			muted: false,
+			deafened: false,
+			server_muted: false,
+			server_deafened: false,
+			video: false,
+			streaming: false,
+			suppressed: false,
+			requesting_to_speak: false,
+		};
+		state.voice.roster = vec![
+			crate::voice::RosterEntry {
+				guild: Id(100),
+				channel: Id(7),
+				participant,
+				member: None,
+			},
+			crate::voice::RosterEntry {
+				guild: Id(100),
+				channel: Id(8),
+				participant: crate::voice::Participant {
+					user: Id(43),
+					..participant
+				},
+				member: None,
+			},
+			crate::voice::RosterEntry {
+				guild: Id(100),
+				channel: Id(9),
+				participant: crate::voice::Participant {
+					user: Id(44),
+					..participant
+				},
+				member: None,
+			},
+		];
+		assert_eq!(listed(&state), [7, 8]);
+		assert!(!state.channel_followed(state.channel(Id(7)).unwrap()));
+		assert!(!state.channel_followed(state.channel(Id(8)).unwrap()));
+		assert!(!state.channel_listed(state.channel(Id(9)).unwrap()));
+
+		state.voice.roster.clear();
+		assert!(listed(&state).is_empty());
+
+		state
+			.apply_read_state(crate::read_state::Event::Snapshot {
+				entries: Some(vec![(Id(2), None, 1)]),
+				version: Some(1),
+				partial: false,
+			})
+			.unwrap();
+		assert_eq!(listed(&state), [2]);
+		assert!(!state.channel_followed(state.channel(Id(2)).unwrap()));
+
+		state
+			.apply_read_state(crate::read_state::Event::Ack {
+				channel: Id(2),
+				message: None,
+				manual: false,
+				mention_count: Some(0),
+				version: Some(2),
+			})
+			.unwrap();
+		assert!(listed(&state).is_empty());
 	}
 }
