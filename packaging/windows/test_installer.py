@@ -70,11 +70,25 @@ def wait_for(predicate):
     raise AssertionError("Timed out waiting for fixture/cleanup")
 
 
+def find_makensis():
+    found = shutil.which("makensis")
+    if found:
+        return found
+    for candidate in (
+        r"C:\Program Files (x86)\NSIS\makensis.exe",
+        r"C:\Program Files\NSIS\makensis.exe",
+        r"C:\ProgramData\chocolatey\bin\makensis.exe",
+    ):
+        if Path(candidate).is_file():
+            return candidate
+    raise FileNotFoundError("makensis.exe not found on PATH or standard NSIS install paths")
+
+
 def main():
     if os.name != "nt":
         raise SystemExit("This behavioral check requires Windows; it never runs the real app.")
     repository = Path(__file__).resolve().parents[2]
-    compiler = shutil.which("makensis") or r"C:\Program Files (x86)\NSIS\makensis.exe"
+    compiler = find_makensis()
     programs = ctypes.create_unicode_buffer(1024)
     ctypes.OleDLL("shell32").SHGetFolderPathW(None, 2, None, 0, programs)
     shortcut = Path(programs.value) / "Rustcord.lnk"

@@ -24,7 +24,7 @@ use discord_protocol::*;
 use futures_util::{SinkExt, StreamExt};
 use model::{Freshness, Id, Member, MemberList};
 use std::{
-	collections::{BTreeMap, VecDeque},
+	collections::{BTreeMap, BTreeSet, VecDeque},
 	sync::Arc,
 	time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -872,18 +872,124 @@ fn subscription_packet(
 	)
 }
 
-fn combined_subscription_packet(leave: (Id, bool), join: Id) -> Frame {
-	debug_assert_ne!(leave.0, join);
-	let leave_entry = subscription_entry(false, None, leave.1);
-	let join_entry = subscription_entry(true, None, false);
+const MAX_SUBSCRIBED_GUILDS: usize = 10;
+
+#[derive(Default)]
+struct GuildSubscriptions {
+	active: BTreeSet<Id>,
+	recent: VecDeque<Id>,
+}
+
+impl GuildSubscriptions {
+	fn touch_front(&mut self, guild: Id) {
+		self.recent.retain(|&id| id != guild);
+		self.recent.push_front(guild);
+		self.recent.truncate(MAX_SUBSCRIBED_GUILDS);
+	}
+
+	fn touch_back(&mut self, guild: Id) {
+		if self.recent.contains(&guild) {
+			return;
+		}
+		if self.recent.len() == MAX_SUBSCRIBED_GUILDS {
+			self.recent.pop_back();
+		}
+		self.recent.push_back(guild);
+	}
+
+	fn record_active_streaming(&mut self, streaming: &[Id]) {
+		for &guild in streaming {
+			if self.active.contains(&guild) {
+				self.touch_back(guild);
+			}
+		}
+	}
+
+	fn retain_known(&mut self, known: &BTreeSet<Id>) {
+		self.recent.retain(|guild| known.contains(guild));
+	}
+
+	fn forget(&mut self, guild: Id) {
+		self.active.remove(&guild);
+		self.recent.retain(|&id| id != guild);
+	}
+
+	fn desired(
+		&self,
+		member_guild: Option<Id>,
+		viewed: Option<Id>,
+		voice: Option<Id>,
+		streaming: &[Id],
+		known: &BTreeSet<Id>,
+		keep_background: bool,
+	) -> BTreeSet<Id> {
+		let mut desired = BTreeSet::new();
+		if let Some(guild) = member_guild {
+			desired.insert(guild);
+		}
+		if let Some(guild) = viewed.filter(|guild| known.contains(guild)) {
+			desired.insert(guild);
+		}
+		if let Some(guild) = voice.filter(|guild| known.contains(guild)) {
+			desired.insert(guild);
+		}
+		if keep_background {
+			for &guild in streaming.iter().chain(self.recent.iter()) {
+				if desired.len() >= MAX_SUBSCRIBED_GUILDS {
+					break;
+				}
+				if known.contains(&guild) {
+					desired.insert(guild);
+				}
+			}
+		}
+		desired
+	}
+
+	fn diff(&self, desired: &BTreeSet<Id>, force_refresh: Option<Id>) -> Vec<(Id, bool)> {
+		let mut changes = Vec::new();
+		for &guild in &self.active {
+			if !desired.contains(&guild) {
+				changes.push((guild, false));
+			}
+		}
+		for &guild in desired {
+			if !self.active.contains(&guild) {
+				changes.push((guild, true));
+			}
+		}
+		if let Some(guild) = force_refresh
+			&& desired.contains(&guild)
+			&& self.active.contains(&guild)
+			&& !changes.iter().any(|&(id, _)| id == guild)
+		{
+			changes.push((guild, true));
+		}
+		changes.sort_unstable_by_key(|&(guild, _)| guild);
+		changes
+	}
+
+	fn apply(&mut self, changes: &[(Id, bool)]) {
+		for &(guild, typing) in changes {
+			if typing {
+				self.active.insert(guild);
+			} else {
+				self.active.remove(&guild);
+			}
+		}
+	}
+}
+
+fn bulk_subscription_packet(changes: &[(Id, bool)]) -> Frame {
+	let mut entries = serde_json::Map::with_capacity(changes.len());
+	for &(guild, typing) in changes {
+		entries.insert(guild.to_string(), subscription_entry(typing, None, false));
+	}
 	Frame::Text(
 		serde_json::json!({
 			"op": 37,
 			"d": {
-				"subscriptions": {
-					leave.0.to_string(): leave_entry,
-					join.to_string(): join_entry,
-				}
+				"subscriptions": entries
 			}
 		})
 		.to_string()
@@ -938,34 +1044,26 @@ fn emit_voice_snapshots(
 	Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pending_subscription_frames(
 	active: Option<&ActiveMembers>,
-	subscribed_guild: Option<Id>,
+	guild_subs: &GuildSubscriptions,
 	voice_guild: Option<Id>,
 	pending: Option<&MemberSubscription>,
 	viewed: Option<Id>,
+	streaming: &[Id],
+	known: &BTreeSet<Id>,
+	keep_background: bool,
 	deadline_set: bool,
 	ranged: &RangedGuilds,
 ) -> usize {
 	let Some(subscription) = pending else {
-		let old_thread = active.is_some_and(|a| a.subscription.thread);
-		return match (subscribed_guild, viewed) {
-			(Some(cur), Some(next)) if cur == next => usize::from(old_thread),
-			(Some(prev), Some(next)) => {
-				if voice_guild == Some(prev) {
-					usize::from(old_thread) + usize::from(voice_guild != Some(next))
-				} else {
-					1
-				}
-			}
-			(Some(prev), None) => usize::from(if voice_guild == Some(prev) {
-				old_thread
-			} else {
-				true
-			}),
-			(None, Some(next)) => usize::from(voice_guild != Some(next)),
-			(None, None) => 0,
-		};
+		let desired =
+			guild_subs.desired(None, viewed, voice_guild, streaming, known, keep_background);
+		let old_thread_guild = active
+			.filter(|a| a.subscription.thread)
+			.map(|a| a.subscription.guild);
+		return usize::from(!guild_subs.diff(&desired, old_thread_guild).is_empty());
 	};
 	let same_list = (deadline_set || active.is_some_and(|a| a.synced))
 		&& active.is_some_and(|a| {
@@ -983,21 +1081,18 @@ fn pending_subscription_frames(
 		}
 		return 1;
 	}
-	let old_thread = active.is_some_and(|a| a.subscription.thread);
-	let subscribe_frames = if active.is_some_and(|old| old.subscription.guild == subscription.guild)
-	{
-		2
-	} else if subscribed_guild == Some(subscription.guild) {
-		0
-	} else if let Some(prev) = subscribed_guild {
-		if voice_guild == Some(prev) {
-			usize::from(old_thread) + usize::from(voice_guild != Some(subscription.guild))
-		} else {
-			1
-		}
-	} else {
-		usize::from(voice_guild != Some(subscription.guild))
-	};
+	let desired = guild_subs.desired(
+		Some(subscription.guild),
+		viewed,
+		voice_guild,
+		streaming,
+		known,
+		keep_background,
+	);
+	let old_thread_guild = active
+		.filter(|a| a.subscription.thread && a.subscription.guild != subscription.guild)
+		.map(|a| a.subscription.guild);
+	let subscribe_frames = usize::from(!guild_subs.diff(&desired, old_thread_guild).is_empty());
 	let away_frames = usize::from(!subscription.thread && ranged.may_hold(subscription.guild));
 	subscribe_frames + away_frames + 1
 }
@@ -1974,7 +2069,8 @@ async fn run_session(
 	// Servers whose channel ranges this session may still hold; also survives RESUME.
 	let mut ranged = RangedGuilds::default();
 	let mut inbox = channel_events::Inbox::default();
-	let mut known_guilds = std::collections::BTreeSet::new();
+	let mut known_guilds = BTreeSet::new();
+	let mut guild_subs = GuildSubscriptions::default();
 	let mut voice_open = true;
 	let mut skip_backoff = false;
 	// Survives RESUME: the Gateway session keeps the heartbeat session it was told about.
@@ -2139,8 +2235,7 @@ async fn run_session(
 		let ready_deadline = Instant::now() + Duration::from_secs(30);
 		let mut probe_deadline: Option<Instant> = None;
 		let mut active_members: Option<ActiveMembers> = None;
-		let mut subscribed_guild: Option<Id> = None;
-		let mut voice_guild: Option<Id> = None;
+		guild_subs.active.clear();
 		let mut direct_presence = presence::Pending::default();
 		let mut shared_presence = presence::Pending::shared();
 		let mut sent_members = false;
@@ -2167,6 +2262,11 @@ async fn run_session(
 			let desired_voice_guild = calls
 				.active_guild()
 				.filter(|guild| known_guilds.contains(guild));
+			let streaming_guilds = if viewed_guild_open {
+				calls.streaming_guilds(MAX_SUBSCRIBED_GUILDS)
+			} else {
+				Vec::new()
+			};
 			let mut member_send_deadline: Option<Instant> = None;
 			if ready_at.is_some() && !sent_members {
 				let now = Instant::now();
@@ -2187,10 +2287,13 @@ async fn run_session(
 					};
 					pending_subscription_frames(
 						active_members.as_ref(),
-						subscribed_guild,
-						voice_guild,
+						&guild_subs,
+						desired_voice_guild,
 						pending.as_ref(),
 						current_viewed,
+						&streaming_guilds,
+						&known_guilds,
+						viewed_guild_open,
 						members_deadline.is_some(),
 						&ranged,
 					)
@@ -2306,12 +2409,9 @@ async fn run_session(
 								};
 								emit(Event::Members(active.snapshot(freshness)))?;
 							}
-							subscribed_guild = Some(active.subscription.guild);
 						} else {
 							let old = active_members.take();
 							let send_now = Instant::now();
-							let old_thread =
-								old.as_ref().is_some_and(|old| old.subscription.thread);
 							if let Some(old) = &old
 								&& !old.subscription.thread
 							{
@@ -2328,103 +2428,45 @@ async fn run_session(
 									old.wire_list.clone(),
 								));
 							}
-							if old
-								.as_ref()
-								.is_some_and(|old| old.subscription.guild == subscription.guild)
-							{
-								let leave = subscription_packet(
-									subscription.guild,
-									false,
-									None,
-									old_thread,
-								);
-								if !matches!(
-									timeout(Duration::from_secs(5), socket.send(leave)).await,
-									Ok(Ok(()))
-								) {
-									break;
+							if viewed_guild_open {
+								if let Some(guild) = current_viewed {
+									guild_subs.touch_front(guild);
 								}
-								limiter.record_normal(send_now);
-								limiter.log_send(37, send_now);
-								let typing =
-									subscription_packet(subscription.guild, true, None, false);
-								if !matches!(
-									timeout(Duration::from_secs(5), socket.send(typing)).await,
-									Ok(Ok(()))
-								) {
-									break;
+								if known_guilds.contains(&subscription.guild) {
+									guild_subs.touch_front(subscription.guild);
 								}
-								limiter.record_normal(send_now);
-								limiter.log_send(37, send_now);
-							} else if subscribed_guild == Some(subscription.guild) {
-							} else if let Some(prev) = subscribed_guild {
-								if voice_guild == Some(prev) {
-									if old_thread {
-										let keep = subscription_packet(prev, true, None, false);
-										if !matches!(
-											timeout(Duration::from_secs(5), socket.send(keep))
-												.await,
-											Ok(Ok(()))
-										) {
-											break;
-										}
-										limiter.record_normal(send_now);
-										limiter.log_send(37, send_now);
-									}
-									if voice_guild != Some(subscription.guild) {
-										let join = subscription_packet(
-											subscription.guild,
-											true,
-											None,
-											false,
-										);
-										if !matches!(
-											timeout(Duration::from_secs(5), socket.send(join))
-												.await,
-											Ok(Ok(()))
-										) {
-											break;
-										}
-										limiter.record_normal(send_now);
-										limiter.log_send(37, send_now);
-									}
-								} else if voice_guild == Some(subscription.guild) {
-									let leave = subscription_packet(prev, false, None, old_thread);
-									if !matches!(
-										timeout(Duration::from_secs(5), socket.send(leave)).await,
-										Ok(Ok(()))
-									) {
-										break;
-									}
-									limiter.record_normal(send_now);
-									limiter.log_send(37, send_now);
-								} else {
-									let packet = combined_subscription_packet(
-										(prev, old_thread),
-										subscription.guild,
-									);
-									if !matches!(
-										timeout(Duration::from_secs(5), socket.send(packet)).await,
-										Ok(Ok(()))
-									) {
-										break;
-									}
-									limiter.record_normal(send_now);
-									limiter.log_send(37, send_now);
-								}
-							} else if voice_guild != Some(subscription.guild) {
-								let typing =
-									subscription_packet(subscription.guild, true, None, false);
-								if !matches!(
-									timeout(Duration::from_secs(5), socket.send(typing)).await,
-									Ok(Ok(()))
-								) {
-									break;
-								}
-								limiter.record_normal(send_now);
-								limiter.log_send(37, send_now);
 							}
-							subscribed_guild = Some(subscription.guild);
+							let desired = guild_subs.desired(
+								Some(subscription.guild),
+								current_viewed,
+								desired_voice_guild,
+								&streaming_guilds,
+								&known_guilds,
+								viewed_guild_open,
+							);
+							let old_thread_guild = old
+								.as_ref()
+								.filter(|old| {
+									old.subscription.thread
+										&& old.subscription.guild != subscription.guild
+								})
+								.map(|old| old.subscription.guild);
+							let diff = guild_subs.diff(&desired, old_thread_guild);
+							if !diff.is_empty() {
+								let packet = bulk_subscription_packet(&diff);
+								if !matches!(
+									timeout(Duration::from_secs(5), socket.send(packet)).await,
+									Ok(Ok(()))
+								) {
+									break;
+								}
+								limiter.record_normal(send_now);
+								limiter.log_send(37, send_now);
+								guild_subs.apply(&diff);
+							}
+							if viewed_guild_open {
+								guild_subs.record_active_streaming(&streaming_guilds);
+							}
 							// Discord may still hold these ranges from an earlier visit, and would then
 							// send no SYNC for a list this client no longer has. Move them away first.
 							if !subscription.thread && ranged.may_hold(subscription.guild) {
@@ -2493,127 +2535,43 @@ async fn run_session(
 								old.wire_list.clone(),
 							));
 						}
-						let old_thread = old.as_ref().is_some_and(|old| old.subscription.thread);
+						let old_thread_guild = old
+							.as_ref()
+							.filter(|old| old.subscription.thread)
+							.map(|old| old.subscription.guild);
 						if old.is_some() {
 							members_deadline = None;
 						}
-						match (subscribed_guild, current_viewed) {
-							(Some(cur), Some(next)) if cur == next => {
-								if old_thread {
-									let keep = subscription_packet(cur, true, None, false);
-									if !matches!(
-										timeout(Duration::from_secs(5), socket.send(keep)).await,
-										Ok(Ok(()))
-									) {
-										break;
-									}
-									let send_now = Instant::now();
-									limiter.record_normal(send_now);
-									limiter.log_send(37, send_now);
-								}
+						if viewed_guild_open && let Some(guild) = current_viewed {
+							guild_subs.touch_front(guild);
+						}
+						let desired = guild_subs.desired(
+							None,
+							current_viewed,
+							desired_voice_guild,
+							&streaming_guilds,
+							&known_guilds,
+							viewed_guild_open,
+						);
+						let diff = guild_subs.diff(&desired, old_thread_guild);
+						if !diff.is_empty() {
+							let packet = bulk_subscription_packet(&diff);
+							if !matches!(
+								timeout(Duration::from_secs(5), socket.send(packet)).await,
+								Ok(Ok(()))
+							) {
+								break;
 							}
-							(Some(prev), Some(next)) => {
-								if voice_guild == Some(prev) {
-									if old_thread {
-										let keep = subscription_packet(prev, true, None, false);
-										if !matches!(
-											timeout(Duration::from_secs(5), socket.send(keep))
-												.await,
-											Ok(Ok(()))
-										) {
-											break;
-										}
-										let send_now = Instant::now();
-										limiter.record_normal(send_now);
-										limiter.log_send(37, send_now);
-									}
-									if voice_guild != Some(next) {
-										let join = subscription_packet(next, true, None, false);
-										if !matches!(
-											timeout(Duration::from_secs(5), socket.send(join))
-												.await,
-											Ok(Ok(()))
-										) {
-											break;
-										}
-										let send_now = Instant::now();
-										limiter.record_normal(send_now);
-										limiter.log_send(37, send_now);
-									}
-								} else if voice_guild == Some(next) {
-									let leave = subscription_packet(prev, false, None, old_thread);
-									if !matches!(
-										timeout(Duration::from_secs(5), socket.send(leave)).await,
-										Ok(Ok(()))
-									) {
-										break;
-									}
-									let send_now = Instant::now();
-									limiter.record_normal(send_now);
-									limiter.log_send(37, send_now);
-								} else {
-									let packet =
-										combined_subscription_packet((prev, old_thread), next);
-									if !matches!(
-										timeout(Duration::from_secs(5), socket.send(packet)).await,
-										Ok(Ok(()))
-									) {
-										break;
-									}
-									let send_now = Instant::now();
-									limiter.record_normal(send_now);
-									limiter.log_send(37, send_now);
-								}
-								subscribed_guild = Some(next);
-							}
-							(None, Some(next)) => {
-								if voice_guild != Some(next) {
-									let join = subscription_packet(next, true, None, false);
-									if !matches!(
-										timeout(Duration::from_secs(5), socket.send(join)).await,
-										Ok(Ok(()))
-									) {
-										break;
-									}
-									let send_now = Instant::now();
-									limiter.record_normal(send_now);
-									limiter.log_send(37, send_now);
-								}
-								subscribed_guild = Some(next);
-							}
-							(Some(prev), None) => {
-								if voice_guild == Some(prev) {
-									if old_thread {
-										let keep = subscription_packet(prev, true, None, false);
-										if !matches!(
-											timeout(Duration::from_secs(5), socket.send(keep))
-												.await,
-											Ok(Ok(()))
-										) {
-											break;
-										}
-										let send_now = Instant::now();
-										limiter.record_normal(send_now);
-										limiter.log_send(37, send_now);
-									}
-								} else {
-									let leave = subscription_packet(prev, false, None, old_thread);
-									if !matches!(
-										timeout(Duration::from_secs(5), socket.send(leave)).await,
-										Ok(Ok(()))
-									) {
-										break;
-									}
-									let send_now = Instant::now();
-									limiter.record_normal(send_now);
-									limiter.log_send(37, send_now);
-								}
-								subscribed_guild = None;
-							}
-							(None, None) => {}
+							let send_now = Instant::now();
+							limiter.record_normal(send_now);
+							limiter.log_send(37, send_now);
+							guild_subs.apply(&diff);
+						}
+						if viewed_guild_open {
+							guild_subs.record_active_streaming(&streaming_guilds);
 						}
 					}
-					if active_members.is_none() && subscribed_guild.is_none() {
+					if active_members.is_none() && guild_subs.active.is_empty() {
 						member_diagnostics.record(
 							"no active server subscription (closed pane or unavailable metadata)",
 						);
@@ -2621,29 +2579,24 @@ async fn run_session(
 					sent_members = true;
 				}
 			}
-			if ready_at.is_some() && voice_guild != desired_voice_guild {
-				let leave = voice_guild.filter(|prev| {
-					Some(*prev) != desired_voice_guild && Some(*prev) != subscribed_guild
-				});
-				let join = desired_voice_guild
-					.filter(|next| Some(*next) != voice_guild && Some(*next) != subscribed_guild);
-				let needed = usize::from(leave.is_some() || join.is_some());
-				let now = Instant::now();
-				if let Some(wait) = (needed > 0)
-					.then(|| limiter.next_normal_at(now, needed))
-					.flatten()
-				{
-					member_send_deadline = Some(member_send_deadline.map_or(wait, |d| d.min(wait)));
-				} else {
-					let packet = match (leave, join) {
-						(Some(prev), Some(next)) => {
-							Some(combined_subscription_packet((prev, false), next))
-						}
-						(Some(prev), None) => Some(subscription_packet(prev, false, None, false)),
-						(None, Some(next)) => Some(subscription_packet(next, true, None, false)),
-						(None, None) => None,
-					};
-					if let Some(packet) = packet {
+			if ready_at.is_some() && sent_members {
+				let member_guild = active_members.as_ref().map(|a| a.subscription.guild);
+				let bg_desired = guild_subs.desired(
+					member_guild,
+					current_viewed,
+					desired_voice_guild,
+					&streaming_guilds,
+					&known_guilds,
+					viewed_guild_open,
+				);
+				let diff = guild_subs.diff(&bg_desired, None);
+				if !diff.is_empty() {
+					let now = Instant::now();
+					if let Some(wait) = limiter.next_normal_at(now, 1) {
+						member_send_deadline =
+							Some(member_send_deadline.map_or(wait, |d| d.min(wait)));
+					} else {
+						let packet = bulk_subscription_packet(&diff);
 						if !matches!(
 							timeout(Duration::from_secs(5), socket.send(packet)).await,
 							Ok(Ok(()))
@@ -2653,8 +2606,11 @@ async fn run_session(
 						let send_now = Instant::now();
 						limiter.record_normal(send_now);
 						limiter.log_send(37, send_now);
+						guild_subs.apply(&diff);
+						if viewed_guild_open {
+							guild_subs.record_active_streaming(&streaming_guilds);
+						}
 					}
-					voice_guild = desired_voice_guild;
 				}
 			}
 			let presence_deadline = active_members
@@ -2778,12 +2734,13 @@ async fn run_session(
 					} else {
 						None
 					};
-					if pending.is_none()
-						&& active_members.is_none()
-						&& next_viewed != subscribed_guild
-					{
-						sent_members = false;
-						subscription_settle = Some(Instant::now() + SUBSCRIPTION_DEBOUNCE);
+					if let Some(guild) = next_viewed {
+						if guild_subs.active.contains(&guild) {
+							guild_subs.touch_front(guild);
+						} else if pending.is_none() && active_members.is_none() {
+							sent_members = false;
+							subscription_settle = Some(Instant::now() + SUBSCRIPTION_DEBOUNCE);
+						}
 					}
 				}
 				_ = tokio::time::sleep_until(channel_info_deadline.unwrap_or(ready_deadline)), if channel_info_deadline.is_some() && ready_at.is_some() => {
@@ -2915,7 +2872,9 @@ async fn run_session(
 					if !subscriptions_open {
 						subscription_settle = None;
 						retry_pending = false;
-						if active_members.is_some() || subscribed_guild != current_viewed {
+						if active_members.is_some()
+							|| current_viewed.is_some_and(|g| !guild_subs.active.contains(&g))
+						{
 							sent_members = false;
 						} else {
 							members_deadline = None;
@@ -2925,7 +2884,9 @@ async fn run_session(
 					}
 					let next = subscriptions.borrow_and_update().clone();
 					let matches_active = match (&active_members, &next) {
-						(None, None) => subscribed_guild == current_viewed,
+						(None, None) => {
+							current_viewed.is_none_or(|g| guild_subs.active.contains(&g))
+						}
 						(Some(active), Some(next)) => {
 							(active.synced || members_deadline.is_some())
 								&& next.thread == active.subscription.thread
@@ -3039,7 +3000,12 @@ async fn run_session(
 									"READY" => {
 										direct_presence=presence::Pending::default();
 										shared_presence=presence::Pending::shared();
-										active_members=None;subscribed_guild=None;voice_guild=None;members_deadline=None;subscription_settle=None;retry_pending=false;sent_members = !subscriptions_open && !viewed_guild_open;
+										active_members = None;
+										guild_subs.active.clear();
+										members_deadline = None;
+										subscription_settle = None;
+										retry_pending = false;
+										sent_members = !subscriptions_open && !viewed_guild_open;
 										// A new session holds no channel ranges.
 										ranged = RangedGuilds::default();
 										let mut envelope = ready::decode(packet.d.get().as_bytes()).map_err(|_| diagnosed(emit, Failure::ProtocolAt("Gateway login: invalid READY identity or relationships"), ready::diagnose(packet.d.get().as_bytes())))?;
@@ -3068,6 +3034,7 @@ async fn run_session(
 										calls.set_own_session(state.session.clone());
 										calls.remember_users(std::mem::take(&mut ready.users));
 										known_guilds=channel_events::ready_calls(&ready,&mut calls)?;
+										guild_subs.retain_known(&known_guilds);
 										let preferred = if viewed_guild_open { *viewed_guild.borrow() } else { None };
 										let mut participants = Vec::new();
 										let mut roster_bytes = 0;
@@ -3475,7 +3442,7 @@ async fn run_session(
 											if ready_at.is_some()
 												&& viewed_guild_open
 												&& *viewed_guild.borrow() == Some(guild.id)
-												&& subscribed_guild != Some(guild.id)
+												&& !guild_subs.active.contains(&guild.id)
 											{
 												sent_members = false;
 												subscription_settle.get_or_insert_with(|| Instant::now() + SUBSCRIPTION_DEBOUNCE);
@@ -3546,12 +3513,7 @@ async fn run_session(
 									"GUILD_DELETE" => {
 										let guild: GuildDto = decode(packet.d.get().as_bytes()).map_err(|_| Failure::Protocol)?;
 										known_guilds.remove(&guild.id);
-										if subscribed_guild == Some(guild.id) && active_members.is_none() {
-											subscribed_guild = None;
-										}
-										if voice_guild == Some(guild.id) {
-											voice_guild = None;
-										}
+										guild_subs.forget(guild.id);
 										let removed: Vec<_> = calls.allowed.iter().filter_map(|(channel, id)| (*id == Some(guild.id)).then_some(*channel)).collect();
 										for channel in removed { calls.invalidate(channel); emit(Event::Unavailable(channel))?; }
 										emit(Event::GuildStickers { guild: guild.id, stickers: Vec::new() })?;
@@ -6194,11 +6156,14 @@ mod member_tests {
 		let (_afk_tx, afk_rx) = watch::channel(false);
 		let packets = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
 		let fresh_seen = Arc::new(tokio::sync::Notify::new());
+		let two_seen = Arc::new(tokio::sync::Notify::new());
+		let stage_ready = Arc::new(tokio::sync::Notify::new());
 		let stage_seen = Arc::new(tokio::sync::Notify::new());
 		let server = tokio::spawn({
 			let packets = packets.clone();
 			let sub_tx = sub_tx.clone();
-			let viewed_tx = viewed_tx.clone();
+			let two_seen = two_seen.clone();
+			let stage_ready = stage_ready.clone();
 			let stage_seen = stage_seen.clone();
 			async move {
 				let mut socket = {
@@ -6233,46 +6198,55 @@ mod member_tests {
 					socket
 				};
 				let mut step = 0usize;
-				while let Some(Ok(Frame::Text(text))) = socket.next().await {
-					let packet: serde_json::Value = serde_json::from_str(&text).unwrap();
-					if packet["op"] == 40 {
-						let _ = socket
-							.send(Frame::Text(json!({"op":11,"d":null}).to_string().into()))
-							.await;
-						continue;
-					}
-					if packet["op"] != 37 {
-						continue;
-					}
-					packets.lock().unwrap().push(packet.clone());
-					step += 1;
-					match step {
-						1 => {
-							assert_eq!(packet["d"]["subscriptions"]["1"]["typing"], true);
-							assert_eq!(packet["d"]["subscriptions"]["1"]["channels"], json!({}));
-							let _ = sub_tx.send(Some(MemberSubscription {
-								thread: false,
-								guild: Id(1),
-								channel: Id(11),
-								request: 1,
-								list_id: "everyone".into(),
-								ranges: vec![[0, 99]],
-							}));
+				let mut wait_stage = false;
+				loop {
+					tokio::select! {
+						frame = socket.next() => {
+							let Some(Ok(Frame::Text(text))) = frame else {
+								break;
+							};
+							let packet: serde_json::Value = serde_json::from_str(&text).unwrap();
+							if packet["op"] == 40 {
+								let _ = socket
+									.send(Frame::Text(json!({"op":11,"d":null}).to_string().into()))
+									.await;
+								continue;
+							}
+							if packet["op"] != 37 {
+								continue;
+							}
+							packets.lock().unwrap().push(packet.clone());
+							step += 1;
+							match step {
+								1 => {
+									assert_eq!(packet["d"]["subscriptions"]["1"]["typing"], true);
+									assert_eq!(packet["d"]["subscriptions"]["1"]["channels"], json!({}));
+									let _ = sub_tx.send(Some(MemberSubscription {
+										thread: false,
+										guild: Id(1),
+										channel: Id(11),
+										request: 1,
+										list_id: "everyone".into(),
+										ranges: vec![[0, 99]],
+									}));
+								}
+								2 => {
+									assert_eq!(
+										packet["d"]["subscriptions"]["1"]["channels"],
+										json!({"11":[[0,99]]})
+									);
+									let _ = socket.send(Frame::Text(json!({"op":0,"t":"GUILD_MEMBER_LIST_UPDATE","s":2,"d":{"guild_id":"1","id":"everyone","member_count":1,"ops":[{"op":"SYNC","range":[0,99],"items":[{"member":{"user":{"id":"3","username":"Visible"}}}]}]}}).to_string().into())).await;
+								}
+								3 => {
+									assert_eq!(packet["d"]["subscriptions"]["2"]["typing"], true);
+									assert!(packet["d"]["subscriptions"].get("1").is_none());
+									wait_stage = true;
+									two_seen.notify_one();
+								}
+								_ => panic!("unexpected op 37 packet: {packet}"),
+							}
 						}
-						2 => {
-							assert_eq!(
-								packet["d"]["subscriptions"]["1"]["channels"],
-								json!({"11":[[0,99]]})
-							);
-							let _ = socket.send(Frame::Text(json!({"op":0,"t":"GUILD_MEMBER_LIST_UPDATE","s":2,"d":{"guild_id":"1","id":"everyone","member_count":1,"ops":[{"op":"SYNC","range":[0,99],"items":[{"member":{"user":{"id":"3","username":"Visible"}}}]}]}}).to_string().into())).await;
-						}
-						3 => {
-							assert_eq!(packet["d"]["subscriptions"]["1"]["typing"], false);
-							assert_eq!(packet["d"]["subscriptions"]["2"]["typing"], true);
-							let _ = viewed_tx.send(None);
-						}
-						4 => {
-							assert_eq!(packet["d"]["subscriptions"]["2"]["typing"], false);
+						() = stage_ready.notified(), if wait_stage => {
 							let _ = socket
 								.send(Frame::Text(
 									json!({"op":0,"t":"CHANNEL_UPDATE","s":3,"d":{"id":"10","guild_id":"1","type":13,"name":"Stage renamed"}})
@@ -6296,7 +6270,6 @@ mod member_tests {
 								.await;
 							break;
 						}
-						_ => panic!("unexpected op 37 packet: {packet}"),
 					}
 				}
 			}
@@ -6345,17 +6318,24 @@ mod member_tests {
 			Some(&endpoint),
 		);
 		let driver = async {
+			let advance = |ms| async move {
+				for _ in 0..4 {
+					tokio::task::yield_now().await;
+				}
+				tokio::time::pause();
+				tokio::time::advance(Duration::from_millis(ms)).await;
+				for _ in 0..4 {
+					tokio::task::yield_now().await;
+				}
+				tokio::time::resume();
+			};
 			fresh_seen.notified().await;
-			for _ in 0..4 {
-				tokio::task::yield_now().await;
-			}
-			tokio::time::pause();
-			tokio::time::advance(Duration::from_millis(200)).await;
-			for _ in 0..4 {
-				tokio::task::yield_now().await;
-			}
-			tokio::time::resume();
+			advance(200).await;
 			let _ = viewed_tx.send(Some(Id(2)));
+			two_seen.notified().await;
+			let _ = viewed_tx.send(None);
+			advance(250).await;
+			stage_ready.notify_one();
 		};
 		let (server_result, result, ()) = timeout(Duration::from_secs(10), async {
 			tokio::join!(server, client, driver)
@@ -6364,7 +6344,7 @@ mod member_tests {
 		.unwrap();
 		server_result.unwrap();
 		assert_eq!(result, Err(Failure::Expired));
-		assert_eq!(packets.lock().unwrap().len(), 4);
+		assert_eq!(packets.lock().unwrap().len(), 3);
 	}
 
 	#[tokio::test]
@@ -6401,16 +6381,21 @@ mod member_tests {
 					.await
 					.unwrap();
 				assert!(matches!(socket.next().await, Some(Ok(Frame::Text(_)))));
+				let mut guilds =
+					vec![json!({"id":"1","channels":[{"id":"10","type":2,"name":"voice"}]})];
+				for g in 2..=12u64 {
+					guilds.push(json!({
+						"id": g.to_string(),
+						"channels": [{"id": (g * 10).to_string(), "type": 0, "name": "text"}]
+					}));
+				}
 				socket
 					.send(Frame::Text(
 						json!({"op":0,"t":"READY","s":1,"d":{
 							"user":{"id":"1","username":"Owner"},
 							"session_id":"synthetic-voice-sub",
 							"resume_gateway_url":"wss://gateway.discord.gg/",
-							"guilds":[
-								{"id":"1","channels":[{"id":"10","type":2,"name":"voice"}]},
-								{"id":"2","channels":[{"id":"20","type":0,"name":"text"}]}
-							],
+							"guilds": guilds,
 							"private_channels":[]
 						}})
 						.to_string()
@@ -6427,7 +6412,7 @@ mod member_tests {
 					packets.lock().unwrap().push(packet.clone());
 					step += 1;
 					step_seen.notify_one();
-					if step == 3 {
+					if step == 12 {
 						let _ = socket
 							.send(Frame::Close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
 								code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Library(4004),
@@ -6499,9 +6484,11 @@ mod member_tests {
 			}
 			viewed_tx.send(None).unwrap();
 			advance().await;
-			viewed_tx.send(Some(Id(2))).unwrap();
-			advance().await;
-			step_seen.notified().await;
+			for guild in 2..=11u64 {
+				viewed_tx.send(Some(Id(guild))).unwrap();
+				advance().await;
+				step_seen.notified().await;
+			}
 			voice_tx
 				.send(client_core::voice::Command::Leave {
 					channel: Id(10),
@@ -6519,24 +6506,216 @@ mod member_tests {
 		server_result.unwrap();
 		assert_eq!(result, Err(Failure::Expired));
 		let recorded = packets.lock().unwrap();
-		assert_eq!(recorded.len(), 3);
+		assert_eq!(recorded.len(), 12);
 		assert_eq!(
 			recorded[0]["d"]["subscriptions"]["1"]["typing"],
 			json!(true)
 		);
 		assert_eq!(
-			recorded[1]["d"]["subscriptions"]["2"]["typing"],
+			recorded[10]["d"]["subscriptions"]["2"]["typing"],
+			json!(false)
+		);
+		assert_eq!(
+			recorded[10]["d"]["subscriptions"]["11"]["typing"],
 			json!(true)
 		);
-		assert!(recorded[1]["d"]["subscriptions"].get("1").is_none());
+		assert!(recorded[10]["d"]["subscriptions"].get("1").is_none());
 		assert_eq!(
-			recorded[2]["d"]["subscriptions"]["1"]["typing"],
+			recorded[11]["d"]["subscriptions"]["1"]["typing"],
 			json!(false)
 		);
 		assert_eq!(
-			recorded[2]["d"]["subscriptions"]["1"]["activities"],
+			recorded[11]["d"]["subscriptions"]["1"]["activities"],
 			json!(false)
 		);
+	}
+
+	#[test]
+	fn guild_subscriptions_keep_recent_voice_and_streaming_within_bound() {
+		let known: BTreeSet<Id> = (1..=20).map(Id).collect();
+		let mut subs = GuildSubscriptions::default();
+		for g in 1..=10 {
+			subs.touch_front(Id(g));
+		}
+		assert_eq!(subs.recent.len(), MAX_SUBSCRIBED_GUILDS);
+		assert_eq!(subs.recent.front(), Some(&Id(10)));
+
+		subs.touch_front(Id(11));
+		assert_eq!(subs.recent.len(), MAX_SUBSCRIBED_GUILDS);
+		assert!(!subs.recent.contains(&Id(1)));
+
+		let desired = subs.desired(None, Some(Id(11)), Some(Id(1)), &[Id(15)], &known, true);
+		assert_eq!(desired.len(), MAX_SUBSCRIBED_GUILDS);
+		assert!(desired.contains(&Id(11)));
+		assert!(desired.contains(&Id(1)));
+		assert!(desired.contains(&Id(15)));
+		assert!(!desired.contains(&Id(2)));
+		assert!(!desired.contains(&Id(3)));
+
+		let only_pane = subs.desired(
+			Some(Id(99)),
+			Some(Id(11)),
+			Some(Id(1)),
+			&[Id(15)],
+			&known,
+			false,
+		);
+		assert_eq!(only_pane, BTreeSet::from([Id(99), Id(11), Id(1)]));
+
+		subs.touch_back(Id(15));
+		assert_eq!(subs.recent.len(), MAX_SUBSCRIBED_GUILDS);
+		assert!(subs.recent.contains(&Id(15)));
+		assert!(!subs.recent.contains(&Id(2)));
+	}
+
+	#[tokio::test]
+	async fn streaming_guild_in_supplemental_subscribes_and_clears_on_stop() {
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
+		let (_sub_tx, sub_rx) = watch::channel(None);
+		let (_viewed_tx, viewed_rx) = watch::channel(None);
+		let (_activity_tx, activity_rx) = watch::channel(None);
+		let (_presence_tx, presence_rx) = watch::channel(model::OwnPresence::default());
+		let (_queries_tx, queries_rx) = watch::channel(Default::default());
+		let (_spotify_tx, spotify_rx) = watch::channel(None);
+		let (_afk_tx, afk_rx) = watch::channel(false);
+		let ready_seen = Arc::new(tokio::sync::Notify::new());
+		let cleared = Arc::new(tokio::sync::Notify::new());
+		let packets = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+		let server = tokio::spawn({
+			let packets = packets.clone();
+			let cleared = cleared.clone();
+			async move {
+				let (stream, _) = listener.accept().await.unwrap();
+				let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+				socket
+					.send(Frame::Text(
+						json!({"op":10,"d":{"heartbeat_interval":120000}})
+							.to_string()
+							.into(),
+					))
+					.await
+					.unwrap();
+				assert!(matches!(socket.next().await, Some(Ok(Frame::Text(_)))));
+				socket
+					.send(Frame::Text(
+						json!({"op":0,"t":"READY","s":1,"d":{
+							"user":{"id":"1","username":"Owner"},
+							"session_id":"synthetic-stream-sub",
+							"resume_gateway_url":"wss://gateway.discord.gg/",
+							"guilds":[
+								{"id":"1","channels":[{"id":"10","type":0,"name":"text"}]},
+								{"id":"2","channels":[{"id":"20","type":2,"name":"voice"}]}
+							],
+							"private_channels":[]
+						}})
+						.to_string()
+						.into(),
+					))
+					.await
+					.unwrap();
+				socket
+					.send(Frame::Text(
+						json!({"op":0,"t":"READY_SUPPLEMENTAL","s":2,"d":{
+							"guilds":[
+								{"id":"1","voice_states":[]},
+								{"id":"2","voice_states":[{"channel_id":"20","user_id":"9","self_stream":true}]}
+							],
+							"merged_members":[[],[]]
+						}})
+						.to_string()
+						.into(),
+					))
+					.await
+					.unwrap();
+				while let Some(Ok(Frame::Text(text))) = socket.next().await {
+					let packet: serde_json::Value = serde_json::from_str(&text).unwrap();
+					if packet["op"] != 37 {
+						continue;
+					}
+					packets.lock().unwrap().push(packet.clone());
+					if packet["d"]["subscriptions"]["2"]["typing"] == true {
+						assert_eq!(packet["d"]["subscriptions"]["2"]["activities"], json!(true));
+						let _ = socket
+							.send(Frame::Text(
+								json!({"op":0,"t":"VOICE_STATE_UPDATE","s":3,"d":{"guild_id":"2","channel_id":"20","user_id":"9","self_stream":false}})
+									.to_string()
+									.into(),
+							))
+							.await;
+						cleared.notified().await;
+						let _ = socket
+							.send(Frame::Close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
+								code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Library(4004),
+								reason: "synthetic stop".into(),
+							})))
+							.await;
+						break;
+					}
+				}
+			}
+		});
+		let observations = watch::channel(ActivityObservation::Unconfirmed).0;
+		let observe_activity = |value| {
+			observations.send_replace(value);
+			Ok(())
+		};
+		let client = run_inner(
+			Arc::new(SessionSecret::from_owner_input("synthetic-owner-session".into()).unwrap()),
+			"wss://gateway.discord.gg/".into(),
+			sub_rx,
+			mpsc::channel(1).1,
+			Some(ActivityInput {
+				receiver: activity_rx,
+				own_presence: presence_rx,
+				member_queries: queries_rx,
+				spotify: spotify_rx,
+				afk: afk_rx,
+				viewed_guild: viewed_rx,
+				observe: &observe_activity,
+			}),
+			{
+				let ready_seen = ready_seen.clone();
+				let cleared = cleared.clone();
+				move |event| {
+					if matches!(event, Event::Startup(_)) {
+						ready_seen.notify_one();
+					}
+					if let Event::Voice(client_core::voice::Event::State {
+						guild: Some(Id(2)),
+						channel: Some(Id(20)),
+						user: Id(9),
+						streaming: false,
+						..
+					}) = event
+					{
+						cleared.notify_one();
+					}
+					Ok(())
+				}
+			},
+			Some(&endpoint),
+		);
+		let driver = async {
+			ready_seen.notified().await;
+			for _ in 0..4 {
+				tokio::task::yield_now().await;
+			}
+			tokio::time::pause();
+			tokio::time::advance(Duration::from_millis(200)).await;
+			for _ in 0..4 {
+				tokio::task::yield_now().await;
+			}
+			tokio::time::resume();
+		};
+		let (server_result, result, ()) = timeout(Duration::from_secs(10), async {
+			tokio::join!(server, client, driver)
+		})
+		.await
+		.unwrap();
+		server_result.unwrap();
+		assert_eq!(result, Err(Failure::Expired));
+		assert_eq!(packets.lock().unwrap().len(), 1);
 	}
 }
 

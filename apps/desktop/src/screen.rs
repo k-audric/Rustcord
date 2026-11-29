@@ -35,7 +35,7 @@ pub(super) struct Call<'a> {
 	pub identity: Arc<Identity>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Context {
 	generation: u64,
 	channel: Id,
@@ -95,8 +95,7 @@ pub(super) struct Screen {
 	status: Cow<'static, str>,
 	/// Outcome to state once as a toast on the next poll; the stage keeps no status line.
 	toast: Option<(ui::design::Level, Cow<'static, str>)>,
-	/// Last viewer count Discord reported for the own stream, and a cue waiting for `poll`.
-	viewers: Option<(Context, u16)>,
+	viewers: Option<(Context, u16, Vec<Id>)>,
 	viewer_cue: bool,
 	share_cued: bool,
 }
@@ -168,6 +167,8 @@ impl Screen {
 	fn close(&mut self, context: Context, message: impl Into<Cow<'static, str>>) {
 		self.pending = None;
 		self.retire_live();
+		self.viewers = None;
+		self.viewer_cue = false;
 		if self.closing.is_none() {
 			self.closing = Some(Closing {
 				context,
@@ -237,21 +238,23 @@ impl Screen {
 				self.pending = None;
 				self.retire_live();
 				self.closing = None;
-				// A server-side end names its cause, so it is never mistaken for a local stop.
+				self.viewers = None;
+				self.viewer_cue = false;
 				self.status = reason.unwrap_or("Screen sharing stopped").into();
 				if let Some(reason) = reason {
 					self.toast = Some((ui::design::Level::Info, (*reason).into()));
 				}
 			}
 			screen::Event::Failed(message) => self.fail(*message),
-			screen::Event::Viewers(count) => {
-				// As in Discord: chime when this stream gains a viewer while it had at most 25.
+			screen::Event::Viewers { count, ids } => {
 				let previous = self
 					.viewers
-					.filter(|(context, _)| *context == incoming)
-					.map_or(0, |(_, count)| count);
+					.as_ref()
+					.filter(|(context, _, _)| *context == incoming)
+					.map_or(0, |(_, count, _)| *count);
 				self.viewer_cue |= self.live.is_some() && *count > previous && previous <= 25;
-				self.viewers = Some((incoming, *count));
+				let ids = std::mem::take(ids);
+				self.viewers = Some((incoming, *count, ids));
 			}
 		}
 	}
@@ -279,6 +282,8 @@ impl Screen {
 			ui.screen.request = None;
 			ui.screen.busy = false;
 			ui.screen.sharing = false;
+			ui.screen.viewer_count = 0;
+			ui.screen.viewers.clear();
 			ui.screen.supported = false;
 			ui.screen.preview = None;
 			ui.screen.preview_paused = false;
@@ -511,6 +516,8 @@ impl Screen {
 							request: call.request,
 							stream_request: self.sequence,
 						};
+						self.viewers = None;
+						self.viewer_cue = false;
 						self.pending = Some(Pending {
 							context,
 							settings,
@@ -631,6 +638,18 @@ impl Screen {
 		} else {
 			ui.screen.preview = None;
 			ui.screen.preview_paused = false;
+		}
+		if let Some(live) = &self.live
+			&& let Some((context, count, ids)) = &self.viewers
+			&& *context == live.context
+		{
+			ui.screen.viewer_count = *count;
+			if ui.screen.viewers != *ids {
+				ui.screen.viewers.clone_from(ids);
+			}
+		} else {
+			ui.screen.viewer_count = 0;
+			ui.screen.viewers.clear();
 		}
 
 		if let Some(closing) = &mut self.closing {
@@ -897,5 +916,76 @@ mod tests {
 		));
 		assert!(ui.screen.busy);
 		assert!(ui.screen.status.contains("permission"));
+	}
+
+	#[test]
+	fn observe_tracks_and_clears_stream_viewers_for_active_context() {
+		let state = State::default();
+		let context = Context {
+			generation: state.generation,
+			channel: Id(20),
+			request: 7,
+			stream_request: 8,
+		};
+		let mut screen = Screen {
+			pending: Some(pending(
+				context,
+				Settings {
+					source: screen::SourceId::Display(1),
+					width: 1280,
+					height: 720,
+					fps: 30,
+					cursor: true,
+					audio: false,
+				},
+			)),
+			..Screen::default()
+		};
+
+		let mut wrong_context = Event::Voice(voice::Event::Stream {
+			channel: Id(20),
+			request: 7,
+			stream_request: 9,
+			event: screen::Event::Viewers {
+				count: 1,
+				ids: vec![Id(42)],
+			},
+		});
+		screen.observe(&state, &mut wrong_context);
+		assert!(screen.viewers.is_none());
+
+		let mut matching = Event::Voice(voice::Event::Stream {
+			channel: Id(20),
+			request: 7,
+			stream_request: 8,
+			event: screen::Event::Viewers {
+				count: 2,
+				ids: vec![Id(4), Id(5)],
+			},
+		});
+		screen.observe(&state, &mut matching);
+		assert_eq!(screen.viewers, Some((context, 2, vec![Id(4), Id(5)])));
+
+		let mut deleted = Event::Voice(voice::Event::Stream {
+			channel: Id(20),
+			request: 7,
+			stream_request: 8,
+			event: screen::Event::Deleted { reason: None },
+		});
+		screen.observe(&state, &mut deleted);
+		assert!(screen.viewers.is_none());
+		assert!(!screen.viewer_cue);
+
+		screen.viewers = Some((context, 1, vec![Id(9)]));
+		screen.viewer_cue = true;
+		screen.close(context, "stopped");
+		assert!(screen.viewers.is_none());
+		assert!(!screen.viewer_cue);
+
+		screen.viewers = Some((context, 1, vec![Id(9)]));
+		screen.viewer_cue = true;
+		screen.stop();
+		assert!(screen.viewers.is_none());
+		assert!(!screen.viewer_cue);
 	}
 }

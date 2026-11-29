@@ -150,9 +150,37 @@ jobs:
       - name: Ensure NSIS is installed
         shell: pwsh
         run: |
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
-            choco install nsis --no-progress -y
+          $findMakensis = {
+            $cmd = Get-Command makensis -CommandType Application -ErrorAction SilentlyContinue
+            if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source)) { return $cmd.Source }
+            foreach ($path in @(
+              "C:\Program Files (x86)\NSIS\makensis.exe",
+              "C:\Program Files\NSIS\makensis.exe",
+              "C:\ProgramData\chocolatey\bin\makensis.exe"
+            )) {
+              if (Test-Path $path) { return $path }
+            }
+            return $null
           }
+          $makensis = & $findMakensis
+          if (-not $makensis) {
+            choco install nsis --no-progress -y
+            if ($LASTEXITCODE -ne 0) {
+              Write-Warning "choco install nsis failed with exit code $LASTEXITCODE; trying winget"
+              winget install --id NSIS.NSIS -e --silent --accept-package-agreements --accept-source-agreements
+            }
+            $makensis = & $findMakensis
+            if (-not $makensis) {
+              $found = Get-ChildItem -Path "C:\Program Files*", "C:\ProgramData\chocolatey", "$env:LOCALAPPDATA\Programs" -Filter makensis.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($found) { $makensis = $found.FullName }
+            }
+          }
+          if (-not $makensis) {
+            throw "makensis.exe was not found after installing NSIS"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path -Parent $makensis)
+          & $makensis /VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run checks and login handoff tests
         run: |
           cargo xtask check

@@ -108,7 +108,10 @@ impl MessagingUi {
 				let rect = egui::Rect::from_min_size(screen.min, screen.size());
 				ui.painter().rect_filled(rect, 0, STAGE_FILL);
 				match focus {
-					StageFocus::LocalScreen => self.screen_tile(ui, rect, false),
+					StageFocus::LocalScreen => {
+						let guild = state.voice.active.as_ref().and_then(|call| call.guild);
+						let _ = self.screen_tile(ui, state, channel, guild, rect, false);
+					}
 					StageFocus::Stream(user) => {
 						self.stream_tile(ui, state, rect, channel, user, true)
 					}
@@ -1783,9 +1786,16 @@ impl MessagingUi {
 			return None;
 		}
 		let compact = rect.height() < 132.0;
+		let mut suppress_hover = false;
 		let hint = match tile {
 			Tile::LocalScreen => {
-				self.screen_tile(ui, rect, compact);
+				let guild = state
+					.voice
+					.active
+					.as_ref()
+					.and_then(|call| call.guild)
+					.or_else(|| state.channel(channel).and_then(|ch| ch.guild));
+				suppress_hover = self.screen_tile(ui, state, channel, guild, rect, compact);
 				self.screen
 					.capture_status
 					.unwrap_or("Your screen · local preview")
@@ -1852,17 +1862,27 @@ impl MessagingUi {
 			if response.clicked() {
 				return Some(tile.focus());
 			}
-			response.on_hover_text(hover);
-		} else if !hint.is_empty() {
+			if !suppress_hover {
+				response.on_hover_text(hover);
+			}
+		} else if !hint.is_empty() && !suppress_hover {
 			response.on_hover_text(hint);
 		}
 		None
 	}
 
-	fn screen_tile(&self, ui: &mut egui::Ui, rect: egui::Rect, compact: bool) {
+	fn screen_tile(
+		&mut self,
+		ui: &mut egui::Ui,
+		state: &State,
+		channel: Id,
+		guild: Option<Id>,
+		rect: egui::Rect,
+		compact: bool,
+	) -> bool {
 		if self.screen.preview_paused {
 			Self::paint_paused_preview(ui, rect);
-			return;
+			return false;
 		}
 		let content = self
 			.screen
@@ -1884,8 +1904,85 @@ impl MessagingUi {
 			egui::StrokeKind::Inside,
 		);
 		if !compact {
-			name_badge(ui, content, "Your screen", None, self.badge_opacity());
+			let opacity = self.badge_opacity();
+			if let Some(name_rect) = name_badge(ui, content, "Your screen", None, opacity) {
+				let viewer_count = self.screen.viewer_count;
+				let count_text = viewer_count.to_string();
+				let font = egui::FontId::new(13.0, design::medium_family(ui.ctx()));
+				let text_color = if viewer_count > 0 {
+					STAGE_TEXT
+				} else {
+					STAGE_MUTED
+				};
+				let galley = ui.painter().layout_no_wrap(count_text, font, text_color);
+				let badge_w = 8.0 + 13.0 + 5.0 + galley.size().x + 8.0;
+				let left = name_rect.right() + 6.0;
+				if left + badge_w <= content.right() - 8.0 {
+					let badge = egui::Rect::from_min_size(
+						egui::pos2(left, name_rect.top()),
+						egui::vec2(badge_w, 24.0),
+					);
+					let mut painter = ui.painter().clone();
+					painter.multiply_opacity(opacity);
+					painter.rect(
+						badge,
+						8,
+						egui::Color32::from_black_alpha(178),
+						egui::Stroke::new(1.0, egui::Color32::from_white_alpha(20)),
+						egui::StrokeKind::Inside,
+					);
+					crate::icons::paint(
+						&painter,
+						crate::icons::Icon::People,
+						egui::Rect::from_center_size(
+							egui::pos2(badge.left() + 8.0 + 6.5, badge.center().y),
+							egui::Vec2::splat(13.0),
+						),
+						text_color,
+					);
+					painter.galley(
+						egui::pos2(
+							badge.left() + 8.0 + 13.0 + 5.0,
+							badge.center().y - galley.size().y * 0.5,
+						),
+						galley,
+						text_color,
+					);
+					let accessible = if viewer_count == 1 {
+						"1 viewer".to_owned()
+					} else {
+						format!("{viewer_count} viewers")
+					};
+					let badge_response = ui.interact(
+						badge,
+						ui.scope_id().with("screen-viewers-badge"),
+						egui::Sense::hover(),
+					);
+					badge_response.widget_info(|| {
+						egui::WidgetInfo::labeled(egui::Role::Label, true, &accessible)
+					});
+					let badge_hovered = badge_response.hovered() || ui.rect_contains_pointer(badge);
+					if (badge_hovered || badge_response.has_focus())
+						&& !ui.ctx().input(|input| input.pointer.any_down())
+						&& !egui::Popup::is_any_open(ui.ctx())
+					{
+						egui::Tooltip::for_widget(&badge_response).show(|ui| {
+							paint_viewer_tooltip(
+								ui,
+								&mut self.avatars,
+								state,
+								channel,
+								guild,
+								viewer_count,
+								&self.screen.viewers,
+							);
+						});
+					}
+					return badge_hovered;
+				}
+			}
 		}
+		false
 	}
 
 	fn paint_paused_preview(ui: &egui::Ui, rect: egui::Rect) {
@@ -4821,6 +4918,8 @@ impl MessagingUi {
 		let Some(share) = self.screen.started.clone() else {
 			return false;
 		};
+		let (channel, guild) = (call.channel, call.guild);
+		let viewer_count = self.screen.viewer_count;
 		let colors = design::palette(ui);
 		let title = share.title.as_deref().unwrap_or("Your screen");
 		let quality = format!("{}p {}FPS", share.height, share.fps);
@@ -4856,7 +4955,7 @@ impl MessagingUi {
 						.clicked();
 						ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
 							ui.vertical(|ui| {
-								ui.spacing_mut().item_spacing.y = 0.0;
+								ui.spacing_mut().item_spacing.y = 2.0;
 								ui.add(
 									egui::Label::new(
 										design::semibold(ui, title, 15.0).color(colors.text_strong),
@@ -4864,13 +4963,86 @@ impl MessagingUi {
 									.truncate()
 									.selectable(false),
 								);
-								ui.add(
-									egui::Label::new(
-										RichText::new(quality).size(12.0).color(colors.accent),
-									)
-									.truncate()
-									.selectable(false),
-								);
+								ui.horizontal(|ui| {
+									ui.spacing_mut().item_spacing.x = 6.0;
+									ui.add(
+										egui::Label::new(
+											RichText::new(quality).size(12.0).color(colors.accent),
+										)
+										.truncate()
+										.selectable(false),
+									);
+									let viewer_label = viewer_count.to_string();
+									let tint = if viewer_count > 0 {
+										colors.text_strong
+									} else {
+										colors.muted
+									};
+									let pill_font =
+										egui::FontId::new(11.5, design::semibold_family(ui.ctx()));
+									let pill_galley =
+										ui.painter().layout_no_wrap(viewer_label, pill_font, tint);
+									let pill_width = 6.0 + 12.0 + 4.0 + pill_galley.size().x + 6.0;
+									let (pill_rect, pill_response) = ui.allocate_exact_size(
+										egui::vec2(pill_width, 18.0),
+										egui::Sense::hover(),
+									);
+									let fill = if viewer_count > 0 {
+										colors.base
+									} else {
+										egui::Color32::TRANSPARENT
+									};
+									ui.painter().rect(
+										pill_rect,
+										9,
+										fill,
+										design::hairline(ui),
+										egui::StrokeKind::Inside,
+									);
+									crate::icons::paint(
+										ui.painter(),
+										crate::icons::Icon::People,
+										egui::Rect::from_center_size(
+											egui::pos2(
+												pill_rect.left() + 6.0 + 6.0,
+												pill_rect.center().y,
+											),
+											egui::Vec2::splat(12.0),
+										),
+										tint,
+									);
+									ui.painter().galley(
+										egui::pos2(
+											pill_rect.left() + 6.0 + 12.0 + 4.0,
+											pill_rect.center().y - pill_galley.size().y * 0.5,
+										),
+										pill_galley,
+										tint,
+									);
+									let accessible = if viewer_count == 1 {
+										"1 viewer".to_owned()
+									} else {
+										format!("{viewer_count} viewers")
+									};
+									pill_response.widget_info(|| {
+										egui::WidgetInfo::labeled(
+											egui::Role::Label,
+											true,
+											&accessible,
+										)
+									});
+									pill_response.on_hover_ui(|ui| {
+										paint_viewer_tooltip(
+											ui,
+											&mut self.avatars,
+											state,
+											channel,
+											guild,
+											viewer_count,
+											&self.screen.viewers,
+										);
+									});
+								});
 							});
 						});
 					});
@@ -5725,9 +5897,9 @@ fn name_badge(
 	name: &str,
 	icon: Option<crate::icons::Icon>,
 	opacity: f32,
-) {
+) -> Option<egui::Rect> {
 	if opacity <= 0.0 {
-		return;
+		return None;
 	}
 	let mut painter = ui.painter().clone();
 	painter.multiply_opacity(opacity);
@@ -5766,6 +5938,7 @@ fn name_badge(
 			design::palette(ui).danger,
 		);
 	}
+	Some(badge)
 }
 
 /// Call chrome fades in while the pointer is over the stage or one of its menus is open.
@@ -6462,6 +6635,138 @@ impl<'a> MemberIndex<'a> {
 			return None;
 		}
 		self.members.get(&user).copied()
+	}
+}
+
+const MAX_SHOWN_VIEWERS: usize = 16;
+
+fn resolve_viewer(
+	state: &State,
+	channel: Id,
+	guild: Option<Id>,
+	user_id: Id,
+) -> (Option<&model::User>, &str) {
+	let identity = state
+		.voice
+		.roster
+		.iter()
+		.find(|entry| entry.channel == channel && entry.participant.user == user_id)
+		.and_then(|entry| entry.member.as_ref())
+		.map(|member| (&member.user, member.nick.as_deref()))
+		.or_else(|| {
+			guild.and_then(|guild| {
+				state
+					.members
+					.as_ref()
+					.filter(|list| list.guild == Some(guild))
+					.and_then(|list| {
+						list.slots
+							.iter()
+							.flatten()
+							.filter_map(|slot| match slot {
+								model::MemberSlot::Person(member) => Some(member),
+								_ => None,
+							})
+							.find(|member| member.user.id == user_id)
+							.map(|member| (&member.user, member.nick.as_deref()))
+					})
+			})
+		})
+		.or_else(|| {
+			state
+				.voice
+				.roster
+				.iter()
+				.find(|entry| entry.participant.user == user_id && entry.member.is_some())
+				.and_then(|entry| {
+					let member = entry.member.as_ref()?;
+					let nick = (Some(entry.guild) == guild)
+						.then_some(member.nick.as_deref())
+						.flatten();
+					Some((&member.user, nick))
+				})
+		});
+	let user = identity
+		.map(|(user, _)| user)
+		.or_else(|| participant_user(state, channel, user_id))
+		.or_else(|| state.friend(user_id))
+		.or_else(|| {
+			state
+				.channels
+				.iter()
+				.flat_map(|c| c.recipients.iter())
+				.find(|u| u.id == user_id)
+		});
+	let name = identity
+		.and_then(|(_, nick)| nick)
+		.filter(|nick| !nick.is_empty())
+		.or_else(|| {
+			guild
+				.and_then(|guild| state.guild_nicknames.get(guild, user_id).flatten())
+				.filter(|nick| !nick.is_empty())
+		})
+		.or_else(|| user.map(|u| u.name.as_str()).filter(|n| !n.is_empty()))
+		.unwrap_or("Participant");
+	(user, name)
+}
+
+fn paint_viewer_tooltip(
+	ui: &mut egui::Ui,
+	avatars: &mut crate::avatars::Avatars,
+	state: &State,
+	channel: Id,
+	guild: Option<Id>,
+	count: u16,
+	viewer_ids: &[Id],
+) {
+	let colors = design::palette(ui);
+	ui.set_min_width(140.0);
+	ui.set_max_width(240.0);
+	ui.spacing_mut().item_spacing.y = 6.0;
+	if count == 0 {
+		ui.label(
+			RichText::new("No viewers yet")
+				.size(12.5)
+				.color(colors.muted),
+		);
+		return;
+	}
+	let header = if count == 1 {
+		"1 Viewer".to_owned()
+	} else {
+		format!("{count} Viewers")
+	};
+	ui.label(design::semibold(ui, &header, 12.5).color(colors.text_strong));
+	if viewer_ids.is_empty() {
+		return;
+	}
+	let mut shown = 0usize;
+	for viewer_id in viewer_ids.iter().take(MAX_SHOWN_VIEWERS) {
+		shown += 1;
+		let (user, name) = resolve_viewer(state, channel, guild, *viewer_id);
+		ui.horizontal(|ui| {
+			ui.spacing_mut().item_spacing.x = 8.0;
+			let (avatar_rect, _) =
+				ui.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
+			if let Some(user) = user {
+				avatars.paint_user(ui, user, 20.0, avatar_rect, state.demo);
+			} else {
+				design::paint_avatar(ui, name, 20.0, avatar_rect);
+			}
+			ui.add(
+				egui::Label::new(RichText::new(name).size(13.0).color(colors.text))
+					.truncate()
+					.selectable(false),
+			);
+		});
+	}
+	let total = usize::from(count);
+	if total > shown {
+		ui.label(
+			RichText::new(format!("+{} more", total - shown))
+				.size(12.0)
+				.color(colors.muted),
+		);
 	}
 }
 
@@ -8486,5 +8791,177 @@ mod tests {
 		assert!(active_channel_elapsed(&state, Id(25)).is_none());
 		let empty_labels = render(&state, &mut view);
 		assert!(!empty_labels.iter().any(|text| text == &expected));
+	}
+
+	#[test]
+	fn resolve_viewer_prefers_roster_nick_then_member_recipient_friend_and_falls_back() {
+		let mut state = State::default();
+		let channel = Id(20);
+		let guild = Id(10);
+		let make_user = |id: u64, name: &str| model::User {
+			kind: model::AccountKind::Human,
+			webhook: false,
+			id: Id(id),
+			name: name.to_owned(),
+			avatar: None,
+			discriminator: 0,
+			primary_guild: None,
+			cosmetics: None,
+		};
+		let friend_user = make_user(4, "FriendName");
+		let recipient_user = make_user(3, "RecipientName");
+		let member_user = make_user(2, "MemberBase");
+		let roster_user = make_user(1, "RosterBase");
+		let other_guild_user = make_user(5, "OtherBase");
+
+		state.apply(client_core::Envelope {
+			generation: state.generation,
+			event: client_core::Event::UserAction(client_core::user_actions::Event::Relationships(
+				Some(vec![]),
+			)),
+		});
+		state.apply(client_core::Envelope {
+			generation: state.generation,
+			event: client_core::Event::UserAction(client_core::user_actions::Event::Friends(Some(
+				vec![(friend_user.clone(), "FriendName".to_owned())],
+			))),
+		});
+		state.channels.push(model::Channel {
+			icon: None,
+			last_message: None,
+			id: Id(99),
+			guild: None,
+			parent_id: None,
+			position: 0,
+			name: "dm".to_owned(),
+			kind: 1,
+			recipients: vec![recipient_user.clone()],
+			member_list_id: None,
+			message_count: None,
+			user_limit: None,
+			slowmode: 0,
+			tags: None,
+		});
+		state.members = Some(model::MemberList {
+			guild: Some(guild),
+			channel: Id(98),
+			request: 0,
+			start: 0,
+			slots: vec![Some(model::MemberSlot::Person(model::Member {
+				roles: vec![],
+				user: member_user.clone(),
+				nick: Some("ListNick".to_owned()),
+				status: None,
+				custom_status: None,
+				activities: vec![],
+				clients: model::ClientPlatforms::default(),
+			}))],
+			total: 1,
+			lazy: false,
+			freshness: model::Freshness::Fresh,
+			groups: vec![],
+			ranges: vec![],
+		});
+		state.voice.roster.push(client_core::voice::RosterEntry {
+			guild,
+			channel,
+			participant: client_core::voice::Participant {
+				user: Id(1),
+				muted: false,
+				deafened: false,
+				server_muted: false,
+				server_deafened: false,
+				video: false,
+				streaming: false,
+				suppressed: false,
+				requesting_to_speak: false,
+			},
+			member: Some(client_core::voice::VoiceMember {
+				user: roster_user.clone(),
+				nick: Some("RosterNick".to_owned()),
+			}),
+		});
+		state.voice.roster.push(client_core::voice::RosterEntry {
+			guild: Id(20),
+			channel: Id(21),
+			participant: client_core::voice::Participant {
+				user: Id(5),
+				muted: false,
+				deafened: false,
+				server_muted: false,
+				server_deafened: false,
+				video: false,
+				streaming: false,
+				suppressed: false,
+				requesting_to_speak: false,
+			},
+			member: Some(client_core::voice::VoiceMember {
+				user: other_guild_user.clone(),
+				nick: Some("OtherGuildNick".to_owned()),
+			}),
+		});
+		state
+			.guild_nicknames
+			.record(guild, Id(3), Some("CachedNick"));
+
+		assert_eq!(
+			resolve_viewer(&state, channel, Some(guild), Id(1))
+				.0
+				.map(|u| u.id),
+			Some(roster_user.id)
+		);
+		assert_eq!(
+			resolve_viewer(&state, channel, Some(guild), Id(1)).1,
+			"RosterNick"
+		);
+		assert_eq!(
+			resolve_viewer(&state, channel, Some(guild), Id(2))
+				.0
+				.map(|u| u.id),
+			Some(member_user.id)
+		);
+		assert_eq!(
+			resolve_viewer(&state, channel, Some(guild), Id(2)).1,
+			"ListNick"
+		);
+		assert_eq!(
+			resolve_viewer(&state, channel, Some(guild), Id(3))
+				.0
+				.map(|u| u.id),
+			Some(recipient_user.id)
+		);
+		assert_eq!(
+			resolve_viewer(&state, channel, Some(guild), Id(3)).1,
+			"CachedNick"
+		);
+		assert_eq!(
+			resolve_viewer(&state, channel, Some(guild), Id(4))
+				.0
+				.map(|u| u.id),
+			Some(friend_user.id)
+		);
+		assert_eq!(
+			resolve_viewer(&state, channel, Some(guild), Id(4)).1,
+			"FriendName"
+		);
+		assert_eq!(
+			resolve_viewer(&state, channel, Some(guild), Id(5))
+				.0
+				.map(|u| u.id),
+			Some(other_guild_user.id)
+		);
+		assert_eq!(
+			resolve_viewer(&state, channel, Some(guild), Id(5)).1,
+			"OtherBase"
+		);
+		assert!(
+			resolve_viewer(&state, channel, Some(guild), Id(999))
+				.0
+				.is_none()
+		);
+		assert_eq!(
+			resolve_viewer(&state, channel, Some(guild), Id(999)).1,
+			"Participant"
+		);
 	}
 }

@@ -66,7 +66,7 @@ pub(super) struct Calls {
 	superseded: Option<(Id, u64, Option<Id>)>,
 	stream: Option<StreamAttempt>,
 	watch: Option<WatchAttempt>,
-	guild_voice_users: BTreeMap<(Id, Id), Id>,
+	guild_voice_users: BTreeMap<(Id, Id), (Id, bool)>,
 	guild_voice_epoch: BTreeMap<Id, u64>,
 	channel_info_queried: BTreeMap<Id, (Instant, u64)>,
 	// Optional metadata, retained until READY_SUPPLEMENTAL or reset within the roster budget.
@@ -119,7 +119,7 @@ impl Calls {
 	}
 	pub(super) fn invalidate(&mut self, channel: Id) {
 		self.allowed.remove(&channel);
-		self.guild_voice_users.retain(|_, ch| *ch != channel);
+		self.guild_voice_users.retain(|_, (ch, _)| *ch != channel);
 		if self.active.is_some_and(|(active, _)| active == channel) {
 			self.active = None;
 			self.active_guild = None;
@@ -206,7 +206,7 @@ impl Calls {
 			nick: member.nick.map(|n| n.chars().take(128).collect()),
 		})
 	}
-	fn track_guild_voice_user(&mut self, guild: Id, user: Id, channel: Id) {
+	fn track_guild_voice_user(&mut self, guild: Id, user: Id, channel: Id, streaming: bool) {
 		self.guild_voice_users.remove(&(guild, user));
 		if self.guild_voice_users.len() >= voice::MAX_ROSTER {
 			let active_guild = self.active_guild;
@@ -225,12 +225,30 @@ impl Calls {
 			let had_channel = self
 				.guild_voice_users
 				.range((guild, Id(0))..=(guild, Id(u64::MAX)))
-				.any(|(_, &ch)| ch == channel);
-			self.guild_voice_users.insert((guild, user), channel);
+				.any(|(_, &(ch, _))| ch == channel);
+			self.guild_voice_users
+				.insert((guild, user), (channel, streaming));
 			if !had_channel {
 				self.bump_guild_voice_epoch(guild);
 			}
 		}
+	}
+	fn clear_guild_user_stream(&mut self, guild: Id, user: Id) {
+		if let Some((_, streaming)) = self.guild_voice_users.get_mut(&(guild, user)) {
+			*streaming = false;
+		}
+	}
+	pub(super) fn streaming_guilds(&self, limit: usize) -> Vec<Id> {
+		let mut guilds = Vec::new();
+		for (&(guild, _), &(_, streaming)) in &self.guild_voice_users {
+			if streaming && guilds.last() != Some(&guild) {
+				if guilds.len() >= limit {
+					break;
+				}
+				guilds.push(guild);
+			}
+		}
+		guilds
 	}
 	/// Passive roster for one guild. Rows past the count or byte bound are dropped rather than
 	/// failing sign-in; the roster is display-only and refreshes on reconnect.
@@ -289,7 +307,12 @@ impl Calls {
 			if bytes + entry.bytes() > voice::MAX_ROSTER_BYTES {
 				continue;
 			}
-			self.track_guild_voice_user(guild, entry.participant.user, channel);
+			self.track_guild_voice_user(
+				guild,
+				entry.participant.user,
+				channel,
+				entry.participant.streaming,
+			);
 			bytes += entry.bytes();
 			participants.push(entry);
 		}
@@ -857,18 +880,17 @@ impl Calls {
 					.and_then(|deleted| deleted.reason);
 				let reason = deletion_reason(raw_reason.as_deref());
 				let ended = stream_ended_reason(raw_reason.as_deref());
-				let target = self
-					.watch
-					.as_ref()
-					.filter(|watch| {
-						self.allowed
-							.get(&watch.channel)
-							.is_some_and(Option::is_some)
-					})
-					.map(|watch| (watch.channel, watch.streamer));
+				let target = self.watch.as_ref().and_then(|watch| {
+					self.allowed
+						.get(&watch.channel)
+						.copied()
+						.flatten()
+						.map(|guild| (guild, watch.channel, watch.streamer))
+				});
 				self.emit_watch(screen::Event::Deleted { reason }, emit)?;
 				self.watch = None;
-				if ended && let Some((channel, user)) = target {
+				if ended && let Some((guild, channel, user)) = target {
+					self.clear_guild_user_stream(guild, user);
 					emit(Event::Voice(voice::Event::ParticipantStream {
 						channel,
 						user,
@@ -933,6 +955,7 @@ impl Calls {
 				.and_then(|deleted| deleted.reason)
 				.is_some_and(|reason| stream_ended_reason(Some(reason.as_str())))
 		{
+			self.clear_guild_user_stream(guild, user);
 			emit(Event::Voice(voice::Event::ParticipantStream {
 				channel,
 				user,
@@ -1025,9 +1048,14 @@ impl Calls {
 				)?;
 			}
 			"STREAM_UPDATE" => {
-				// Only the count drives the viewer cue; a malformed refresh is ignored.
 				if let Ok(update) = decode::<stream::Update>(data) {
-					self.emit_stream(screen::Event::Viewers(update.viewers), emit)?;
+					self.emit_stream(
+						screen::Event::Viewers {
+							count: update.viewers.count,
+							ids: update.viewers.ids,
+						},
+						emit,
+					)?;
 				}
 			}
 			"STREAM_DELETE" => {
@@ -1037,6 +1065,9 @@ impl Calls {
 						emit,
 					);
 				};
+				if let Some((Some(guild), _, user)) = key.target() {
+					self.clear_guild_user_stream(guild, user);
+				}
 				let reason = deletion_reason(deleted.reason.as_deref());
 				let stream = self.stream.take().unwrap();
 				emit(Event::Voice(voice::Event::Stream {
@@ -1094,7 +1125,10 @@ impl Calls {
 		let allowed = state
 			.channel_id
 			.is_none_or(|channel| self.allowed.get(&channel) == Some(&state.guild_id));
-		if !allowed && !own {
+		let tracked = state
+			.guild_id
+			.is_some_and(|guild| self.guild_voice_users.contains_key(&(guild, state.user_id)));
+		if !allowed && !own && !tracked {
 			return Ok(());
 		}
 		let mut matches_active = allowed
@@ -1184,7 +1218,7 @@ impl Calls {
 		let participant = participant(&state);
 		if let Some(guild) = state.guild_id {
 			if let Some(channel) = state.channel_id.filter(|_| allowed) {
-				self.track_guild_voice_user(guild, state.user_id, channel);
+				self.track_guild_voice_user(guild, state.user_id, channel, participant.streaming);
 			} else {
 				self.guild_voice_users.remove(&(guild, state.user_id));
 			}
@@ -1206,8 +1240,8 @@ impl Calls {
 			deafened: participant.deafened,
 			server_muted: participant.server_muted,
 			server_deafened: participant.server_deafened,
-			video: participant.video,
-			streaming: participant.streaming,
+			video: allowed && participant.video,
+			streaming: allowed && participant.streaming,
 			suppressed: participant.suppressed,
 			requesting_to_speak: participant.requesting_to_speak,
 		}))?;
@@ -2854,9 +2888,9 @@ mod tests {
 			events.lock().unwrap().remove(3),
 			Event::Voice(voice::Event::Stream {
 				stream_request: 8,
-				event: screen::Event::Viewers(2),
+				event: screen::Event::Viewers { count: 2, ref ids },
 				..
-			})
+			}) if ids == &[Id(4), Id(5)]
 		));
 		assert_eq!(
 			events.lock().unwrap().len(),
@@ -3321,5 +3355,78 @@ mod tests {
 		);
 		assert_eq!(cosmetics.nameplate.as_ref().unwrap().asset, "nameplates/x/");
 		assert_eq!(cosmetics.name_style.as_ref().unwrap().font, 14);
+	}
+
+	#[test]
+	fn tracked_voice_user_moving_to_unallowed_channel_clears_roster_and_streaming() {
+		let events = Mutex::new(Vec::new());
+		let emit = |event| {
+			events.lock().unwrap().push(event);
+			Ok(())
+		};
+		let mut calls = Calls::default();
+		calls.allowed.insert(Id(20), Some(Id(10)));
+
+		calls
+			.dispatch(
+				"VOICE_STATE_UPDATE",
+				br#"{"guild_id":"10","channel_id":"20","user_id":"2","self_stream":true}"#,
+				Some(Id(1)),
+				&emit,
+			)
+			.unwrap();
+		assert_eq!(calls.streaming_guilds(10), vec![Id(10)]);
+
+		calls
+			.dispatch(
+				"VOICE_STATE_UPDATE",
+				br#"{"guild_id":"10","channel_id":"20","user_id":"2","self_stream":false}"#,
+				Some(Id(1)),
+				&emit,
+			)
+			.unwrap();
+		assert!(calls.streaming_guilds(10).is_empty());
+
+		calls
+			.dispatch(
+				"VOICE_STATE_UPDATE",
+				br#"{"guild_id":"10","channel_id":"20","user_id":"2","self_stream":true}"#,
+				Some(Id(1)),
+				&emit,
+			)
+			.unwrap();
+		assert_eq!(calls.streaming_guilds(10), vec![Id(10)]);
+
+		events.lock().unwrap().clear();
+		calls
+			.dispatch(
+				"VOICE_STATE_UPDATE",
+				br#"{"guild_id":"10","channel_id":"99","user_id":"2","self_stream":true}"#,
+				Some(Id(1)),
+				&emit,
+			)
+			.unwrap();
+		assert!(matches!(
+			events.lock().unwrap().as_slice(),
+			[Event::Voice(voice::Event::State {
+				guild: Some(Id(10)),
+				channel: None,
+				user: Id(2),
+				streaming: false,
+				..
+			})]
+		));
+		assert!(calls.streaming_guilds(10).is_empty());
+
+		events.lock().unwrap().clear();
+		calls
+			.dispatch(
+				"VOICE_STATE_UPDATE",
+				br#"{"guild_id":"10","channel_id":"99","user_id":"3","self_stream":true}"#,
+				Some(Id(1)),
+				&emit,
+			)
+			.unwrap();
+		assert!(events.lock().unwrap().is_empty());
 	}
 }
