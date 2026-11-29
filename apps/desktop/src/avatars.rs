@@ -1173,6 +1173,53 @@ pub(crate) fn notification_image_path(account: Id, key: &str) -> Option<String> 
 		.map(str::to_owned)
 }
 
+pub(crate) fn read_cached_account_avatar(
+	account: Id,
+	key: &str,
+	retention: Duration,
+) -> Option<egui::ColorImage> {
+	let root = local_store::data_dir()
+		.ok()?
+		.join("avatars")
+		.join(account.to_string());
+	read_cached_avatar_at(&root, key, retention)
+}
+
+fn read_cached_avatar_at(root: &Path, key: &str, retention: Duration) -> Option<egui::ColorImage> {
+	let name = disk_key(key)?;
+	let path = partition_root(root, partition(key)).join(format!("{name}.png"));
+	let file = fs::File::open(&path).ok()?;
+	let metadata = file.metadata().ok()?;
+	let limit = encoded_limit(key);
+	if metadata.len() > limit as u64
+		|| SystemTime::now()
+			.duration_since(metadata.modified().ok()?)
+			.unwrap_or_default()
+			>= retention
+	{
+		return None;
+	}
+	let mut bytes = Vec::with_capacity(metadata.len() as usize);
+	file.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
+	if bytes.len() > limit {
+		return None;
+	}
+	let budget = Budget {
+		encoded: limit,
+		..budget(key)
+	};
+	decode(&bytes, &budget)
+}
+
+pub(crate) fn clear_account_cache(runtime: &tokio::runtime::Runtime, account: Id) {
+	let root = local_store::data_dir()
+		.ok()
+		.map(|root| root.join("avatars").join(account.to_string()));
+	runtime.spawn_blocking(move || {
+		let _ = clear_directory(root.as_deref());
+	});
+}
+
 /// Moves shared artwork cached before the artwork partition existed, once, so upgrading
 /// does not download every emoji and badge again. Hashed names cannot be classified and
 /// simply age out of the media cache.
@@ -3739,4 +3786,36 @@ fn provider_clip_stills_fetch_the_clip_and_unknown_hosts_stay_unfetched() {
 	assert_eq!(still(proxied), Some((proxied.to_owned(), None)));
 	assert!(is_isobmff(b"\0\0\0\x18ftypmp42"));
 	assert!(decode(b"\0\0\0\x18ftypmp42 not a clip", &budget("gif:x")).is_none());
+}
+
+#[test]
+fn cached_saved_account_avatar_reads_media_and_artwork_partitions_and_enforces_retention() {
+	let root = std::env::temp_dir().join(format!(
+		"rustcord-saved-avatar-test-{}-{}",
+		std::process::id(),
+		SystemTime::now()
+			.duration_since(SystemTime::UNIX_EPOCH)
+			.unwrap()
+			.as_nanos()
+	));
+	let mut raw = Vec::new();
+	let image = image::RgbaImage::from_pixel(32, 32, image::Rgba([40, 120, 220, 255]));
+	image::codecs::png::PngEncoder::new(&mut raw)
+		.write_image(image.as_raw(), 32, 32, image::ExtendedColorType::Rgba8)
+		.unwrap();
+	let custom_key = "42-0123456789abcdef0123456789abcdef";
+	let mut media = Disk::open(partition_root(&root, partition(custom_key))).unwrap();
+	media.write(custom_key, &raw).unwrap();
+	let mut artwork = Disk::open(partition_root(&root, partition("default-2"))).unwrap();
+	artwork.write("default-2", &raw).unwrap();
+
+	let custom = read_cached_avatar_at(&root, custom_key, Duration::from_secs(3600)).unwrap();
+	assert_eq!(custom.resolution(), [32, 32]);
+	let default_avatar =
+		read_cached_avatar_at(&root, "default-2", Duration::from_secs(3600)).unwrap();
+	assert_eq!(default_avatar.resolution(), [32, 32]);
+	assert!(read_cached_avatar_at(&root, "default-3", Duration::from_secs(3600)).is_none());
+	assert!(read_cached_avatar_at(&root, custom_key, Duration::ZERO).is_none());
+
+	let _ = fs::remove_dir_all(&root);
 }

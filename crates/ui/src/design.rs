@@ -2325,6 +2325,16 @@ pub fn account_row_with_remove(
 	handle: &str,
 	removable: bool,
 ) -> (egui::Response, Option<egui::Response>) {
+	account_row_with_avatar_and_remove(ui, name, handle, None, removable)
+}
+
+pub fn account_row_with_avatar_and_remove(
+	ui: &mut egui::Ui,
+	name: &str,
+	handle: &str,
+	avatar_texture: Option<&egui::TextureHandle>,
+	removable: bool,
+) -> (egui::Response, Option<egui::Response>) {
 	let p = palette(ui);
 	let (rect, response) =
 		ui.allocate_exact_size(egui::vec2(ui.available_width(), 54.0), egui::Sense::click());
@@ -2360,7 +2370,24 @@ pub fn account_row_with_remove(
 			egui::pos2(rect.left() + 30.0, rect.center().y),
 			egui::Vec2::splat(34.0),
 		);
-		paint_avatar(ui, name, 34.0, avatar);
+		if let Some(texture) = avatar_texture {
+			let avatar = avatar.round_to_pixels(ui.pixels_per_point());
+			let source = texture.resolution_vec2();
+			let scale = (avatar.width() / source.x).max(avatar.height() / source.y);
+			let uv_size = avatar.size() / (source * scale);
+			let tint = if enabled {
+				Color32::WHITE
+			} else {
+				Color32::WHITE.gamma_multiply(0.6)
+			};
+			egui::Image::new(texture)
+				.uv(egui::Rect::from_center_size(egui::pos2(0.5, 0.5), uv_size))
+				.tint(tint)
+				.corner_radius(17)
+				.paint_at(ui, avatar);
+		} else {
+			paint_avatar(ui, name, 34.0, avatar);
+		}
 		let name_font = FontId::new(15.0, medium_family(ui.ctx()));
 		let handle_font = FontId::proportional(12.5);
 		let stack_h = ui.fonts_mut(|f| f.row_height(&name_font) + 1.0 + f.row_height(&handle_font));

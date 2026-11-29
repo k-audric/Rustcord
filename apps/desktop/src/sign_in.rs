@@ -16,6 +16,90 @@ const CARD_PADDING: f32 = 32.0;
 /// card's padding.
 const SIGN_IN_WIDE: f32 = 684.0 + CARD_PADDING * 2.0;
 
+#[derive(Default)]
+pub(super) struct SignInAvatars {
+	textures: std::collections::HashMap<(model::Id, String), Option<egui::TextureHandle>>,
+	pending: std::collections::HashSet<(model::Id, String)>,
+	tx: Option<std::sync::mpsc::Sender<(model::Id, String, Option<egui::ColorImage>)>>,
+	rx: Option<std::sync::mpsc::Receiver<(model::Id, String, Option<egui::ColorImage>)>>,
+}
+
+impl SignInAvatars {
+	pub(super) fn clear(&mut self) {
+		self.textures.clear();
+		self.pending.clear();
+		self.tx = None;
+		self.rx = None;
+	}
+	fn forget(&mut self, id: model::Id) {
+		self.textures.retain(|(account, _), _| *account != id);
+		self.pending.retain(|(account, _)| *account != id);
+	}
+	fn sync(
+		&mut self,
+		ctx: &egui::Context,
+		runtime: &tokio::runtime::Runtime,
+		accounts: &[model::SavedAccount],
+		retention: std::time::Duration,
+		wait_cleanup: bool,
+	) {
+		let active: std::collections::HashSet<(model::Id, String)> = accounts
+			.iter()
+			.take(model::MAX_SAVED_ACCOUNTS)
+			.map(|account| (account.id, account.user().avatar_key()))
+			.collect();
+		self.textures.retain(|key, _| active.contains(key));
+		self.pending.retain(|key| active.contains(key));
+		if let Some(rx) = &self.rx {
+			while let Ok((id, avatar_key, image)) = rx.try_recv() {
+				let entry = (id, avatar_key);
+				self.pending.remove(&entry);
+				if active.contains(&entry) {
+					let texture = image.map(|image| {
+						ctx.load_texture(
+							format!("sign-in-avatar-{}-{}", entry.0, entry.1),
+							image,
+							egui::TextureOptions::LINEAR,
+						)
+					});
+					self.textures.insert(entry, texture);
+				}
+			}
+		}
+		if wait_cleanup {
+			return;
+		}
+		for account in accounts.iter().take(model::MAX_SAVED_ACCOUNTS) {
+			let avatar_key = account.user().avatar_key();
+			let entry = (account.id, avatar_key.clone());
+			if self.textures.contains_key(&entry) || self.pending.contains(&entry) {
+				continue;
+			}
+			let tx = if let Some(tx) = &self.tx {
+				tx.clone()
+			} else {
+				let (tx, rx) = std::sync::mpsc::channel();
+				self.tx = Some(tx.clone());
+				self.rx = Some(rx);
+				tx
+			};
+			self.pending.insert(entry);
+			let id = account.id;
+			let wake = ctx.clone();
+			runtime.spawn_blocking(move || {
+				let image = avatars::read_cached_account_avatar(id, &avatar_key, retention);
+				let _ = tx.send((id, avatar_key, image));
+				wake.request_repaint();
+			});
+		}
+	}
+	fn get(&self, id: model::Id, avatar_key: &str) -> Option<&egui::TextureHandle> {
+		self.textures
+			.get(&(id, avatar_key.to_owned()))
+			.and_then(|texture| texture.as_ref())
+	}
+}
+
 impl Desktop {
 	pub(super) fn connect(&mut self, secret: SessionSecret, save: bool, ctx: &egui::Context) {
 		if self.presence_load_pending {
@@ -128,7 +212,12 @@ impl Desktop {
 		self.messaging.camera_test_requested = false;
 		self.messaging.camera_test_texture = None;
 		let was_demo = self.state.demo;
-		self.clear_avatars(ctx);
+		if intent.forgets() {
+			self.clear_avatars(ctx);
+		} else {
+			self.stop_avatars();
+		}
+		self.sign_in_avatars.clear();
 		self.login = None;
 		self.native.close();
 		self.connection = None;
@@ -264,6 +353,8 @@ impl Desktop {
 			return;
 		}
 		self.messaging.accounts.retain(|saved| saved.id != account);
+		self.sign_in_avatars.forget(account);
+		avatars::clear_account_cache(&self.runtime, account);
 		if let Some(store) = &self.store {
 			let _ = store.send.try_send((
 				self.state.generation,
@@ -707,7 +798,16 @@ impl Desktop {
 			.color(p.muted),
 		);
 		ui.add_space(8.0);
-		let saved: Vec<(model::Id, String, String)> = self
+		if !self.fixture_only && !self.state.demo {
+			self.sign_in_avatars.sync(
+				ui.ctx(),
+				&self.runtime,
+				&self.messaging.accounts,
+				self.messaging.image_cache.retention(),
+				self.avatar_cleanup.is_some(),
+			);
+		}
+		let saved: Vec<(model::Id, String, String, String)> = self
 			.messaging
 			.accounts
 			.iter()
@@ -719,36 +819,55 @@ impl Desktop {
 						.handle()
 						.map(|handle| format!("@{handle}"))
 						.unwrap_or_default(),
+					account.user().avatar_key(),
 				)
 			})
 			.collect();
-		// Four rows fit without crowding the card; the rest scroll inside the list.
 		let rows = saved.len().min(4) as f32;
 		let height = rows * 54.0 + (rows - 1.0) * 8.0;
 		let mut chosen = None;
 		let mut forget = None;
-		egui::ScrollArea::vertical()
-			.id_salt("saved-accounts")
-			.max_height(height)
-			.min_scrolled_height(height)
-			.show(ui, |ui| {
-				ui.spacing_mut().item_spacing.y = 8.0;
-				let layout = *ui.layout();
-				ui::design::scroll_gutter(ui, "saved-accounts-list", 10.0, 80.0, layout, |ui| {
-					for (id, label, handle) in saved {
-						let (row, remove) = ui
-							.add_enabled_ui(enabled, |ui| {
-								ui::design::account_row_with_remove(ui, &label, &handle, true)
-							})
-							.inner;
-						if remove.is_some_and(|remove| remove.clicked()) {
-							forget = Some(id);
-						} else if row.clicked() {
-							chosen = Some(id);
-						}
-					}
+		let sign_in_avatars = &self.sign_in_avatars;
+		let mut render_rows = |ui: &mut egui::Ui| {
+			for (id, label, handle, avatar_key) in &saved {
+				let texture = sign_in_avatars.get(*id, avatar_key);
+				let (row, remove) = ui
+					.add_enabled_ui(enabled, |ui| {
+						ui::design::account_row_with_avatar_and_remove(
+							ui, label, handle, texture, true,
+						)
+					})
+					.inner;
+				if remove.is_some_and(|remove| remove.clicked()) {
+					forget = Some(*id);
+				} else if row.clicked() {
+					chosen = Some(*id);
+				}
+			}
+		};
+		if saved.len() > 4 {
+			egui::ScrollArea::vertical()
+				.id_salt("saved-accounts")
+				.max_height(height)
+				.min_scrolled_height(height)
+				.show(ui, |ui| {
+					ui.spacing_mut().item_spacing.y = 8.0;
+					let layout = *ui.layout();
+					ui::design::scroll_gutter(
+						ui,
+						"saved-accounts-list",
+						10.0,
+						80.0,
+						layout,
+						render_rows,
+					);
 				});
+		} else {
+			ui.scope(|ui| {
+				ui.spacing_mut().item_spacing.y = 8.0;
+				render_rows(ui);
 			});
+		}
 		if let Some(id) = forget {
 			self.confirming_forget = Some(id);
 		} else if let Some(id) = chosen {

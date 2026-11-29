@@ -1149,6 +1149,7 @@ struct Desktop {
 	avatar_start_failed: bool,
 	avatar_clear_account: Option<model::Id>,
 	avatar_cleanup: Option<std::sync::mpsc::Receiver<Result<(), &'static str>>>,
+	sign_in_avatars: sign_in::SignInAvatars,
 	voice: voice::Voice,
 	runtime: tokio::runtime::Runtime,
 	store: Option<credentials::Store>,
@@ -2777,6 +2778,7 @@ impl Desktop {
 			avatar_cleanup: None,
 			avatar_start_failed: false,
 			avatar_clear_account: None,
+			sign_in_avatars: sign_in::SignInAvatars::default(),
 			voice: voice::Voice::default(),
 			runtime,
 			store,
@@ -5194,6 +5196,13 @@ impl Desktop {
 			self.messaging.hold_demo_images();
 		}
 	}
+	fn stop_avatars(&mut self) {
+		self.avatar_start_failed = false;
+		if let Some(worker) = self.avatars.take() {
+			self.avatar_cleanup = Some(worker.shutdown());
+		}
+		self.messaging.clear_avatars();
+	}
 	fn clear_avatars(&mut self, ctx: &egui::Context) {
 		self.avatar_start_failed = false;
 		if self.avatar_cleanup.is_some() && !self.fixture_only && !self.state.demo {
@@ -5265,6 +5274,7 @@ impl Desktop {
 			}
 			return;
 		}
+		self.sign_in_avatars.clear();
 		if !self.avatar_start_failed
 			&& self.avatars.is_none()
 			&& self.avatar_cleanup.is_none()

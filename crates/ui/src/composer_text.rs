@@ -105,6 +105,128 @@ pub(crate) fn paragraph_rtl(text: &str, index: usize) -> bool {
 	paragraph_at(&bidi, byte).is_some_and(|paragraph| paragraph.level.is_rtl())
 }
 
+fn code_ranges(text: &str) -> Vec<Range<usize>> {
+	if !text.contains('`') {
+		return Vec::new();
+	}
+	let bytes = text.as_bytes();
+	let mut ranges = Vec::new();
+	let mut i = 0;
+	let mut line_start = true;
+	while i < bytes.len() {
+		if line_start {
+			let mut indent = i;
+			while indent < bytes.len() && indent - i < 3 && bytes[indent] == b' ' {
+				indent += 1;
+			}
+			let mut ticks = indent;
+			while ticks < bytes.len() && bytes[ticks] == b'`' {
+				ticks += 1;
+			}
+			let fence_len = ticks - indent;
+			if fence_len >= 3 {
+				let line_end = text[ticks..]
+					.find('\n')
+					.map_or(bytes.len(), |n| ticks + n + 1);
+				if !text[ticks..line_end].contains('`') {
+					let mut cursor = line_end;
+					let mut end = bytes.len();
+					while cursor < bytes.len() {
+						let next_end = text[cursor..]
+							.find('\n')
+							.map_or(bytes.len(), |n| cursor + n + 1);
+						let mut c = cursor;
+						while c < next_end && c - cursor < 3 && bytes[c] == b' ' {
+							c += 1;
+						}
+						let mut close_ticks = c;
+						while close_ticks < next_end && bytes[close_ticks] == b'`' {
+							close_ticks += 1;
+						}
+						if close_ticks - c >= fence_len
+							&& text[close_ticks..next_end].trim().is_empty()
+						{
+							end = next_end;
+							break;
+						}
+						cursor = next_end;
+					}
+					ranges.push(indent..end);
+					i = end;
+					line_start = true;
+					continue;
+				}
+			}
+		}
+		if bytes[i] == b'`' {
+			let start = i;
+			while i < bytes.len() && bytes[i] == b'`' {
+				i += 1;
+			}
+			let tick_len = i - start;
+			let mut search = i;
+			while search < bytes.len() {
+				if bytes[search] == b'`' {
+					let close_start = search;
+					while search < bytes.len() && bytes[search] == b'`' {
+						search += 1;
+					}
+					if search - close_start == tick_len {
+						ranges.push(start..search);
+						i = search;
+						break;
+					}
+				} else {
+					search += 1;
+				}
+			}
+			line_start = false;
+			continue;
+		}
+		line_start = bytes[i] == b'\n';
+		i += 1;
+	}
+	ranges
+}
+
+fn url_prefix(text: &str, byte: usize, code: &[Range<usize>]) -> Option<usize> {
+	if code.iter().any(|range| range.contains(&byte)) {
+		return None;
+	}
+	let prev = text[..byte].chars().next_back();
+	if prev.is_some_and(|c| {
+		!c.is_whitespace()
+			&& !matches!(
+				c,
+				'(' | '[' | '{' | '<' | '"' | '\'' | '|' | '*' | '_' | '~'
+			)
+	}) {
+		return None;
+	}
+	let tail = &text[byte..];
+	let has_scheme = tail
+		.get(..8)
+		.is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+		|| tail
+			.get(..7)
+			.is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"));
+	if !has_scheme {
+		return None;
+	}
+	let end = tail
+		.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '`'))
+		.unwrap_or(tail.len());
+	let mut target =
+		tail[..end].trim_end_matches(['.', ',', ';', '!', '?', ']', '}', '"', '\'', '|']);
+	if let Some(delim @ ('*' | '_' | '~')) = prev {
+		target = target.trim_end_matches(delim);
+	}
+	while target.ends_with(')') && target.matches(')').count() > target.matches('(').count() {
+		target = &target[..target.len() - 1];
+	}
+	crate::markdown::external_url(target).map(|_| target.len())
+}
+
 impl Layout {
 	#[cfg(any(test, debug_assertions))]
 	#[allow(clippy::too_many_arguments)]
@@ -162,6 +284,7 @@ impl Layout {
 		let colors = crate::design::palette(ui);
 		colors.text.hash(&mut key);
 		colors.accent.hash(&mut key);
+		colors.link.hash(&mut key);
 		colors.mention_text.hash(&mut key);
 		colors.mention_bg.hash(&mut key);
 		colors.muted.hash(&mut key);
@@ -209,6 +332,11 @@ impl Layout {
 			valign: egui::Align::Center,
 			..Default::default()
 		};
+		let link_format = TextFormat {
+			color: colors.link,
+			..format.clone()
+		};
+		let code = code_ranges(text);
 		let size = emoji::inline_size(ui);
 		let mut job = LayoutJob::default();
 		job.wrap.max_width = width;
@@ -227,6 +355,7 @@ impl Layout {
 			let mut icon = None;
 			let mut game_icon = None;
 			let mut artwork = false;
+			let mut is_link = false;
 			let length = if let Some((id, len)) = model::game_mention_prefix(tail) {
 				label = Some((games.label(id), colors.mention_text));
 				background = colors.mention_bg;
@@ -296,6 +425,9 @@ impl Layout {
 					label = Some((format!(":{name}:"), colors.muted));
 				}
 				len
+			} else if let Some(len) = url_prefix(text, byte, &code) {
+				is_link = true;
+				len
 			} else {
 				let grapheme = tail.graphemes(true).next().expect("nonempty tail");
 				image = emoji::image(ui.ctx(), grapheme, size);
@@ -331,7 +463,8 @@ impl Layout {
 				});
 				projected += 1;
 			} else {
-				job.append(raw, 0.0, format.clone());
+				let text_format = if is_link { &link_format } else { &format };
+				job.append(raw, 0.0, text_format.clone());
 				projected += count;
 			}
 			byte += length;
@@ -1366,6 +1499,120 @@ mod tests {
 				(text_center - row.size.y * 0.5).abs() <= 1.0,
 				"plain text must stay vertically centered beside inline pills: text_center={text_center}, row_height={}",
 				row.size.y
+			);
+		})
+		.drop_without_applying_deltas();
+	}
+
+	#[test]
+	fn draft_urls_highlight_in_link_color_outside_code_and_keep_inline_mentions() {
+		let ctx = egui::Context::default();
+		let mut avatars = Avatars::default();
+		let mut layout = Layout::default();
+		let glyph_color = |galley: &egui::Galley, index: usize| -> Color32 {
+			let mut seen = 0;
+			for placed in &galley.rows {
+				let row = &placed.row;
+				for (i, glyph) in row.glyphs.iter().enumerate() {
+					if seen == index {
+						let start = glyph.first_vertex as usize;
+						let end = row
+							.glyphs
+							.get(i + 1)
+							.map_or(row.visuals.glyph_vertex_range.end, |next| {
+								next.first_vertex as usize
+							});
+						assert!(start < end, "expected visible glyph at char {index}");
+						return row.visuals.mesh.vertices[start].color;
+					}
+					seen += 1;
+				}
+				seen += usize::from(placed.ends_with_newline);
+			}
+			panic!("glyph {index} out of bounds");
+		};
+		ctx.run_ui(Default::default(), |ui| {
+			let colors = crate::design::palette(ui);
+			assert_ne!(colors.link, colors.text);
+
+			let plain = layout.galley(
+				ui,
+				"see https://abc.com.",
+				300.0,
+				&[],
+				&[],
+				&[],
+				false,
+				&mut avatars,
+				true,
+			);
+			assert_eq!(glyph_color(&plain, 0), colors.text);
+			assert_eq!(glyph_color(&plain, 4), colors.link);
+			assert_eq!(glyph_color(&plain, 18), colors.link);
+			assert_eq!(glyph_color(&plain, 19), colors.text);
+
+			let wrapped = layout.galley(
+				ui,
+				"<https://abc.com> **http://example.org/a**",
+				400.0,
+				&[],
+				&[],
+				&[],
+				false,
+				&mut avatars,
+				true,
+			);
+			assert_eq!(glyph_color(&wrapped, 0), colors.text);
+			assert_eq!(glyph_color(&wrapped, 1), colors.link);
+			assert_eq!(glyph_color(&wrapped, 16), colors.text);
+			assert_eq!(glyph_color(&wrapped, 20), colors.link);
+			assert_eq!(glyph_color(&wrapped, 40), colors.text);
+
+			let mixed = layout.galley(
+				ui,
+				"hi <@42> https://abc.com",
+				400.0,
+				&users(),
+				&[],
+				&[],
+				false,
+				&mut avatars,
+				true,
+			);
+			assert_eq!(mixed.job.text, "hi <@42> https://abc.com");
+			assert_eq!(glyph_color(&mixed, 0), colors.text);
+			assert_eq!(glyph_color(&mixed, 9), colors.link);
+
+			let code = layout.galley(
+				ui,
+				"`https://abc.com`\n```\nhttps://abc.com\n```\nhttps://",
+				400.0,
+				&[],
+				&[],
+				&[],
+				false,
+				&mut avatars,
+				true,
+			);
+			assert_eq!(glyph_color(&code, 1), colors.text);
+			assert_eq!(glyph_color(&code, 22), colors.text);
+			assert_eq!(glyph_color(&code, 42), colors.text);
+
+			let share = layout.galley(
+				ui,
+				"[sticker](https://cdn.discordapp.com/stickers/2.png)",
+				400.0,
+				&[],
+				&[],
+				&[],
+				false,
+				&mut avatars,
+				true,
+			);
+			assert_eq!(layout.inlines.len(), 1);
+			assert_eq!(
+				share.job.text,
+				"[sticker](https://cdn.discordapp.com/stickers/2.png)"
 			);
 		})
 		.drop_without_applying_deltas();
