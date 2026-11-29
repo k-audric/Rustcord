@@ -73,7 +73,8 @@ pub(crate) fn label(
 	let (rect, mut response) = ui.allocate_exact_size(vec2(plain.size().x, row), sense);
 	// `contains_pointer` ignores the row or message widget that sits over the name.
 	let styled = always || ROW_HOVER.get() || response.contains_pointer();
-	let galley = if styled {
+	let colored = styled && !style.colors.is_empty();
+	let galley = if colored {
 		crate::role_names::gradient(
 			ui,
 			text,
@@ -88,7 +89,7 @@ pub(crate) fn label(
 		plain
 	};
 	let pos = egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5);
-	if styled {
+	if colored {
 		paint_backdrop(ui, backdrop, style, &galley, pos);
 	}
 	ui.painter().galley(pos, galley.clone(), fallback);
@@ -127,7 +128,10 @@ pub(crate) fn backdrop(style: &NameStyle, galley: &Arc<Galley>, pos: Pos2) -> Ve
 			})
 			.collect::<Vec<_>>()
 	};
-	let glow = rgb(style.colors[0]);
+	let Some(&first) = style.colors.first() else {
+		return Vec::new();
+	};
+	let glow = rgb(first);
 	let shadow = rgb(style.colors.get(1).copied().unwrap_or(0));
 	match style.effect {
 		// Faint, so the halo lifts the name without smearing its letters.
@@ -158,4 +162,54 @@ pub(crate) fn paint_backdrop(
 ) {
 	ui.painter()
 		.set(layer, Shape::Vec(backdrop(style, galley, pos)));
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn font_only_style_uses_name_font_and_empty_backdrop_without_panicking() {
+		let ctx = egui::Context::default();
+		crate::fonts::install(&ctx);
+		let style = NameStyle {
+			font: 8,
+			effect: NameEffect::Neon,
+			colors: Vec::new(),
+		};
+		assert!(style.valid());
+		let mut family = None;
+		for _ in 0..2 {
+			let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+				let response = label(
+					ui,
+					Some(&style),
+					"SYNTHETIC",
+					egui::FontId::proportional(14.0),
+					None,
+					Color32::BLACK,
+					Color32::WHITE,
+					egui::Sense::hover(),
+					true,
+				);
+				assert!(response.rect.height() > 0.0);
+			});
+			for clipped in &output.shapes {
+				if let Shape::Text(text) = &clipped.shape {
+					assert!(backdrop(&style, &text.galley, Pos2::ZERO).is_empty());
+					family = text
+						.galley
+						.job
+						.sections
+						.first()
+						.map(|section| section.format.font_id.family.clone());
+				}
+			}
+			output.drop_without_applying_deltas();
+		}
+		assert_eq!(
+			family,
+			Some(egui::FontFamily::Name("Rustcord Name Pixelify".into()))
+		);
+	}
 }

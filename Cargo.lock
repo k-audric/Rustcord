@@ -1612,6 +1612,7 @@ version = "1.0.0"
 dependencies = [
  "bytes",
  "client-core",
+ "diagnostics",
  "discord-protocol",
  "futures-util",
  "model",

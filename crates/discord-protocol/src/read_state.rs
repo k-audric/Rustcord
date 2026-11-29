@@ -48,6 +48,17 @@ pub(crate) fn account_entries<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 	}
 	d.deserialize_seq(List(std::marker::PhantomData))
 }
+pub(crate) fn nullable_account_entries<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+	d: D,
+) -> Result<Vec<T>, D::Error> {
+	struct Entries<T>(Vec<T>);
+	impl<'de, T: Deserialize<'de>> Deserialize<'de> for Entries<T> {
+		fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+			account_entries(d).map(Self)
+		}
+	}
+	Ok(Option::<Entries<T>>::deserialize(d)?.map_or_else(Vec::new, |entries| entries.0))
+}
 #[derive(Deserialize)]
 pub struct Entry {
 	pub id: Id,
@@ -122,7 +133,7 @@ pub struct LatestChannel {
 }
 #[derive(Deserialize)]
 pub struct PassiveUpdate {
-	#[serde(default, deserialize_with = "account_entries")]
+	#[serde(default, deserialize_with = "nullable_account_entries")]
 	pub updated_channels: Vec<LatestChannel>,
 }
 

@@ -1,5 +1,5 @@
 //! Read-only catalog details for equipped profile effects and frames.
-use crate::{DiscordApi, Failure};
+use crate::{DiscordApi, Failure, LimitedError};
 use discord_protocol::collectibles;
 use model::{Id, ProfileEffect, ProfileFrame};
 use std::sync::Arc;
@@ -43,7 +43,7 @@ impl DiscordApi {
 			return Ok(product);
 		}
 		let bytes = match self
-			.request_limited(
+			.request_limited_checked(
 				Method::GET,
 				&format!("/collectibles-products/{sku}"),
 				None,
@@ -52,20 +52,74 @@ impl DiscordApi {
 			.await
 		{
 			Ok(bytes) => bytes,
-			// An oversized or refused product will not change this session; remember it so each
-			// profile opening does not repeat the read. Other errors may be transient.
-			Err(Failure::Capacity | Failure::Forbidden) => {
+			Err(LimitedError::Oversized) => {
+				diagnostics::record_fields(
+					diagnostics::Category::Session,
+					diagnostics::Level::Warn,
+					"collectible product skipped",
+					&[
+						("kind", if effect { "effect" } else { "frame" }.into()),
+						("reason", "oversized".into()),
+						("bytes", 0u64.into()),
+					],
+				);
 				self.remember(sku, Product::Unsupported);
 				return Ok(Product::Unsupported);
 			}
-			Err(failure) => return Err(failure),
+			Err(LimitedError::Failure(Failure::Forbidden)) => {
+				diagnostics::record_fields(
+					diagnostics::Category::Session,
+					diagnostics::Level::Warn,
+					"collectible product skipped",
+					&[
+						("kind", if effect { "effect" } else { "frame" }.into()),
+						("reason", "forbidden".into()),
+						("bytes", 0u64.into()),
+					],
+				);
+				self.remember(sku, Product::Unsupported);
+				return Ok(Product::Unsupported);
+			}
+			Err(LimitedError::Failure(failure)) => {
+				let reason = if matches!(failure, Failure::Capacity) {
+					"capacity"
+				} else {
+					"fetch_failed"
+				};
+				diagnostics::record_fields(
+					diagnostics::Category::Session,
+					diagnostics::Level::Warn,
+					"collectible product skipped",
+					&[
+						("kind", if effect { "effect" } else { "frame" }.into()),
+						("reason", reason.into()),
+						("bytes", 0u64.into()),
+					],
+				);
+				return Err(failure);
+			}
 		};
-		let product = if effect {
+		let decoded = if effect {
 			collectibles::decode_effect(&bytes, sku).map(|effect| Product::Effect(Arc::new(effect)))
 		} else {
 			collectibles::decode_frame(&bytes, sku).map(|frame| Product::Frame(Arc::new(frame)))
-		}
-		.unwrap_or(Product::Unsupported);
+		};
+		let product = match decoded {
+			Ok(product) => product,
+			Err(_) => {
+				diagnostics::record_fields(
+					diagnostics::Category::Session,
+					diagnostics::Level::Warn,
+					"collectible product skipped",
+					&[
+						("kind", if effect { "effect" } else { "frame" }.into()),
+						("reason", "decode_failed".into()),
+						("bytes", bytes.len().into()),
+					],
+				);
+				Product::Unsupported
+			}
+		};
 		self.remember(sku, product.clone());
 		Ok(product)
 	}
@@ -131,12 +185,13 @@ impl DiscordApi {
 				Err(_) => Ok(None),
 			}
 		};
-		let (effect, frame) = tokio::join!(load(effect, true), load(frame, false));
-		let effect = match effect? {
+		let effect = load(effect, true).await?;
+		let frame = load(frame, false).await?;
+		let effect = match effect {
 			Some(Product::Effect(effect)) => Some(ProfileEffect::clone(&effect)),
 			_ => None,
 		};
-		let frame = match frame? {
+		let frame = match frame {
 			Some(Product::Frame(frame)) => Some(ProfileFrame::clone(&frame)),
 			_ => None,
 		};

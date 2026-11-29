@@ -134,6 +134,9 @@ impl Calls {
 	pub(super) fn has_call(&self) -> bool {
 		self.active.is_some() || self.departing.is_some()
 	}
+	pub(super) fn active_guild(&self) -> Option<Id> {
+		self.active.and(self.active_guild)
+	}
 
 	pub(super) fn departure_expired(&mut self) -> Option<Event> {
 		self.departure_deadline = None;
@@ -184,12 +187,22 @@ impl Calls {
 		}
 		retained
 	}
-	fn member(&self, member: VoiceMemberDto) -> Option<VoiceMember> {
+	fn member(&self, mut member: VoiceMemberDto) -> Option<VoiceMember> {
+		let mut user = member
+			.user
+			.map(UserDto::into_model)
+			.or_else(|| member.user_id.and_then(|id| self.users.get(&id).cloned()))?;
+		discord_protocol::collectibles::apply_member(
+			&mut user,
+			member.avatar_decoration_data.take(),
+			member.collectibles.take(),
+		);
+		discord_protocol::collectibles::apply_member_style(
+			&mut user,
+			member.display_name_styles.take(),
+		);
 		Some(VoiceMember {
-			user: member
-				.user
-				.map(UserDto::into_model)
-				.or_else(|| member.user_id.and_then(|id| self.users.get(&id).cloned()))?,
+			user,
 			nick: member.nick.map(|n| n.chars().take(128).collect()),
 		})
 	}
@@ -226,18 +239,37 @@ impl Calls {
 		guild: &mut GuildDto,
 		partial: bool,
 	) -> Vec<RosterEntry> {
-		let members = self.members(std::mem::take(&mut guild.members));
+		let members = std::mem::take(&mut guild.members);
+		let voice_states = std::mem::take(&mut guild.voice_states);
+		self.collect_roster_rows(guild.id, voice_states, members, partial)
+	}
+	pub(super) fn passive_v1_rows(
+		&mut self,
+		guild: Id,
+		voice_states: Vec<VoiceStateDto>,
+		members: Vec<VoiceMemberDto>,
+	) -> Vec<RosterEntry> {
+		self.collect_roster_rows(guild, voice_states, members, false)
+	}
+	fn collect_roster_rows(
+		&mut self,
+		guild: Id,
+		voice_states: Vec<VoiceStateDto>,
+		members: Vec<VoiceMemberDto>,
+		partial: bool,
+	) -> Vec<RosterEntry> {
+		let members = self.members(members);
 		if !partial {
-			self.guild_voice_users.retain(|(g, _), _| *g != guild.id);
+			self.guild_voice_users.retain(|(g, _), _| *g != guild);
 		}
 		let mut participants = Vec::new();
 		let mut bytes = 0;
-		for mut state in std::mem::take(&mut guild.voice_states) {
+		for mut state in voice_states {
 			let _secret = state.session_id.take().map(Zeroizing::new);
 			let Some(channel) = state.channel_id else {
 				continue;
 			};
-			if self.allowed.get(&channel) != Some(&Some(guild.id)) {
+			if self.allowed.get(&channel) != Some(&Some(guild)) {
 				continue;
 			}
 			if participants.len() == voice::MAX_ROSTER {
@@ -249,7 +281,7 @@ impl Calls {
 				.and_then(|m| self.member(m))
 				.or_else(|| members.get(&state.user_id).cloned());
 			let entry = RosterEntry {
-				guild: guild.id,
+				guild,
 				channel,
 				participant,
 				member,
@@ -257,7 +289,7 @@ impl Calls {
 			if bytes + entry.bytes() > voice::MAX_ROSTER_BYTES {
 				continue;
 			}
-			self.track_guild_voice_user(guild.id, entry.participant.user, channel);
+			self.track_guild_voice_user(guild, entry.participant.user, channel);
 			bytes += entry.bytes();
 			participants.push(entry);
 		}
@@ -820,11 +852,29 @@ impl Calls {
 				)?;
 			}
 			"STREAM_DELETE" => {
-				let reason = decode::<stream::Deleted>(data)
+				let raw_reason = decode::<stream::Deleted>(data)
 					.ok()
-					.and_then(|deleted| deletion_reason(deleted.reason.as_deref()));
+					.and_then(|deleted| deleted.reason);
+				let reason = deletion_reason(raw_reason.as_deref());
+				let ended = stream_ended_reason(raw_reason.as_deref());
+				let target = self
+					.watch
+					.as_ref()
+					.filter(|watch| {
+						self.allowed
+							.get(&watch.channel)
+							.is_some_and(Option::is_some)
+					})
+					.map(|watch| (watch.channel, watch.streamer));
 				self.emit_watch(screen::Event::Deleted { reason }, emit)?;
 				self.watch = None;
+				if ended && let Some((channel, user)) = target {
+					emit(Event::Voice(voice::Event::ParticipantStream {
+						channel,
+						user,
+						streaming: false,
+					}))?;
+				}
 			}
 			_ => {}
 		}
@@ -870,6 +920,24 @@ impl Calls {
 				.is_some_and(|watch| watch.key == key.stream_key)
 		{
 			return self.watch_dispatch(kind, data, emit);
+		}
+		if kind == "STREAM_DELETE"
+			&& !self
+				.stream
+				.as_ref()
+				.is_some_and(|stream| stream.key == key.stream_key)
+			&& let Some((Some(guild), channel, user)) = key.target()
+			&& self.allowed.get(&channel) == Some(&Some(guild))
+			&& decode::<stream::Deleted>(data)
+				.ok()
+				.and_then(|deleted| deleted.reason)
+				.is_some_and(|reason| stream_ended_reason(Some(reason.as_str())))
+		{
+			emit(Event::Voice(voice::Event::ParticipantStream {
+				channel,
+				user,
+				streaming: false,
+			}))?;
 		}
 		if let Some(stream) = &self.stream
 			&& (self.active != Some((stream.channel, stream.request))
@@ -1338,6 +1406,10 @@ fn participant(state: &VoiceStateDto) -> Participant {
 /// Maps Discord's STREAM_DELETE `reason` to a user-facing message. Unknown values still
 /// tell the user Discord ended it, so a silent stop is never mistaken for a local one. With
 /// `RUSTCORD_VOICE_DIAGNOSTICS=1` the bounded raw value also reaches stderr for reports.
+fn stream_ended_reason(raw: Option<&str>) -> bool {
+	raw.is_some_and(|raw| !matches!(raw, "user_requested" | "stream_full" | "unauthorized"))
+}
+
 fn deletion_reason(raw: Option<&str>) -> Option<&'static str> {
 	let raw = raw?;
 	if raw.len() > 64 {
@@ -3145,5 +3217,109 @@ mod tests {
 				unix_seconds: Some(1_700_000_000),
 			})
 		)));
+	}
+
+	#[test]
+	fn guild_stream_delete_clears_streaming_unless_viewer_or_auth_reason() {
+		let events = Mutex::new(Vec::new());
+		let emit = |event| {
+			events.lock().unwrap().push(event);
+			Ok(())
+		};
+		let mut calls = Calls::default();
+		calls.allowed.insert(Id(20), Some(Id(10)));
+		calls
+			.packet(Command::Join {
+				channel: Id(20),
+				request: 1,
+				ring: false,
+				mute: false,
+				deaf: false,
+			})
+			.unwrap();
+
+		for (reason, expects_clear) in [
+			("stream_ended", true),
+			("session_terminated", true),
+			("user_requested", false),
+			("stream_full", false),
+			("unauthorized", false),
+		] {
+			events.lock().unwrap().clear();
+			let _ = calls
+				.stream_packet(
+					Command::WatchStream {
+						channel: Id(20),
+						request: 1,
+						stream_request: 2,
+						streamer: Id(99),
+					},
+					Some(Id(1)),
+				)
+				.unwrap();
+			let payload = serde_json::to_vec(&json!({
+				"stream_key": "guild:10:20:99",
+				"reason": reason,
+			}))
+			.unwrap();
+			calls
+				.dispatch("STREAM_DELETE", &payload, Some(Id(1)), &emit)
+				.unwrap();
+			let list = events.lock().unwrap();
+			assert!(matches!(
+				list.first(),
+				Some(Event::Voice(voice::Event::Watch {
+					event: screen::Event::Deleted { .. },
+					..
+				}))
+			));
+			assert_eq!(
+				list.iter().any(|event| matches!(
+					event,
+					Event::Voice(voice::Event::ParticipantStream {
+						channel: Id(20),
+						user: Id(99),
+						streaming: false,
+					})
+				)),
+				expects_clear,
+				"{reason}"
+			);
+		}
+
+		events.lock().unwrap().clear();
+		calls
+			.dispatch(
+				"STREAM_DELETE",
+				br#"{"stream_key":"guild:10:20:88","reason":"stream_ended"}"#,
+				Some(Id(1)),
+				&emit,
+			)
+			.unwrap();
+		assert!(matches!(
+			events.lock().unwrap().as_slice(),
+			[Event::Voice(voice::Event::ParticipantStream {
+				channel: Id(20),
+				user: Id(88),
+				streaming: false,
+			})]
+		));
+	}
+
+	#[test]
+	fn voice_members_apply_member_cosmetics() {
+		let calls = Calls::default();
+		let dto: VoiceMemberDto = decode(
+			br#"{"nick":"Nick","user":{"id":"5","username":"u"},"avatar_decoration_data":{"asset":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sku_id":"1"},"collectibles":{"nameplate":{"asset":"nameplates/x/","sku_id":"2"}},"display_name_styles":{"font_id":14,"effect_id":1,"colors":[255]}}"#,
+		)
+		.unwrap();
+		let member = calls.member(dto).unwrap();
+		let cosmetics = member.user.cosmetics.as_deref().unwrap();
+		assert_eq!(
+			cosmetics.decoration.as_ref().unwrap().asset,
+			"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		);
+		assert_eq!(cosmetics.nameplate.as_ref().unwrap().asset, "nameplates/x/");
+		assert_eq!(cosmetics.name_style.as_ref().unwrap().font, 14);
 	}
 }

@@ -1858,7 +1858,8 @@ impl MessagingUi {
 					_ => None,
 				};
 				rows.push(row);
-				if let Some(entries) = channel.and_then(|id| participants.remove(&id)) {
+				if let Some(mut entries) = channel.and_then(|id| participants.remove(&id)) {
+					entries.sort_by_key(|entry| !entry.participant.streaming);
 					rows.extend(entries.into_iter().map(Row::Participant));
 				}
 			}
@@ -6077,5 +6078,85 @@ mod tests {
 			"clicking or double-clicking Open Chat must not join voice"
 		);
 		assert_eq!(state.voice.active.as_ref().unwrap().channel, Id(25));
+	}
+
+	#[test]
+	fn voice_sidebar_sorts_live_participants_above_non_live_and_preserves_order() {
+		fn collect_text(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {
+			match shape {
+				egui::Shape::Text(text) => {
+					out.push((text.galley.job.text.clone(), text.pos.y));
+				}
+				egui::Shape::Vec(children) => {
+					for child in children {
+						collect_text(child, out);
+					}
+				}
+				_ => {}
+			}
+		}
+		let ctx = egui::Context::default();
+		design::apply(&ctx);
+		let mut state = test_support::voice_demo_state();
+		state.demo = false;
+		state.gateway_connected = true;
+		state.select(Id(20));
+		let mut view = MessagingUi {
+			guild: Some(Id(10)),
+			voice_available: true,
+			..Default::default()
+		};
+		let y_of = |view: &mut MessagingUi, state: &mut State| {
+			let output = ctx.run_ui(
+				egui::RawInput {
+					screen_rect: Some(egui::Rect::from_min_size(
+						egui::Pos2::ZERO,
+						egui::vec2(280.0, 800.0),
+					)),
+					..Default::default()
+				},
+				|ui| {
+					let _ = view.channel_list(ui, state);
+				},
+			);
+			let mut texts = Vec::new();
+			for shape in &output.shapes {
+				collect_text(&shape.shape, &mut texts);
+			}
+			output.drop_without_applying_deltas();
+			let find = |needle: &str| {
+				texts
+					.iter()
+					.find(|(text, _)| text.contains(needle))
+					.map(|(_, y)| *y)
+					.unwrap_or_else(|| panic!("missing {needle} in {texts:?}"))
+			};
+			(find("You"), find("Robin"), find("Fern"))
+		};
+
+		let (you_y, robin_y, fern_y) = y_of(&mut view, &mut state);
+		assert!(fern_y < you_y && you_y < robin_y);
+
+		state.apply(client_core::Envelope {
+			generation: state.generation,
+			event: client_core::Event::Voice(client_core::voice::Event::ParticipantStream {
+				channel: Id(25),
+				user: Id(2),
+				streaming: true,
+			}),
+		});
+		let (you_y, robin_y, fern_y) = y_of(&mut view, &mut state);
+		assert!(robin_y < fern_y && fern_y < you_y);
+
+		state.apply(client_core::Envelope {
+			generation: state.generation,
+			event: client_core::Event::Voice(client_core::voice::Event::ParticipantStream {
+				channel: Id(25),
+				user: Id(3),
+				streaming: false,
+			}),
+		});
+		let (you_y, robin_y, fern_y) = y_of(&mut view, &mut state);
+		assert!(robin_y < you_y && you_y < fern_y);
 	}
 }

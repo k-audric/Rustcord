@@ -873,16 +873,51 @@ const AVATAR_RING: f32 = 6.0;
 pub(crate) const RADIUS: u8 = 14;
 /// Diameter of the translucent action circles laid over the banner.
 const CIRCLE: f32 = 32.0;
-/// The centred "View Full Profile" card.
-const FULL_WIDTH: f32 = 1000.0;
-/// Tallest the full profile's columns grow; longer profiles scroll inside it.
+const FULL_WIDTH: f32 = 940.0;
 const FULL_MAX_COLUMN: f32 = 640.0;
-const FULL_AVATAR: f32 = 120.0;
-const FULL_BANNER: f32 = 160.0;
-/// Inset of the full profile's identity column; text, actions and the avatar share this edge.
-const FULL_PAD: f32 = 28.0;
-/// Height of the full profile's action row buttons.
-const FULL_ACTION: f32 = 36.0;
+const FULL_AVATAR: f32 = 104.0;
+const FULL_BANNER: f32 = 148.0;
+const FULL_PAD: f32 = 20.0;
+const FULL_ACTION: f32 = 34.0;
+
+fn modal_close_button(ui: &mut egui::Ui, rect: Rect, theme: &Theme) -> egui::Response {
+	ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+		let label = "Close";
+		let (rect, response) = ui.allocate_exact_size(rect.size(), egui::Sense::click());
+		let hot = response.hovered() || response.has_focus();
+		let hover_t = ui.ctx().animate_bool_with_time(
+			response.id.with("modal-close-hot"),
+			hot,
+			if hot { 0.0 } else { ui.style().animation_time },
+		);
+		let fill = if response.is_pointer_button_down_on() {
+			theme.chip_hover
+		} else {
+			theme.chip.lerp_to_gamma(theme.chip_hover, hover_t)
+		};
+		ui.painter().rect_filled(rect, 8, fill);
+		ui.painter().rect_stroke(
+			rect,
+			8,
+			Stroke::new(1.0, theme.divider),
+			egui::StrokeKind::Inside,
+		);
+		if response.has_focus() {
+			design::paint_focus_ring(ui, rect, 8);
+		}
+		icons::paint(
+			ui.painter(),
+			Icon::Close,
+			rect.shrink(8.0),
+			if hot { theme.text } else { theme.muted },
+		);
+		response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+		response
+			.on_hover_cursor(egui::CursorIcon::PointingHand)
+			.on_hover_text(label)
+	})
+	.inner
+}
 
 /// Square secondary action beside the full profile's primary button.
 fn square_action(ui: &mut egui::Ui, theme: &Theme, icon: Icon, label: &str) -> egui::Response {
@@ -901,13 +936,19 @@ fn square_action(ui: &mut egui::Ui, theme: &Theme, icon: Icon, label: &str) -> e
 		theme.chip.lerp_to_gamma(theme.chip_hover, hover_t)
 	};
 	ui.painter().rect_filled(rect, 8, fill);
+	ui.painter().rect_stroke(
+		rect,
+		8,
+		Stroke::new(1.0, theme.divider),
+		egui::StrokeKind::Inside,
+	);
 	if response.has_focus() {
 		design::paint_focus_ring(ui, rect, 8);
 	}
 	icons::paint(
 		ui.painter(),
 		icon,
-		rect.shrink(9.0),
+		rect.shrink(8.0),
 		if enabled {
 			theme.text
 		} else {
@@ -1173,13 +1214,36 @@ fn header_circle(ui: &mut egui::Ui, icon: Icon, label: &str, enabled: bool) -> e
 	response.on_hover_text(label)
 }
 /// Add-friend circle; hidden for blocked users, whose relationship lives in the overflow menu.
-fn friend_button(ui: &mut egui::Ui, state: &State, user: &User, compact: bool) -> Option<Action> {
+fn friend_button(
+	ui: &mut egui::Ui,
+	theme: &Theme,
+	state: &State,
+	user: &User,
+	compact: bool,
+) -> Option<Action> {
 	if !friend_target(state, user) || state.user_blocked(user.id) != Some(false) {
 		return None;
 	}
 	let friend = state.friends().any(|friend| friend.id == user.id);
 	if friend && !compact {
-		ui.label(RichText::new(crate::i18n::translate("friends")).strong());
+		egui::Frame::new()
+			.fill(theme.chip)
+			.stroke(Stroke::new(1.0, theme.divider))
+			.corner_radius(8)
+			.inner_margin(egui::Margin::symmetric(12, 7))
+			.show(ui, |ui| {
+				ui.horizontal(|ui| {
+					ui.set_height(FULL_ACTION - 14.0);
+					ui.spacing_mut().item_spacing.x = 6.0;
+					icons::inline(ui, Icon::Check, 15.0, theme.muted);
+					ui.label(
+						RichText::new(crate::i18n::translate("friends"))
+							.size(13.5)
+							.strong()
+							.color(theme.text),
+					);
+				});
+			});
 		return None;
 	}
 	let request = state
@@ -1221,23 +1285,26 @@ fn friend_button(ui: &mut egui::Ui, state: &State, user: &User, compact: bool) -
 		let colors = design::palette(ui);
 		let primary = matches!(action, Some(Action::AddFriend(_) | Action::AcceptFriend(_)));
 		let (fill, text) = if primary {
-			(colors.accent, colors.accent_text)
+			theme.primary_action(&colors)
 		} else {
-			(
-				ui.visuals().widgets.inactive.weak_bg_fill,
-				ui.visuals().text_color(),
-			)
+			(theme.chip, theme.text)
+		};
+		let stroke = if primary {
+			Stroke::NONE
+		} else {
+			Stroke::new(1.0, theme.divider)
 		};
 		ui.add_enabled(
 			enabled,
 			egui::Button::new((
-				icons::atom(icon, 18.0, text),
+				icons::atom(icon, 16.0, text),
 				RichText::new(crate::i18n::translate(label))
+					.size(13.5)
 					.strong()
 					.color(text),
 			))
 			.fill(fill)
-			.stroke(Stroke::NONE)
+			.stroke(stroke)
 			.corner_radius(8)
 			.min_size(vec2(0.0, FULL_ACTION)),
 		)
@@ -1907,8 +1974,42 @@ impl Theme {
 	pub(crate) fn banner(theme: [u32; 2]) -> Color32 {
 		Self::overlaid(rgb(theme[0]), Self::bright(theme))
 	}
+	fn rounded_gradient_shapes(
+		rect: Rect,
+		radius: u8,
+		top: Color32,
+		bottom: Color32,
+	) -> [egui::Shape; 3] {
+		let r = f32::from(radius);
+		let mut mesh = egui::Mesh::default();
+		let band_top = (rect.top() + r).min(rect.center().y);
+		let band_bottom = (rect.bottom() - r).max(rect.center().y);
+		let band = Rect::from_min_max(pos2(rect.left(), band_top), pos2(rect.right(), band_bottom));
+		mesh.colored_vertex(band.left_top(), top);
+		mesh.colored_vertex(band.right_top(), top);
+		mesh.colored_vertex(band.left_bottom(), bottom);
+		mesh.colored_vertex(band.right_bottom(), bottom);
+		mesh.add_triangle(0, 1, 2);
+		mesh.add_triangle(1, 3, 2);
+		[
+			egui::Shape::rect_filled(rect, radius, top),
+			egui::Shape::rect_filled(
+				Rect::from_min_max(
+					pos2(rect.left(), (rect.bottom() - 2.0 * r).max(rect.top())),
+					rect.right_bottom(),
+				),
+				CornerRadius {
+					nw: 0,
+					ne: 0,
+					sw: radius,
+					se: radius,
+				},
+				bottom,
+			),
+			egui::Shape::mesh(mesh),
+		]
+	}
 	pub(crate) fn background(&self, rect: Rect) -> egui::Shape {
-		let radius = f32::from(RADIUS);
 		let mut shapes = vec![
 			egui::Shape::Rect(
 				egui::epaint::Shadow {
@@ -1922,36 +2023,7 @@ impl Theme {
 			egui::Shape::rect_filled(rect, RADIUS, self.card),
 		];
 		if let Some((top, bottom)) = self.gradient {
-			// Rounded caps in the end colors, with the flat gradient band between them, so the
-			// corners stay round instead of being squared off by the mesh.
-			shapes.push(egui::Shape::rect_filled(rect, RADIUS, top));
-			// egui clamps corner radii to half the rectangle height. The gradient band
-			// covers this cap's upper half, leaving the full-radius bottom corners.
-			shapes.push(egui::Shape::rect_filled(
-				Rect::from_min_max(
-					pos2(rect.left(), rect.bottom() - 2.0 * radius),
-					rect.right_bottom(),
-				),
-				CornerRadius {
-					nw: 0,
-					ne: 0,
-					sw: RADIUS,
-					se: RADIUS,
-				},
-				bottom,
-			));
-			let band = Rect::from_min_max(
-				pos2(rect.left(), rect.top() + radius),
-				pos2(rect.right(), rect.bottom() - radius),
-			);
-			let mut mesh = egui::Mesh::default();
-			mesh.colored_vertex(band.left_top(), top);
-			mesh.colored_vertex(band.right_top(), top);
-			mesh.colored_vertex(band.left_bottom(), bottom);
-			mesh.colored_vertex(band.right_bottom(), bottom);
-			mesh.add_triangle(0, 1, 2);
-			mesh.add_triangle(1, 3, 2);
-			shapes.push(egui::Shape::mesh(mesh));
+			shapes.extend(Self::rounded_gradient_shapes(rect, RADIUS, top, bottom));
 		}
 		shapes.push(egui::Shape::rect_stroke(
 			rect,
@@ -1961,22 +2033,189 @@ impl Theme {
 		));
 		egui::Shape::Vec(shapes)
 	}
+	fn modal_background(&self, rect: Rect, colors: &design::Palette, radius: u8) -> egui::Shape {
+		let mut shapes = vec![egui::Shape::Rect(
+			egui::epaint::Shadow {
+				offset: [0, 12],
+				blur: 32,
+				spread: 0,
+				color: Color32::from_black_alpha(120),
+			}
+			.as_shape(rect, radius),
+		)];
+		if let Some((top, bottom)) = self.gradient {
+			shapes.extend(Self::rounded_gradient_shapes(rect, radius, top, bottom));
+			shapes.push(egui::Shape::rect_stroke(
+				rect,
+				radius,
+				Stroke::new(1.0, self.border),
+				egui::StrokeKind::Inside,
+			));
+		} else {
+			shapes.push(egui::Shape::rect_filled(rect, radius, colors.sidebar));
+			shapes.push(egui::Shape::rect_stroke(
+				rect,
+				radius,
+				Stroke::new(1.0, colors.border),
+				egui::StrokeKind::Inside,
+			));
+		}
+		egui::Shape::Vec(shapes)
+	}
+	fn inset_colors(&self) -> Option<(Color32, Color32)> {
+		let (top, bottom) = self.gradient?;
+		let shift = if luma(self.text) < 0.5 {
+			Color32::WHITE
+		} else {
+			Color32::BLACK
+		};
+		Some((
+			top.lerp_to_gamma(shift, 0.14),
+			bottom.lerp_to_gamma(shift, 0.14),
+		))
+	}
+	fn inset_card_background(&self, rect: Rect, colors: &design::Palette) -> egui::Shape {
+		let mut shapes = vec![egui::Shape::Rect(
+			egui::epaint::Shadow {
+				offset: [0, 4],
+				blur: 16,
+				spread: 0,
+				color: Color32::from_black_alpha(48),
+			}
+			.as_shape(rect, RADIUS),
+		)];
+		if let Some((top, bottom)) = self.inset_colors() {
+			shapes.extend(Self::rounded_gradient_shapes(rect, RADIUS, top, bottom));
+			shapes.push(egui::Shape::rect_stroke(
+				rect,
+				RADIUS,
+				Stroke::new(1.0, self.border),
+				egui::StrokeKind::Inside,
+			));
+		} else {
+			shapes.push(egui::Shape::rect_filled(rect, RADIUS, colors.surface));
+			shapes.push(egui::Shape::rect_stroke(
+				rect,
+				RADIUS,
+				Stroke::new(1.0, colors.border),
+				egui::StrokeKind::Inside,
+			));
+		}
+		egui::Shape::Vec(shapes)
+	}
+	fn card_header_ring(&self) -> Color32 {
+		match self.inset_colors() {
+			Some((top, bottom)) => top.lerp_to_gamma(bottom, 0.2),
+			None => self.card,
+		}
+	}
+	fn surface_panel(&self, colors: &design::Palette) -> Color32 {
+		if self.gradient.is_some() {
+			if luma(self.text) < 0.5 {
+				Color32::from_white_alpha(88)
+			} else {
+				Color32::from_black_alpha(64)
+			}
+		} else {
+			colors.raised
+		}
+	}
+	fn primary_action(&self, colors: &design::Palette) -> (Color32, Color32) {
+		let Some((top, bottom)) = self.gradient else {
+			return (colors.accent, colors.accent_text);
+		};
+		let contrast = |a: Color32, b: Color32| {
+			let (la, lb) = (design::luminance(a) + 0.05, design::luminance(b) + 0.05);
+			la.max(lb) / la.min(lb)
+		};
+		let base = top.lerp_to_gamma(bottom, 0.35);
+		let mut hsva = egui::ecolor::Hsva::from_srgb([base.r(), base.g(), base.b()]);
+		if luma(self.text) < 0.5 {
+			if hsva.s > 0.08 {
+				hsva.s = (hsva.s * 1.35).clamp(0.42, 0.85);
+			}
+			let mut fill = Color32::from_rgb(24, 27, 31);
+			for step in 0..=16 {
+				let v = (0.55 - step as f32 * 0.03).max(0.12);
+				let [r, g, b] = egui::ecolor::Hsva {
+					h: hsva.h,
+					s: hsva.s,
+					v,
+					a: 1.0,
+				}
+				.to_srgb();
+				let candidate = Color32::from_rgb(r, g, b);
+				if contrast(candidate, Color32::WHITE) >= 5.2 && contrast(candidate, base) >= 3.0 {
+					fill = candidate;
+					break;
+				}
+			}
+			(fill, Color32::WHITE)
+		} else if hsva.s > 0.12 {
+			hsva.s = (hsva.s * 0.72).clamp(0.28, 0.78);
+			let mut chosen = None;
+			for step in 0..=12 {
+				let v = (0.86 - step as f32 * 0.03).max(0.45);
+				let [r, g, b] = egui::ecolor::Hsva {
+					h: hsva.h,
+					s: hsva.s,
+					v,
+					a: 1.0,
+				}
+				.to_srgb();
+				let candidate = Color32::from_rgb(r, g, b);
+				let label = design::contrast_text(candidate);
+				if contrast(candidate, label) >= 5.0 && contrast(candidate, base) >= 2.8 {
+					chosen = Some((candidate, label));
+					break;
+				}
+			}
+			chosen.unwrap_or((colors.accent, colors.accent_text))
+		} else {
+			let candidate = Color32::from_rgb(235, 237, 240);
+			let label = Color32::from_rgb(24, 27, 31);
+			if contrast(candidate, base) >= 3.0 {
+				(candidate, label)
+			} else {
+				(colors.accent, colors.accent_text)
+			}
+		}
+	}
+	fn apply_visuals(&self, ui: &mut egui::Ui) {
+		let visuals = ui.visuals_mut();
+		visuals.override_text_color = Some(self.text);
+		visuals.hyperlink_color = self.link;
+		let widgets = &mut visuals.widgets;
+		for widget in [
+			&mut widgets.noninteractive,
+			&mut widgets.inactive,
+			&mut widgets.hovered,
+			&mut widgets.active,
+			&mut widgets.open,
+		] {
+			widget.fg_stroke.color = self.text;
+			widget.bg_stroke = Stroke::NONE;
+		}
+		widgets.inactive.weak_bg_fill = self.chip;
+		widgets.hovered.weak_bg_fill = self.chip_hover;
+		widgets.active.weak_bg_fill = self.chip_hover;
+	}
 }
 /// Section title; adds breathing room before every section after the first.
 fn section(ui: &mut egui::Ui, theme: &Theme, count: &mut usize, text: &str, full: bool) {
 	let text = crate::i18n::translate_if_key(text);
 	if *count > 0 {
-		ui.add_space(if full { 18.0 } else { 10.0 });
+		ui.add_space(if full { 16.0 } else { 10.0 });
 	}
 	*count += 1;
 	if full {
 		ui.label(
 			RichText::new(sentence(&text))
-				.size(13.0)
+				.size(12.5)
 				.strong()
-				.color(theme.muted),
+				.color(theme.text.gamma_multiply(0.82)),
 		);
-		ui.add_space(4.0);
+		ui.add_space(6.0);
 	} else {
 		ui.label(RichText::new(text).size(12.0).strong().color(theme.muted));
 		ui.add_space(2.0);
@@ -1987,7 +2226,7 @@ fn section(ui: &mut egui::Ui, theme: &Theme, count: &mut usize, text: &str, full
 /// note. About Me, roles and connections depend on the profile, so they are not sketched.
 fn pending_sections(ui: &mut egui::Ui, count: &mut usize, full: bool, note: bool) {
 	let (gap, after_heading, heading, body) = if full {
-		(18.0, 4.0, 13.0, 15.0)
+		(16.0, 6.0, 12.5, 14.0)
 	} else {
 		(10.0, 2.0, 12.0, 13.0)
 	};
@@ -2075,7 +2314,7 @@ enum Mutuals {
 	Servers,
 	Friends,
 }
-const MUTUALS_WIDTH: f32 = 300.0;
+const MUTUALS_WIDTH: f32 = 320.0;
 
 /// Inline "3 Mutual Servers" link under the name; opens the matching side panel.
 fn mutual_link(ui: &mut egui::Ui, theme: &Theme, icon: Icon, text: String) -> egui::Response {
@@ -2118,53 +2357,109 @@ fn mutual_link(ui: &mut egui::Ui, theme: &Theme, icon: Icon, text: String) -> eg
 	response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Height of a [`mutual_row`].
-const MUTUAL_ROW: f32 = 44.0;
+const MUTUAL_ROW: f32 = 56.0;
 
-/// One clickable row in the mutuals panel: a 32 px face painted by `face`, then the name.
+type RowFace<'a> = &'a mut dyn FnMut(&mut egui::Ui, &mut Avatars, Rect);
+
+#[allow(clippy::too_many_arguments)]
 fn mutual_row(
 	ui: &mut egui::Ui,
 	theme: &Theme,
-	name: &str,
-	face: impl FnOnce(&mut egui::Ui, Rect),
+	avatars: &mut Avatars,
+	title: &str,
+	subtitle: Option<&str>,
+	subtitle_face: Option<RowFace<'_>>,
+	clickable: bool,
+	face: impl FnOnce(&mut egui::Ui, &mut Avatars, Rect),
 ) -> egui::Response {
-	let (rect, response) =
-		ui.allocate_exact_size(vec2(ui.available_width(), MUTUAL_ROW), egui::Sense::click());
-	let hot = response.hovered() || response.has_focus();
+	let sense = if clickable {
+		egui::Sense::click()
+	} else {
+		egui::Sense::hover()
+	};
+	let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), MUTUAL_ROW), sense);
+	let hot = clickable && (response.hovered() || response.has_focus());
 	let hover_t = ui.ctx().animate_bool_with_time(
 		response.id.with("mutual-row-hot"),
 		hot,
 		if hot { 0.0 } else { ui.style().animation_time },
 	);
-	if response.is_pointer_button_down_on() {
-		ui.painter().rect_filled(rect, 8, theme.chip_hover);
+	if clickable && response.is_pointer_button_down_on() {
+		ui.painter().rect_filled(rect, 10, theme.chip_hover);
 	} else if hover_t > 0.01 {
 		ui.painter()
-			.rect_filled(rect, 8, theme.chip_hover.gamma_multiply(hover_t));
+			.rect_filled(rect, 10, theme.chip_hover.gamma_multiply(hover_t));
 	}
 	if response.has_focus() {
-		design::paint_focus_ring(ui, rect, 8);
+		design::paint_focus_ring(ui, rect, 10);
 	}
 	let avatar = Rect::from_min_size(
-		pos2(rect.left() + 8.0, rect.center().y - 16.0),
-		Vec2::splat(32.0),
+		pos2(rect.left() + 10.0, rect.center().y - 20.0),
+		Vec2::splat(40.0),
 	);
-	face(ui, avatar);
-	let galley = ui.painter().layout(
-		name.to_owned(),
-		egui::FontId::proportional(14.0),
-		theme.text,
-		rect.right() - avatar.right() - 20.0,
-	);
-	ui.painter().galley(
-		pos2(
-			avatar.right() + 12.0,
-			rect.center().y - galley.size().y * 0.5,
+	face(ui, avatars, avatar);
+	let trailing = if clickable { 24.0 } else { 10.0 };
+	let text_left = avatar.right() + 12.0;
+	let text_width = (rect.right() - text_left - trailing).max(0.0);
+	let mut title_job = egui::text::LayoutJob::single_section(
+		title.to_owned(),
+		egui::TextFormat::simple(
+			egui::FontId::new(15.0, design::semibold_family(ui.ctx())),
+			theme.text,
 		),
-		galley,
-		theme.text,
 	);
-	response.on_hover_cursor(egui::CursorIcon::PointingHand)
+	title_job.wrap = egui::text::TextWrapping::truncate_at_width(text_width);
+	let title_galley = ui.painter().layout_job(title_job);
+	if let Some(sub) = subtitle.filter(|s| !s.trim().is_empty()) {
+		let mini = subtitle_face.is_some().then_some(16.0);
+		let sub_left = text_left + mini.map_or(0.0, |size| size + 6.0);
+		let sub_width = (rect.right() - sub_left - trailing).max(0.0);
+		let mut sub_job = egui::text::LayoutJob::single_section(
+			sub.to_owned(),
+			egui::TextFormat::simple(egui::FontId::proportional(12.5), theme.muted),
+		);
+		sub_job.wrap = egui::text::TextWrapping::truncate_at_width(sub_width);
+		let sub_galley = ui.painter().layout_job(sub_job);
+		let gap = 3.0;
+		let line2_h = sub_galley.size().y.max(mini.unwrap_or(0.0));
+		let total_h = title_galley.size().y + gap + line2_h;
+		let top = rect.center().y - total_h * 0.5;
+		ui.painter()
+			.galley(pos2(text_left, top), title_galley, theme.text);
+		let row2_top = rect.center().y + total_h * 0.5 - line2_h;
+		if let Some(draw_mini) = subtitle_face {
+			let mini_rect = Rect::from_min_size(
+				pos2(text_left, row2_top + (line2_h - 16.0) * 0.5),
+				Vec2::splat(16.0),
+			);
+			draw_mini(ui, avatars, mini_rect);
+		}
+		ui.painter().galley(
+			pos2(sub_left, row2_top + (line2_h - sub_galley.size().y) * 0.5),
+			sub_galley,
+			theme.muted,
+		);
+	} else {
+		ui.painter().galley(
+			pos2(text_left, rect.center().y - title_galley.size().y * 0.5),
+			title_galley,
+			theme.text,
+		);
+	}
+	if clickable {
+		icons::paint(
+			ui.painter(),
+			Icon::ChevronRight,
+			Rect::from_center_size(
+				pos2(rect.right() - 14.0, rect.center().y),
+				Vec2::splat(14.0),
+			),
+			theme.muted.gamma_multiply(0.45 + 0.55 * hover_t),
+		);
+		response.on_hover_cursor(egui::CursorIcon::PointingHand)
+	} else {
+		response
+	}
 }
 
 /// Clickable mutual server or friend rows, shared by the side panel and the full profile.
@@ -2191,13 +2486,45 @@ fn mutual_rows(
 					},
 					|guild| guild.name.clone(),
 				);
-				let row = mutual_row(ui, theme, &name, |ui, rect| {
-					if let Some(guild) = guild {
-						avatars.paint_guild(ui, guild, rect, state.demo, 16);
-					} else {
-						ui.painter().circle_filled(rect.center(), 16.0, theme.chip);
-					}
-				});
+				let nick = mutual
+					.nick
+					.as_deref()
+					.map(str::trim)
+					.filter(|s| !s.is_empty())
+					.or_else(|| {
+						state
+							.guild_member_nick(mutual.id, data.user.id)
+							.filter(|s| !s.trim().is_empty())
+					})
+					.or_else(|| data.global_name.as_deref().filter(|s| !s.trim().is_empty()))
+					.unwrap_or_else(|| state.user_display_name(&data.user));
+				let mut mini_avatar = |ui: &mut egui::Ui, avatars: &mut Avatars, rect: Rect| {
+					design::in_rect(ui, rect, |ui| {
+						avatars.show_plain(ui, &data.user, 16.0, state.demo);
+					});
+				};
+				let row = mutual_row(
+					ui,
+					theme,
+					avatars,
+					&name,
+					Some(nick),
+					Some(&mut mini_avatar),
+					guild.is_some(),
+					|ui, avatars, rect| {
+						if let Some(guild) = guild {
+							avatars.paint_guild(ui, guild, rect, state.demo, 12);
+						} else {
+							ui.painter().rect_filled(rect, 12, theme.chip);
+							icons::paint(
+								ui.painter(),
+								Icon::Servers,
+								rect.shrink(10.0),
+								theme.muted,
+							);
+						}
+					},
+				);
 				if row.clicked() && guild.is_some() {
 					action = Some(Action::Server(mutual.id));
 				}
@@ -2205,11 +2532,22 @@ fn mutual_rows(
 		}
 		Mutuals::Friends => {
 			for friend in &data.mutual_friends {
-				let row = mutual_row(ui, theme, state.user_display_name(friend), |ui, rect| {
-					design::in_rect(ui, rect, |ui| {
-						avatars.show_plain(ui, friend, 32.0, state.demo);
-					});
-				});
+				let display = state.user_display_name(friend);
+				let handle = known_username(state, friend.id).filter(|u| u != display);
+				let row = mutual_row(
+					ui,
+					theme,
+					avatars,
+					display,
+					handle.as_deref(),
+					None,
+					true,
+					|ui, avatars, rect| {
+						design::in_rect(ui, rect, |ui| {
+							avatars.show_plain(ui, friend, 40.0, state.demo);
+						});
+					},
+				);
 				if row.clicked() {
 					action = Some(Action::Profile(friend.clone()));
 				}
@@ -2435,47 +2773,77 @@ fn connection_icons(
 			tip.push_str(" ✓");
 		}
 		let response = if named {
-			// Full profile: a brand tile, the account name and an outbound arrow per row.
-			let name = ui.painter().layout_no_wrap(
-				connection.name.clone(),
-				egui::FontId::proportional(15.0),
-				theme.text,
+			let width = row_width;
+			let (rect, response) = ui.allocate_exact_size(vec2(width, 36.0), sense);
+			let hot = url.is_some() && (response.hovered() || response.has_focus());
+			let hover_t = ui.ctx().animate_bool_with_time(
+				response.id.with("connection-row-hot"),
+				hot,
+				if hot { 0.0 } else { ui.style().animation_time },
 			);
-			let arrow = if url.is_some() { 22.0 } else { 0.0 };
-			let width = (40.0 + name.size().x + arrow).min(row_width);
-			let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), sense);
-			let tile = Rect::from_min_size(rect.min, Vec2::splat(32.0));
-			ui.painter().rect_filled(tile, 8, Color32::WHITE);
+			if url.is_some() && response.is_pointer_button_down_on() {
+				ui.painter().rect_filled(rect, 8, theme.chip_hover);
+			} else if hover_t > 0.01 {
+				ui.painter()
+					.rect_filled(rect, 8, theme.chip.gamma_multiply(hover_t));
+			}
+			if response.has_focus() {
+				design::paint_focus_ring(ui, rect, 8);
+			}
+			let tile = Rect::from_min_size(
+				pos2(rect.left() + 6.0, rect.center().y - 13.0),
+				Vec2::splat(26.0),
+			);
+			ui.painter().rect_filled(tile, 6, Color32::WHITE);
+			ui.painter().rect_stroke(
+				tile,
+				6,
+				Stroke::new(1.0, theme.divider),
+				egui::StrokeKind::Inside,
+			);
 			icons::paint(
 				ui.painter(),
 				icon,
-				tile.shrink(6.0),
+				tile.shrink(5.0),
 				Color32::from_rgb(24, 27, 31),
 			);
-			let text = pos2(tile.right() + 8.0, rect.center().y - name.size().y * 0.5);
-			let name_right = (text.x + name.size().x).min(rect.right() - arrow);
-			if response.hovered() && url.is_some() {
-				ui.painter().hline(
-					text.x..=name_right,
-					text.y + name.size().y,
-					Stroke::new(1.0, theme.text),
+			let trailing = if url.is_some() { 24.0 } else { 8.0 }
+				+ if connection.verified { 20.0 } else { 0.0 };
+			let text_left = tile.right() + 10.0;
+			let name_max = (rect.right() - text_left - trailing).max(0.0);
+			let mut name_job = egui::text::LayoutJob::single_section(
+				connection.name.clone(),
+				egui::TextFormat::simple(
+					egui::FontId::new(14.0, design::semibold_family(ui.ctx())),
+					theme.text,
+				),
+			);
+			name_job.wrap = egui::text::TextWrapping::truncate_at_width(name_max);
+			let name = ui.painter().layout_job(name_job);
+			let name_y = rect.center().y - name.size().y * 0.5;
+			let name_right = (text_left + name.size().x).min(rect.right() - trailing);
+			ui.painter()
+				.galley(pos2(text_left, name_y), name, theme.text);
+			if connection.verified {
+				icons::paint(
+					ui.painter(),
+					Icon::Verified,
+					Rect::from_center_size(
+						pos2(name_right + 10.0, rect.center().y),
+						Vec2::splat(14.0),
+					),
+					theme.muted,
 				);
 			}
-			ui.painter()
-				.with_clip_rect(Rect::from_x_y_ranges(
-					rect.left()..=name_right,
-					rect.y_range(),
-				))
-				.galley(text, name, theme.text);
 			if url.is_some() {
 				icons::paint(
 					ui.painter(),
 					Icon::External,
 					Rect::from_center_size(
-						pos2(name_right + 12.0, rect.center().y),
+						pos2(rect.right() - 14.0, rect.center().y),
 						Vec2::splat(14.0),
 					),
-					theme.muted,
+					theme.muted.lerp_to_gamma(theme.text, hover_t),
 				);
 			}
 			response
@@ -2517,7 +2885,7 @@ fn connection_icons(
 	};
 	if named {
 		ui.vertical(|ui| {
-			ui.spacing_mut().item_spacing.y = 8.0;
+			ui.spacing_mut().item_spacing.y = 4.0;
 			for item in connections {
 				connection(ui, item);
 			}
@@ -2532,13 +2900,36 @@ fn connection_icons(
 	}
 }
 
+const MONTHS: [&str; 12] = [
+	"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+fn format_short_date(year: i32, month: u8, day: u8) -> Option<String> {
+	let name = MONTHS.get(usize::from(month.checked_sub(1)?))?;
+	Some(format!("{name} {day}, {year}"))
+}
+fn format_iso_date(raw: &str) -> String {
+	let date = raw.split('T').next().unwrap_or(raw);
+	let mut parts = date.split('-');
+	if let (Some(y), Some(m), Some(d), None) =
+		(parts.next(), parts.next(), parts.next(), parts.next())
+		&& let (Ok(year), Ok(month), Ok(day)) = (y.parse::<i32>(), m.parse::<u8>(), d.parse::<u8>())
+		&& let Some(formatted) = format_short_date(year, month, day)
+	{
+		return formatted;
+	}
+	date.to_owned()
+}
 fn creation_date(id: Id) -> Option<String> {
 	local_date(((id.0 >> 22) + 1_420_070_400_000) as i64 / 1000)
 }
 fn local_date(seconds: i64) -> Option<String> {
 	time::OffsetDateTime::from_unix_timestamp(seconds)
 		.ok()
-		.map(|date| crate::local_time::local(date).date().to_string())
+		.map(|ts| {
+			let date = crate::local_time::local(ts).date();
+			format_short_date(date.year(), u8::from(date.month()), date.day())
+				.unwrap_or_else(|| date.to_string())
+		})
 }
 
 /// The role name a plugin receives, held to the host's role-target rules: control
@@ -2552,12 +2943,24 @@ fn role_target_name(name: &str) -> String {
 
 /// Draws a member's role chips, collapsing overflow into a `+N` chip, with a plugin role
 /// menu on each chip when an enabled plugin offers role actions.
+#[cfg(test)]
 pub(crate) fn role_chips(
 	ui: &mut egui::Ui,
 	theme: &Theme,
 	state: &State,
 	user: Id,
 	guild: &model::GuildProfile,
+) {
+	paint_role_chips(ui, theme, state, user, guild, false);
+}
+
+fn paint_role_chips(
+	ui: &mut egui::Ui,
+	theme: &Theme,
+	state: &State,
+	user: Id,
+	guild: &model::GuildProfile,
+	show_all: bool,
 ) {
 	let roles = state.profile_roles(user, guild);
 	if roles.is_empty() {
@@ -2574,22 +2977,23 @@ pub(crate) fn role_chips(
 					theme.text,
 				)
 				.size()
-				.x + 25.0)
+				.x + 27.0)
 				.min(max_width)
 		})
 		.collect();
 	let expanded_id = ui.make_persistent_id(("profile-roles-expanded", guild.guild, user));
-	let expanded = crate::interface_tweaks::on(ui.ctx(), extensions::InterfaceTweak::ExpandedRoles)
+	let expanded = show_all
+		|| crate::interface_tweaks::on(ui.ctx(), extensions::InterfaceTweak::ExpandedRoles)
 		|| ui.data(|data| data.get_temp::<bool>(expanded_id).unwrap_or(false));
 	let fits = |widths: &[f32]| {
 		let mut rows = 1;
 		let mut used = 0.0;
 		for width in widths {
-			if used > 0.0 && used + 4.0 + width > max_width {
+			if used > 0.0 && used + 6.0 + width > max_width {
 				rows += 1;
 				used = 0.0;
 			}
-			used += if used == 0.0 { *width } else { 4.0 + width };
+			used += if used == 0.0 { *width } else { 6.0 + width };
 		}
 		rows <= 2
 	};
@@ -2602,14 +3006,14 @@ pub(crate) fn role_chips(
 				let hidden = roles.len() - count;
 				let mut row = widths[..count].to_vec();
 				if hidden > 0 {
-					row.push(25.0 + hidden.to_string().len() as f32 * 7.0);
+					row.push(27.0 + hidden.to_string().len() as f32 * 7.0);
 				}
 				fits(&row)
 			})
 			.unwrap_or(0)
 	};
 	ui.horizontal_wrapped(|ui| {
-		ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+		ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
 		for (role, width) in roles.iter().zip(&widths).take(visible) {
 			let galley = crate::role_names::galley(
 				ui,
@@ -2619,9 +3023,9 @@ pub(crate) fn role_chips(
 				None,
 				theme.chip,
 				theme.text,
-				(*width - 21.0).max(0.0),
+				(*width - 23.0).max(0.0),
 			);
-			let size = vec2(*width, galley.size().y + 6.0);
+			let size = vec2(*width, galley.size().y + 8.0);
 			let menu =
 				crate::extensions_ui::has_context_actions(ui.ctx(), extensions::Surface::Role);
 			let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -2655,15 +3059,21 @@ pub(crate) fn role_chips(
 				});
 			}
 			ui.painter().rect_filled(rect, 6, theme.chip);
+			ui.painter().rect_stroke(
+				rect,
+				6,
+				Stroke::new(1.0, theme.divider),
+				egui::StrokeKind::Inside,
+			);
 			let color = if role.color == 0 {
 				theme.muted
 			} else {
 				rgb(role.color)
 			};
 			ui.painter()
-				.circle_filled(pos2(rect.left() + 10.0, rect.center().y), 4.0, color);
+				.circle_filled(pos2(rect.left() + 11.0, rect.center().y), 4.5, color);
 			ui.painter().with_clip_rect(rect.shrink(3.0)).galley(
-				pos2(rect.left() + 18.0, rect.center().y - galley.size().y * 0.5),
+				pos2(rect.left() + 20.0, rect.center().y - galley.size().y * 0.5),
 				galley,
 				theme.text,
 			);
@@ -2697,10 +3107,16 @@ pub(crate) fn role_chips(
 				theme.text,
 			);
 			let (rect, response) = ui.allocate_exact_size(
-				vec2(galley.size().x + 16.0, galley.size().y + 6.0),
+				vec2(galley.size().x + 16.0, galley.size().y + 8.0),
 				egui::Sense::click(),
 			);
 			ui.painter().rect_filled(rect, 6, theme.chip);
+			ui.painter().rect_stroke(
+				rect,
+				6,
+				Stroke::new(1.0, theme.divider),
+				egui::StrokeKind::Inside,
+			);
 			ui.painter().galley(
 				pos2(
 					rect.center().x - galley.size().x * 0.5,
@@ -2837,7 +3253,8 @@ pub(crate) fn debug_activity_panel(state: &State) {
 	for activities in [&[][..], std::slice::from_ref(&activity)] {
 		let mut avatars = Avatars::default();
 		let output = ctx.run_ui(Default::default(), |ui| {
-			let theme = Theme::new(&design::palette(ui), None);
+			let colors = design::palette(ui);
+			let theme = Theme::new(&colors, None);
 			full_panel(
 				ui,
 				&mut FullTab::Activity,
@@ -2847,7 +3264,8 @@ pub(crate) fn debug_activity_panel(state: &State) {
 				activities,
 				None,
 				&mut avatars,
-				&theme,
+				(&theme, &colors),
+				false,
 			);
 		});
 		let labels: Vec<_> = output
@@ -2873,13 +3291,12 @@ pub(crate) fn debug_activity_panel(state: &State) {
 	);
 }
 
-/// A [`mutual_row`]: a 32px face inset 8px, then the name 12px after it.
 const PENDING_MUTUAL: crate::skeleton::Row = crate::skeleton::Row {
 	height: MUTUAL_ROW,
-	avatar: 32.0,
-	square: false,
-	lines: 1,
-	inset: 8.0,
+	avatar: 40.0,
+	square: true,
+	lines: 2,
+	inset: 10.0,
 };
 
 /// The Board tab while the profile loads. A loaded board is often only its "empty" or
@@ -2910,6 +3327,18 @@ enum FullTab {
 	Servers,
 }
 
+fn empty_panel_card(ui: &mut egui::Ui, message: &str, (theme, colors): (&Theme, &design::Palette)) {
+	egui::Frame::new()
+		.fill(theme.surface_panel(colors))
+		.stroke(Stroke::new(1.0, theme.divider))
+		.corner_radius(12)
+		.inner_margin(24)
+		.show(ui, |ui| {
+			ui.set_width(ui.available_width());
+			ui.label(RichText::new(message).size(14.0).color(theme.muted));
+		});
+}
+
 #[allow(clippy::too_many_arguments)]
 fn full_panel(
 	ui: &mut egui::Ui,
@@ -2920,256 +3349,311 @@ fn full_panel(
 	activities: &[model::RichActivity],
 	voice: Option<(&User, &VoiceSpot)>,
 	avatars: &mut Avatars,
-	theme: &Theme,
+	(theme, colors): (&Theme, &design::Palette),
+	scrollable: bool,
 ) -> Option<Action> {
 	let mut action = None;
-	// Text tabs with an underline, sharing one baseline rule, rather than filled pills.
-	let tabs = ui.horizontal_wrapped(|ui| {
-		ui.spacing_mut().item_spacing = vec2(28.0, 8.0);
-		let tab_bar_id = ui.make_persistent_id("full-profile-tab-bar");
-		let bar_bg = ui.painter().add(egui::Shape::Noop);
-		let mut active_range = None;
-		for (value, label) in [
-			(FullTab::Board, crate::i18n::translate("profiles-board")),
-			(
-				FullTab::Activity,
-				sentence(&crate::i18n::translate("profiles-show-activity")),
-			),
-			(
-				FullTab::Friends,
-				format!(
-					"{} {}",
-					data.map_or(0, |p| p.mutual_friends.len()),
-					crate::i18n::translate("profiles-show-mutual-friends")
-				),
-			),
-			(
-				FullTab::Servers,
-				format!(
-					"{} {}",
-					data.map_or(0, |p| p.mutual_guilds.len()),
-					crate::i18n::translate("profiles-show-mutual-servers")
-				),
-			),
-		] {
-			let selected = *tab == value;
-			let galley = ui.painter().layout_no_wrap(
-				label.clone(),
-				egui::FontId::new(16.0, design::medium_family(ui.ctx())),
-				theme.text,
-			);
-			let (rect, response) =
-				ui.allocate_exact_size(galley.size() + vec2(0.0, 14.0), egui::Sense::click());
-			let hot = response.hovered() || response.has_focus();
-			let hot_t = ui.ctx().animate_bool_with_time(
-				response.id.with("tab-hot"),
-				selected || hot,
-				if selected || hot {
-					0.0
-				} else {
-					ui.style().animation_time
-				},
-			);
-			let color = theme.muted.lerp_to_gamma(theme.text, hot_t);
-			ui.painter()
-				.galley_with_override_text_color(rect.min, galley, color);
-			if response.has_focus() {
-				design::paint_focus_ring(ui, rect.expand2(vec2(4.0, 0.0)), 6);
-			}
-			if selected {
-				active_range = Some(rect);
-			}
-			response.widget_info(|| {
-				egui::WidgetInfo::selected(egui::Role::Tab, true, selected, &label)
+	let count_label = |count: usize, one: &str, many: &str| {
+		format!(
+			"{count} {}",
+			crate::i18n::translate(if count == 1 { one } else { many })
+		)
+	};
+	let tab_right = if scrollable { 44.0 } else { 0.0 };
+	let tabs = ui.allocate_ui(
+		vec2((ui.available_width() - tab_right).max(120.0), 0.0),
+		|ui| {
+			ui.horizontal_wrapped(|ui| {
+				ui.spacing_mut().item_spacing = vec2(22.0, 8.0);
+				let tab_bar_id = ui.make_persistent_id("full-profile-tab-bar");
+				let bar_bg = ui.painter().add(egui::Shape::Noop);
+				let mut active_range = None;
+				for (value, label) in [
+					(FullTab::Board, crate::i18n::translate("profiles-board")),
+					(
+						FullTab::Activity,
+						sentence(&crate::i18n::translate("profiles-show-activity")),
+					),
+					(
+						FullTab::Friends,
+						count_label(
+							data.map_or(0, |p| p.mutual_friends.len()),
+							"profiles-show-mutual-friend",
+							"profiles-show-mutual-friends",
+						),
+					),
+					(
+						FullTab::Servers,
+						count_label(
+							data.map_or(0, |p| p.mutual_guilds.len()),
+							"profiles-show-mutual-server",
+							"profiles-show-mutual-servers",
+						),
+					),
+				] {
+					let selected = *tab == value;
+					let galley = ui.painter().layout_no_wrap(
+						label.clone(),
+						egui::FontId::new(16.0, design::medium_family(ui.ctx())),
+						theme.text,
+					);
+					let (rect, response) = ui
+						.allocate_exact_size(galley.size() + vec2(0.0, 14.0), egui::Sense::click());
+					let hot = response.hovered() || response.has_focus();
+					let hot_t = ui.ctx().animate_bool_with_time(
+						response.id.with("tab-hot"),
+						selected || hot,
+						if selected || hot {
+							0.0
+						} else {
+							ui.style().animation_time
+						},
+					);
+					let color = theme.muted.lerp_to_gamma(theme.text, hot_t);
+					ui.painter()
+						.galley_with_override_text_color(rect.min, galley, color);
+					if response.has_focus() {
+						design::paint_focus_ring(ui, rect.expand2(vec2(4.0, 0.0)), 6);
+					}
+					if selected {
+						active_range = Some(rect);
+					}
+					response.widget_info(|| {
+						egui::WidgetInfo::selected(egui::Role::Tab, true, selected, &label)
+					});
+					if response
+						.on_hover_cursor(egui::CursorIcon::PointingHand)
+						.clicked()
+					{
+						*tab = value;
+					}
+				}
+				if let Some(target) = active_range {
+					let prev_x = ui.ctx().data(|d| d.get_temp::<f32>(tab_bar_id.with("x")));
+					let prev_w = ui.ctx().data(|d| d.get_temp::<f32>(tab_bar_id.with("w")));
+					let anim = design::motion_time(ui, 0.14);
+					let x = ui.ctx().animate_value_with_time(
+						tab_bar_id.with("anim-x"),
+						target.left(),
+						if prev_x.is_some() { anim } else { 0.0 },
+					);
+					let w = ui.ctx().animate_value_with_time(
+						tab_bar_id.with("anim-w"),
+						target.width(),
+						if prev_w.is_some() { anim } else { 0.0 },
+					);
+					ui.ctx().data_mut(|d| {
+						d.insert_temp(tab_bar_id.with("x"), target.left());
+						d.insert_temp(tab_bar_id.with("w"), target.width());
+					});
+					let underline = Rect::from_min_max(
+						pos2(x, target.bottom() - 2.0),
+						pos2(x + w, target.bottom()),
+					);
+					ui.painter()
+						.set(bar_bg, egui::Shape::rect_filled(underline, 1.0, theme.text));
+				}
 			});
-			if response
-				.on_hover_cursor(egui::CursorIcon::PointingHand)
-				.clicked()
-			{
-				*tab = value;
-			}
-		}
-		if let Some(target) = active_range {
-			let prev_x = ui.ctx().data(|d| d.get_temp::<f32>(tab_bar_id.with("x")));
-			let prev_w = ui.ctx().data(|d| d.get_temp::<f32>(tab_bar_id.with("w")));
-			let anim = design::motion_time(ui, 0.14);
-			let x = ui.ctx().animate_value_with_time(
-				tab_bar_id.with("anim-x"),
-				target.left(),
-				if prev_x.is_some() { anim } else { 0.0 },
-			);
-			let w = ui.ctx().animate_value_with_time(
-				tab_bar_id.with("anim-w"),
-				target.width(),
-				if prev_w.is_some() { anim } else { 0.0 },
-			);
-			ui.ctx().data_mut(|d| {
-				d.insert_temp(tab_bar_id.with("x"), target.left());
-				d.insert_temp(tab_bar_id.with("w"), target.width());
-			});
-			let underline =
-				Rect::from_min_max(pos2(x, target.bottom() - 2.0), pos2(x + w, target.bottom()));
-			ui.painter()
-				.set(bar_bg, egui::Shape::rect_filled(underline, 1.0, theme.text));
-		}
-	});
+		},
+	);
 	let rule = tabs.response.rect.bottom();
 	ui.painter().hline(
 		ui.max_rect().x_range(),
 		rule,
 		Stroke::new(1.0, theme.divider),
 	);
-	ui.add_space(20.0);
-	ui.push_id(("full-profile-tab", *tab as u8), |ui| {
-		let fade_id = ui.make_persistent_id("full-profile-tab-fade");
-		let now = ui.input(|i| i.time);
-		let duration = f64::from(design::motion_time(ui, 0.12));
-		if duration > 0.0 && now > 0.0 {
-			let start = ui.ctx().data_mut(|data| {
-				let slot =
-					data.get_temp_mut_or_insert_with(fade_id, || (*tab as u8, f64::NEG_INFINITY));
-				if slot.0 != *tab as u8 {
-					*slot = (*tab as u8, now);
-				}
-				slot.1
-			});
-			let elapsed = now - start;
-			if elapsed >= 0.0 && elapsed < duration {
-				let t = (elapsed / duration).clamp(0.0, 1.0) as f32;
-				ui.multiply_opacity(egui::lerp(0.35..=1.0, egui::emath::easing::cubic_out(t)));
-				ui.ctx().request_repaint();
-			}
-		}
-		ui.spacing_mut().item_spacing.y = 12.0;
-		if *tab != FullTab::Activity && view.is_none_or(|view| view.loading) && data.is_none() {
-			let label = crate::i18n::translate("profiles-show-loading-profile");
-			if *tab == FullTab::Board {
-				pending_board(ui, &label);
-			} else {
-				let gap = ui.spacing().item_spacing.y;
-				crate::skeleton::rows_spaced(ui, &label, PENDING_MUTUAL, 3, gap);
-			}
-			return;
-		}
-		match tab {
-			FullTab::Board => {
-				let Some(board) = data.and_then(|data| data.board.as_ref()) else {
-					ui.label(crate::i18n::translate("profiles-board-unavailable"));
-					return;
-				};
-				if board.iter().all(|widget| widget.games.is_empty()) {
-					ui.label(crate::i18n::translate("profiles-board-empty"));
-				}
-				for (index, widget) in board
-					.iter()
-					.enumerate()
-					.filter(|(_, widget)| !widget.games.is_empty())
-				{
-					egui::Frame::new()
-						.fill(theme.panel)
-						.corner_radius(12)
-						.inner_margin(20)
-						.show(ui, |ui| {
-							ui.set_width(ui.available_width());
-							ui.spacing_mut().item_spacing.y = 16.0;
-							ui.label(
-								RichText::new(widget.kind.title())
-									.strong()
-									.size(16.0)
-									.color(theme.text),
-							);
-							let id = ui.scope_id().with((
-								"board-expanded",
-								data.map(|data| data.user.id),
-								index,
-							));
-							let expanded =
-								ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
-							for game in
-								widget
-									.games
-									.iter()
-									.take(if expanded { usize::MAX } else { 2 })
-							{
-								board_game(ui, game, avatars, state.demo, theme);
-							}
-							if widget.games.len() > 2 {
-								let label = crate::i18n::translate(if expanded {
-									"profiles-board-show-less"
-								} else {
-									"profiles-board-show-more"
-								});
-								let response = ui.add(
-									egui::Label::new(
-										RichText::new(label).size(15.0).color(theme.muted),
-									)
-									.sense(egui::Sense::click()),
-								);
-								if response.hovered() {
-									ui.painter().hline(
-										response.rect.x_range(),
-										response.rect.bottom(),
-										Stroke::new(1.0, theme.muted),
-									);
-								}
-								if response
-									.on_hover_cursor(egui::CursorIcon::PointingHand)
-									.clicked()
-								{
-									ui.data_mut(|data| data.insert_temp(id, !expanded));
-								}
-							}
-						});
-				}
-			}
-			FullTab::Activity => {
-				activity_list(
-					ui,
-					ui.scope_id().with("current-profile-activity"),
-					activities,
-					avatars,
-					state.demo,
-					(theme.panel, theme.muted),
-				);
-				if let Some((user, spot)) = voice
-					&& let Some(picked) =
-						voice_card(ui, state, user, spot, avatars, (theme, theme.panel))
-				{
-					action = Some(picked);
-				}
-				if activities.is_empty() && voice.is_none() {
-					ui.label(
-						RichText::new(crate::i18n::translate("profiles-activity-empty"))
-							.color(theme.muted),
-					);
-				}
-			}
-			FullTab::Friends | FullTab::Servers => {
-				if let Some(data) = data {
-					let friends = *tab == FullTab::Friends;
-					if if friends {
-						data.mutual_friends.is_empty()
-					} else {
-						data.mutual_guilds.is_empty()
-					} {
-						ui.label(crate::i18n::translate("profiles-mutuals-empty"));
+	ui.add_space(16.0);
+	let mut body = |ui: &mut egui::Ui| {
+		ui.push_id(("full-profile-tab", *tab as u8), |ui| {
+			let fade_id = ui.make_persistent_id("full-profile-tab-fade");
+			let now = ui.input(|i| i.time);
+			let duration = f64::from(design::motion_time(ui, 0.12));
+			if duration > 0.0 && now > 0.0 {
+				let start = ui.ctx().data_mut(|data| {
+					let slot = data
+						.get_temp_mut_or_insert_with(fade_id, || (*tab as u8, f64::NEG_INFINITY));
+					if slot.0 != *tab as u8 {
+						*slot = (*tab as u8, now);
 					}
-					action = mutual_rows(
-						ui,
-						if friends {
-							Mutuals::Friends
-						} else {
-							Mutuals::Servers
-						},
-						data,
-						state,
-						avatars,
-						theme,
-					);
+					slot.1
+				});
+				let elapsed = now - start;
+				if elapsed >= 0.0 && elapsed < duration {
+					let t = (elapsed / duration).clamp(0.0, 1.0) as f32;
+					ui.multiply_opacity(egui::lerp(0.35..=1.0, egui::emath::easing::cubic_out(t)));
+					ui.ctx().request_repaint();
 				}
 			}
-		}
-	});
+			ui.spacing_mut().item_spacing.y = 12.0;
+			if *tab != FullTab::Activity && view.is_none_or(|view| view.loading) && data.is_none() {
+				let label = crate::i18n::translate("profiles-show-loading-profile");
+				if *tab == FullTab::Board {
+					pending_board(ui, &label);
+				} else {
+					let gap = ui.spacing().item_spacing.y;
+					crate::skeleton::rows_spaced(ui, &label, PENDING_MUTUAL, 3, gap);
+				}
+				return;
+			}
+			let surface = theme.surface_panel(colors);
+			match tab {
+				FullTab::Board => {
+					let Some(board) = data.and_then(|data| data.board.as_ref()) else {
+						empty_panel_card(
+							ui,
+							&crate::i18n::translate("profiles-board-unavailable"),
+							(theme, colors),
+						);
+						return;
+					};
+					if board.iter().all(|widget| widget.games.is_empty()) {
+						empty_panel_card(
+							ui,
+							&crate::i18n::translate("profiles-board-empty"),
+							(theme, colors),
+						);
+					}
+					for (index, widget) in board
+						.iter()
+						.enumerate()
+						.filter(|(_, widget)| !widget.games.is_empty())
+					{
+						egui::Frame::new()
+							.fill(surface)
+							.stroke(Stroke::new(1.0, theme.divider))
+							.corner_radius(12)
+							.inner_margin(20)
+							.show(ui, |ui| {
+								ui.set_width(ui.available_width());
+								ui.spacing_mut().item_spacing.y = 16.0;
+								ui.label(
+									RichText::new(widget.kind.title())
+										.strong()
+										.size(16.0)
+										.color(theme.text),
+								);
+								let id = ui.scope_id().with((
+									"board-expanded",
+									data.map(|data| data.user.id),
+									index,
+								));
+								let expanded =
+									ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+								for game in
+									widget
+										.games
+										.iter()
+										.take(if expanded { usize::MAX } else { 2 })
+								{
+									board_game(ui, game, avatars, state.demo, theme);
+								}
+								if widget.games.len() > 2 {
+									let label = crate::i18n::translate(if expanded {
+										"profiles-board-show-less"
+									} else {
+										"profiles-board-show-more"
+									});
+									let response = ui.add(
+										egui::Label::new(
+											RichText::new(label).size(14.0).color(theme.muted),
+										)
+										.sense(egui::Sense::click()),
+									);
+									if response.hovered() {
+										ui.painter().hline(
+											response.rect.x_range(),
+											response.rect.bottom(),
+											Stroke::new(1.0, theme.muted),
+										);
+									}
+									if response
+										.on_hover_cursor(egui::CursorIcon::PointingHand)
+										.clicked()
+									{
+										ui.data_mut(|data| data.insert_temp(id, !expanded));
+									}
+								}
+							});
+					}
+				}
+				FullTab::Activity => {
+					activity_list(
+						ui,
+						ui.scope_id().with("current-profile-activity"),
+						activities,
+						avatars,
+						state.demo,
+						(surface, theme.muted),
+					);
+					if let Some((user, spot)) = voice
+						&& let Some(picked) =
+							voice_card(ui, state, user, spot, avatars, (theme, surface))
+					{
+						action = Some(picked);
+					}
+					if activities.is_empty() && voice.is_none() {
+						empty_panel_card(
+							ui,
+							&crate::i18n::translate("profiles-activity-empty"),
+							(theme, colors),
+						);
+					}
+				}
+				FullTab::Friends | FullTab::Servers => {
+					if let Some(data) = data {
+						let friends = *tab == FullTab::Friends;
+						if if friends {
+							data.mutual_friends.is_empty()
+						} else {
+							data.mutual_guilds.is_empty()
+						} {
+							empty_panel_card(
+								ui,
+								&crate::i18n::translate("profiles-mutuals-empty"),
+								(theme, colors),
+							);
+						}
+						action = mutual_rows(
+							ui,
+							if friends {
+								Mutuals::Friends
+							} else {
+								Mutuals::Servers
+							},
+							data,
+							state,
+							avatars,
+							theme,
+						);
+					}
+				}
+			}
+		});
+	};
+	if scrollable {
+		egui::ScrollArea::vertical()
+			.id_salt((
+				"full-profile-tab-scroll",
+				data.map(|d| d.user.id),
+				*tab as u8,
+			))
+			.auto_shrink([false, false])
+			.max_width(ui.available_width())
+			.max_height(ui.available_height().max(40.0))
+			.show(ui, |ui| {
+				egui::Frame::new()
+					.inner_margin(egui::Margin {
+						right: 10,
+						..egui::Margin::ZERO
+					})
+					.show(ui, |ui| {
+						ui.set_width(ui.available_width());
+						body(ui);
+					});
+			});
+	} else {
+		body(ui);
+	}
 	action
 }
 
@@ -3870,7 +4354,7 @@ fn card_view(
 	let full_width = FULL_WIDTH.min(bounds.width());
 	let split = full_width >= 700.0;
 	let width = if split {
-		(full_width - 72.0) * 0.46
+		(full_width - 72.0) * 0.44
 	} else {
 		full_width - 48.0
 	};
@@ -3879,17 +4363,14 @@ fn card_view(
 	} else {
 		(if docked { dock_width } else { WIDTH }, 105.0, AVATAR, PAD)
 	};
-	// Height shared by both full-profile columns below the close button.
-	let column = ((bounds.height() - 48.0).max(80.0) - 36.0).min(FULL_MAX_COLUMN);
+	let column = (bounds.height() - 48.0).clamp(240.0, FULL_MAX_COLUMN);
 	let data = view
 		.and_then(|v| v.data.as_ref())
 		.or(cached.filter(|_| !user.webhook));
-	// Overflow of an equipped frame beyond the card: top, bottom and each side.
 	let frame_overflow = data
 		.and_then(|d| d.frame.as_deref())
 		.filter(|_| avatars.cosmetics.frames)
 		.map(|frame| frame.overflow(width));
-	// Docked, the frame's overhang stays inside the panel: the card narrows to make room.
 	let (width, frame_overflow) = match frame_overflow {
 		Some([_, _, side]) if docked => {
 			let narrowed = (width - 2.0 * side).max(160.0);
@@ -3899,22 +4380,27 @@ fn card_view(
 					.map(|frame| frame.overflow(narrowed)),
 			)
 		}
+		Some([_, _, side]) if full => {
+			let narrowed = (width - if split { side } else { 2.0 * side }).max(220.0);
+			(
+				narrowed,
+				data.and_then(|d| d.frame.as_deref())
+					.map(|frame| frame.overflow(narrowed)),
+			)
+		}
 		_ => (width, frame_overflow),
 	};
-	// What the docked card and its frame may paint over: the panel, never the header above.
+	let [frame_top, frame_bottom, frame_side] = frame_overflow.unwrap_or_default();
+	let full_card_height = (column - frame_top - frame_bottom).max(200.0);
 	let dock_clip = docked.then(|| ui.clip_rect());
-	// Docked, the card is exactly the panel's height less the frame's overhang; its details
-	// scroll inside it while the banner, frame, effect and footer stay where they are.
 	let bounds = if docked {
-		let [top, bottom, _] = frame_overflow.unwrap_or_default();
 		Rect::from_min_size(
 			ui.max_rect().min,
-			vec2(width, (dock_height - top - bottom).max(200.0)),
+			vec2(width, (dock_height - frame_top - frame_bottom).max(200.0)),
 		)
 	} else {
 		bounds
 	};
-	// The popout keeps an equipped frame's overflow on screen with the card.
 	let bounds = match frame_overflow {
 		Some([top, bottom, side]) if !full && !docked => {
 			let framed = Rect::from_min_max(
@@ -3926,8 +4412,6 @@ fn card_view(
 		_ => bounds,
 	};
 	let theme = Theme::new(&colors, data.and_then(|d| shown_theme_colors(ui.ctx(), d)));
-	// The board column sits on the modal, not the profile theme, so it keeps app colors.
-	let panel_theme = Theme::new(&colors, None);
 	let guild = state
 		.selected
 		.and_then(|id| state.channels.iter().find(|c| c.id == id))
@@ -3997,47 +4481,34 @@ fn card_view(
 	// A clicked badge: where to anchor the menu and which badge it was.
 	let mut badge_click: Option<(Pos2, Option<u32>)> = None;
 	let mut card = |ui: &mut egui::Ui, avatars: &mut Avatars| {
+		let full_card_rect = (full && split)
+			.then(|| Rect::from_min_size(ui.cursor().min, vec2(width, full_card_height)));
 		ui.set_width(width);
 		ui.set_max_width(width);
 		if !docked {
-			// Area remembers its previous size; let details grow beyond a short prior profile.
-			ui.set_max_height(bounds.height());
+			ui.set_max_height(full_card_rect.map_or(bounds.height(), |rect| rect.height()));
 		}
-		if full && split {
-			// The identity column spans the modal like the board beside it.
-			ui.set_min_height(column);
+		if let Some(target) = full_card_rect {
+			ui.set_min_height(target.height());
 		}
 		ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
-		// Cross-label drag selection paints stray highlights in this dense card.
 		ui.style_mut().interaction.selectable_labels = false;
-		// Back frame layers sit behind the card; front layers and the effect cover it.
 		let (frame_back, background) = dock_layers.unwrap_or_else(|| {
+			let back_clip = if full {
+				ui.clip_rect()
+					.expand2(vec2(frame_side, frame_top.max(frame_bottom)))
+					.intersect(viewport)
+			} else {
+				viewport
+			};
 			(
-				ui.painter().add(egui::Shape::Noop),
+				ui.painter()
+					.with_clip_rect(back_clip)
+					.add(egui::Shape::Noop),
 				ui.painter().add(egui::Shape::Noop),
 			)
 		});
-		{
-			// egui resolves strong, button and spinner colors from the widget strokes rather
-			// than the override, so a bright theme needs every stroke recolored too.
-			let visuals = ui.visuals_mut();
-			visuals.override_text_color = Some(theme.text);
-			visuals.hyperlink_color = theme.link;
-			let widgets = &mut visuals.widgets;
-			for widget in [
-				&mut widgets.noninteractive,
-				&mut widgets.inactive,
-				&mut widgets.hovered,
-				&mut widgets.active,
-				&mut widgets.open,
-			] {
-				widget.fg_stroke.color = theme.text;
-				widget.bg_stroke = Stroke::NONE;
-			}
-			widgets.inactive.weak_bg_fill = theme.chip;
-			widgets.hovered.weak_bg_fill = theme.chip_hover;
-			widgets.active.weak_bg_fill = theme.chip_hover;
-		}
+		theme.apply_visuals(ui);
 
 		// Header: banner, overlapping avatar with presence, badge pill.
 		let has_banner = data.as_ref().and_then(|d| d.banner_url()).is_some();
@@ -4123,7 +4594,7 @@ fn card_view(
 							action = Some(picked);
 						}
 					});
-					if let Some(friend_action) = friend_button(ui, state, user, true) {
+					if let Some(friend_action) = friend_button(ui, &theme, state, user, true) {
 						action = Some(friend_action);
 					}
 				},
@@ -4172,10 +4643,15 @@ fn card_view(
 				}));
 			}
 		}
+		let ring_color = if full {
+			theme.card_header_ring()
+		} else {
+			theme.card
+		};
 		ui.painter().circle_filled(
 			avatar_rect.center(),
 			avatar_size * 0.5 + AVATAR_RING,
-			theme.card,
+			ring_color,
 		);
 		let pointer_on_presence = pointer_on_presence(
 			status,
@@ -4244,7 +4720,7 @@ fn card_view(
 			}
 		});
 		if let Some(status) = status {
-			presence_badge(ui, avatar_rect, status, clients, theme.card);
+			presence_badge(ui, avatar_rect, status, clients, ring_color);
 		}
 		// Discord shows the custom status as a thought bubble beside the avatar.
 		let own = state.user.as_ref().is_some_and(|own| own.id == user.id);
@@ -4322,721 +4798,938 @@ fn card_view(
 			});
 			header_bottom = header_bottom.max(response.response.rect.bottom());
 		}
-		ui.add_space((header_bottom + if full { 16.0 } else { 10.0 } - ui.cursor().top()).max(0.0));
+		ui.add_space((header_bottom + if full { 12.0 } else { 10.0 } - ui.cursor().top()).max(0.0));
 
-		egui::Frame::new()
-			.inner_margin(egui::Margin {
-				left: pad as i8,
-				right: pad as i8,
-				top: 0,
-				bottom: pad as i8,
-			})
-			.show(ui, |ui| {
-				ui.spacing_mut().item_spacing.y = 8.0;
-				// Reserve space only for footer rows that are actually displayed.
-				let message_target = !user.webhook
-					&& state.user.as_ref().is_some_and(|own| own.id != user.id)
-					&& state.user_blocked(user.id) != Some(true);
-				let own = state.user.as_ref().is_some_and(|own| own.id == user.id);
-				let has_action = own || message_target || user.webhook;
-				let footer = if full {
-					0.0
-				} else if message_target && !own && !docked {
-					session.message_height.max(32.0) + 8.0
-				} else if has_action {
-					40.0
-				} else {
-					0.0
-				};
-				// The full profile sits directly on its themed column instead of a nested box.
-				egui::Frame::new()
-					.fill(if full {
-						Color32::TRANSPARENT
+		let mut paint_body = |ui: &mut egui::Ui, avatars: &mut Avatars| {
+			egui::Frame::new()
+				.inner_margin(egui::Margin {
+					left: pad as i8,
+					right: if full && split {
+						(pad as i8).max(16)
 					} else {
-						theme.panel
-					})
-					.corner_radius(RADIUS)
-					.inner_margin(if full { 0 } else { 12 })
-					.show(ui, |ui| {
-						ui.set_width(ui.available_width());
-						ui.spacing_mut().item_spacing = vec2(6.0, 3.0);
-						if view.is_some_and(|v| v.error.is_some())
-							|| data.is_some_and(|data| data.limited)
-						{
-							design::notice(
-								ui,
-								design::Level::Warning,
-								&crate::i18n::translate(
-									"profiles-show-unable-to-load-parts-of-profile",
-								),
-							);
-							ui.add_space(6.0);
-						}
-						let active_guild = view
-							.and_then(|v| v.guild)
-							.or_else(|| data.and_then(|p| p.guild.as_ref().map(|g| g.guild)));
-						let loading_guild_nick = (data.is_none()
-							|| (view.is_some_and(|v| v.loading)
-								&& data.is_some_and(|p| p.guild.is_none())))
-						.then(|| active_guild.and_then(|g| state.guild_member_nick(g, user.id)))
-						.flatten();
-						let display = data
-							.and_then(|p| {
-								p.guild
-									.as_ref()
-									.and_then(|g| g.nick.as_deref())
-									.or(loading_guild_nick)
-									.or(state.friend_nickname(user.id))
-									.or(p.global_name.as_deref())
-							})
-							.or(loading_guild_nick)
-							.unwrap_or_else(|| state.user_display_name(user));
-						let display = display.split_whitespace().collect::<Vec<_>>().join(" ");
-						// Ordinary user payloads already carry the server identity. Keep it visible
-						// while the extended profile loads or when that optional request fails.
-						let clan = data
-							.map(|data| data.clan.as_ref())
-							.unwrap_or(user.primary_guild.as_deref())
-							.filter(|_| !avatars.cosmetics.hide_clan_tags);
-						let tag_width = clan.filter(|_| !full).map_or(0.0, |clan| {
-							ui.painter()
-								.layout_no_wrap(
-									clan.tag.clone(),
-									egui::FontId::proportional(12.0),
-									theme.text,
-								)
-								.size()
-								.x + 38.0
-						});
-						ui.horizontal(|ui| {
-							ui.spacing_mut().item_spacing.x = 8.0;
-							ui.allocate_ui_with_layout(
-								vec2(
-									(ui.available_width() - tag_width).max(0.0),
-									if full { 34.0 } else { 24.0 },
-								),
-								egui::Layout::left_to_right(egui::Align::Center),
-								|ui| {
-									// Like Discord, the profile name stays neutral (roles show as
-									// chips) unless the account wears a Nitro name style.
-									let name = crate::name_styles::label(
-										ui,
-										crate::name_styles::style(
-											data.map_or(user, |data| &data.user),
-										),
-										&display,
-										egui::FontId::new(
-											if full { 26.0 } else { 20.0 },
-											design::semibold_family(ui.ctx()),
-										),
-										None,
-										if full { theme.card } else { theme.panel },
-										theme.text,
-										if full || user.webhook {
-											egui::Sense::hover()
-										} else {
-											egui::Sense::click()
-										},
-										true,
-									);
-									if !full
-										&& !user.webhook && name
-										.on_hover_cursor(egui::CursorIcon::PointingHand)
-										.on_hover_text(crate::i18n::translate(
-											"profiles-view-full-profile",
-										))
-										.clicked()
-									{
-										expand = true;
-									}
-								},
-							);
-							if let Some(clan) = clan.filter(|_| !full)
-								&& let resp = clan_chip(ui, &theme, avatars, clan, state.demo)
-								&& resp.clicked()
-							{
-								action = Some(Action::OpenGuildTag(clan.clone(), resp.rect));
-							}
-						});
-						let mut identity = Vec::new();
-						if let Some(data) = data {
-							identity.push(if data.user.discriminator > 0 {
-								format!("{}#{:04}", data.username, data.user.discriminator)
-							} else {
-								data.username.clone()
-							});
-							let pronouns = data
-								.guild
-								.as_ref()
-								.map(|g| g.pronouns.as_str())
-								.filter(|s| !s.is_empty())
-								.unwrap_or(&data.pronouns);
-							if !pronouns.is_empty() {
-								identity.push(pronouns.to_owned());
-							}
-						} else if user.webhook {
-							identity.push("Webhook".into());
+						pad as i8
+					},
+					top: 0,
+					bottom: pad as i8,
+				})
+				.show(ui, |ui| {
+					ui.spacing_mut().item_spacing.y = 8.0;
+					// Reserve space only for footer rows that are actually displayed.
+					let message_target = !user.webhook
+						&& state.user.as_ref().is_some_and(|own| own.id != user.id)
+						&& state.user_blocked(user.id) != Some(true);
+					let own = state.user.as_ref().is_some_and(|own| own.id == user.id);
+					let has_action = own || message_target || user.webhook;
+					let footer = if full {
+						0.0
+					} else if message_target && !own && !docked {
+						session.message_height.max(32.0) + 8.0
+					} else if has_action {
+						40.0
+					} else {
+						0.0
+					};
+					// The full profile sits directly on its themed column instead of a nested box.
+					egui::Frame::new()
+						.fill(if full {
+							Color32::TRANSPARENT
 						} else {
-							identity.push(user.name.clone());
-						}
-						if full {
-							// Username, pronouns, server tag and badges share one wrapping row.
-							ui.scope(|ui| {
-								ui.spacing_mut().interact_size.y = IDENTITY_CHIP_HEIGHT;
-								ui.horizontal_wrapped(|ui| {
-									ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-									ui.add(
-										egui::Label::new(
-											RichText::new(identity.join(" • ")).size(15.0),
-										)
-										.selectable(false)
-										.extend(),
-									);
-									if let Some(clan) = clan {
-										let resp = clan_chip(ui, &theme, avatars, clan, state.demo);
-										if resp.clicked() {
-											action =
-												Some(Action::OpenGuildTag(clan.clone(), resp.rect));
-										}
-									}
-									if !icon_badges.is_empty() || manage_badges {
-										const ICON: f32 = 16.0;
-										const GAP: f32 = 4.0;
-										const PAD_X: f32 = 6.0;
-										let slots = icon_badges.len() + usize::from(manage_badges);
-										let count = slots as f32;
-										let width = PAD_X * 2.0
-											+ count * ICON + (count - 1.0).max(0.0) * GAP;
-										let (rect, _) = ui.allocate_exact_size(
-											vec2(width, IDENTITY_CHIP_HEIGHT),
-											egui::Sense::hover(),
+							theme.panel
+						})
+						.corner_radius(RADIUS)
+						.inner_margin(if full { 0 } else { 12 })
+						.show(ui, |ui| {
+							ui.set_width(ui.available_width());
+							ui.spacing_mut().item_spacing = vec2(6.0, 3.0);
+							if view.is_some_and(|v| v.error.is_some())
+								|| data.is_some_and(|data| data.limited)
+							{
+								design::notice(
+									ui,
+									design::Level::Warning,
+									&crate::i18n::translate(
+										"profiles-show-unable-to-load-parts-of-profile",
+									),
+								);
+								ui.add_space(6.0);
+							}
+							let active_guild = view
+								.and_then(|v| v.guild)
+								.or_else(|| data.and_then(|p| p.guild.as_ref().map(|g| g.guild)));
+							let loading_guild_nick = (data.is_none()
+								|| (view.is_some_and(|v| v.loading)
+									&& data.is_some_and(|p| p.guild.is_none())))
+							.then(|| active_guild.and_then(|g| state.guild_member_nick(g, user.id)))
+							.flatten();
+							let display = data
+								.and_then(|p| {
+									p.guild
+										.as_ref()
+										.and_then(|g| g.nick.as_deref())
+										.or(loading_guild_nick)
+										.or(state.friend_nickname(user.id))
+										.or(p.global_name.as_deref())
+								})
+								.or(loading_guild_nick)
+								.unwrap_or_else(|| state.user_display_name(user));
+							let display = display.split_whitespace().collect::<Vec<_>>().join(" ");
+							// Ordinary user payloads already carry the server identity. Keep it visible
+							// while the extended profile loads or when that optional request fails.
+							let clan = data
+								.map(|data| data.clan.as_ref())
+								.unwrap_or(user.primary_guild.as_deref())
+								.filter(|_| !avatars.cosmetics.hide_clan_tags);
+							let tag_width = clan.filter(|_| !full).map_or(0.0, |clan| {
+								ui.painter()
+									.layout_no_wrap(
+										clan.tag.clone(),
+										egui::FontId::proportional(12.0),
+										theme.text,
+									)
+									.size()
+									.x + 38.0
+							});
+							ui.horizontal(|ui| {
+								ui.spacing_mut().item_spacing.x = 8.0;
+								ui.allocate_ui_with_layout(
+									vec2(
+										(ui.available_width() - tag_width).max(0.0),
+										if full { 30.0 } else { 24.0 },
+									),
+									egui::Layout::left_to_right(egui::Align::Center),
+									|ui| {
+										let name = crate::name_styles::label(
+											ui,
+											crate::name_styles::style(
+												data.map_or(user, |data| &data.user),
+											),
+											&display,
+											egui::FontId::new(
+												if full { 22.0 } else { 20.0 },
+												design::semibold_family(ui.ctx()),
+											),
+											None,
+											if full {
+												theme.card_header_ring()
+											} else {
+												theme.panel
+											},
+											theme.text,
+											if full || user.webhook {
+												egui::Sense::hover()
+											} else {
+												egui::Sense::click()
+											},
+											true,
 										);
-										ui.painter().rect_filled(rect, 6, theme.chip);
-										for (index, badge) in icon_badges.iter().enumerate() {
-											let slot = Rect::from_center_size(
-												pos2(
-													rect.left()
-														+ PAD_X + index as f32 * (ICON + GAP) + ICON
-														* 0.5,
-													rect.center().y,
-												),
-												Vec2::splat(ICON),
+										if !full
+											&& !user.webhook && name
+											.on_hover_cursor(egui::CursorIcon::PointingHand)
+											.on_hover_text(crate::i18n::translate(
+												"profiles-view-full-profile",
+											))
+											.clicked()
+										{
+											expand = true;
+										}
+									},
+								);
+								if let Some(clan) = clan.filter(|_| !full)
+									&& let resp = clan_chip(ui, &theme, avatars, clan, state.demo)
+									&& resp.clicked()
+								{
+									action = Some(Action::OpenGuildTag(clan.clone(), resp.rect));
+								}
+							});
+							let mut identity = Vec::new();
+							if let Some(data) = data {
+								identity.push(if data.user.discriminator > 0 {
+									format!("{}#{:04}", data.username, data.user.discriminator)
+								} else {
+									data.username.clone()
+								});
+								let pronouns = data
+									.guild
+									.as_ref()
+									.map(|g| g.pronouns.as_str())
+									.filter(|s| !s.is_empty())
+									.unwrap_or(&data.pronouns);
+								if !pronouns.is_empty() {
+									identity.push(pronouns.to_owned());
+								}
+							} else if user.webhook {
+								identity.push("Webhook".into());
+							} else {
+								identity.push(user.name.clone());
+							}
+							if full {
+								// Username, pronouns, server tag and badges share one wrapping row.
+								ui.scope(|ui| {
+									ui.spacing_mut().interact_size.y = IDENTITY_CHIP_HEIGHT;
+									ui.horizontal_wrapped(|ui| {
+										ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+										ui.add(
+											egui::Label::new(
+												RichText::new(identity.join(" • "))
+													.size(14.0)
+													.color(theme.muted),
+											)
+											.selectable(false)
+											.wrap(),
+										);
+										if let Some(clan) = clan {
+											let resp =
+												clan_chip(ui, &theme, avatars, clan, state.demo);
+											if resp.clicked() {
+												action = Some(Action::OpenGuildTag(
+													clan.clone(),
+													resp.rect,
+												));
+											}
+										}
+										if !icon_badges.is_empty() || manage_badges {
+											const ICON: f32 = 16.0;
+											const GAP: f32 = 4.0;
+											const PAD_X: f32 = 6.0;
+											let slots =
+												icon_badges.len() + usize::from(manage_badges);
+											let count = slots as f32;
+											let width = PAD_X * 2.0
+												+ count * ICON + (count - 1.0).max(0.0)
+												* GAP;
+											let (rect, _) = ui.allocate_exact_size(
+												vec2(width, IDENTITY_CHIP_HEIGHT),
+												egui::Sense::hover(),
 											);
-											design::in_rect(ui, slot, |ui| {
-												let response = crate::badges::badge_icon(
-													ui, avatars, badge, catalog, ICON, state.demo,
+											ui.painter().rect_filled(rect, 6, theme.chip);
+											ui.painter().rect_stroke(
+												rect,
+												6,
+												Stroke::new(1.0, theme.divider),
+												egui::StrokeKind::Inside,
+											);
+											for (index, badge) in icon_badges.iter().enumerate() {
+												let slot = Rect::from_center_size(
+													pos2(
+														rect.left()
+															+ PAD_X + index as f32 * (ICON + GAP) + ICON
+															* 0.5,
+														rect.center().y,
+													),
+													Vec2::splat(ICON),
 												);
-												if response.clicked() {
-													badge_click = Some((
-														response.rect.left_bottom(),
-														badge.number(),
-													));
-												}
-											});
+												design::in_rect(ui, slot, |ui| {
+													let response = crate::badges::badge_icon(
+														ui, avatars, badge, catalog, ICON,
+														state.demo,
+													);
+													if response.clicked() {
+														badge_click = Some((
+															response.rect.left_bottom(),
+															badge.number(),
+														));
+													}
+												});
+											}
+											if manage_badges {
+												let index = icon_badges.len();
+												let slot = Rect::from_center_size(
+													pos2(
+														rect.left()
+															+ PAD_X + index as f32 * (ICON + GAP) + ICON
+															* 0.5,
+														rect.center().y,
+													),
+													Vec2::splat(ICON),
+												);
+												design::in_rect(ui, slot, |ui| {
+													let response = icons::button(
+														ui,
+														Icon::Sparkle,
+														ICON,
+														&crate::i18n::translate("badges-manage"),
+													);
+													if response.clicked() {
+														badge_click = Some((
+															response.rect.left_bottom(),
+															None,
+														));
+													}
+												});
+											}
+										}
+									});
+								});
+							} else {
+								ui.add(
+									egui::Label::new(
+										RichText::new(identity.join(" • "))
+											.size(14.0)
+											.color(theme.muted),
+									)
+									.truncate(),
+								);
+								if thought.is_some() && (!icon_badges.is_empty() || manage_badges) {
+									ui.horizontal_wrapped(|ui| {
+										ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+										for badge in &icon_badges {
+											let response = crate::badges::badge_icon(
+												ui, avatars, badge, catalog, 20.0, state.demo,
+											);
+											if response.clicked() {
+												badge_click = Some((
+													response.rect.left_bottom(),
+													badge.number(),
+												));
+											}
 										}
 										if manage_badges {
-											let index = icon_badges.len();
-											let slot = Rect::from_center_size(
-												pos2(
-													rect.left()
-														+ PAD_X + index as f32 * (ICON + GAP) + ICON
-														* 0.5,
-													rect.center().y,
-												),
-												Vec2::splat(ICON),
-											);
-											design::in_rect(ui, slot, |ui| {
-												let response = icons::button(
-													ui,
-													Icon::Sparkle,
-													ICON,
-													&crate::i18n::translate("badges-manage"),
-												);
-												if response.clicked() {
-													badge_click =
-														Some((response.rect.left_bottom(), None));
-												}
-											});
-										}
-									}
-								});
-							});
-						} else {
-							ui.add(
-								egui::Label::new(
-									RichText::new(identity.join(" • "))
-										.size(14.0)
-										.color(theme.muted),
-								)
-								.truncate(),
-							);
-							if thought.is_some() && (!icon_badges.is_empty() || manage_badges) {
-								ui.horizontal_wrapped(|ui| {
-									ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-									for badge in &icon_badges {
-										let response = crate::badges::badge_icon(
-											ui, avatars, badge, catalog, 20.0, state.demo,
-										);
-										if response.clicked() {
-											badge_click =
-												Some((response.rect.left_bottom(), badge.number()));
-										}
-									}
-									if manage_badges {
-										let response = icons::button(
-											ui,
-											Icon::Sparkle,
-											20.0,
-											&crate::i18n::translate("badges-manage"),
-										);
-										if response.clicked() {
-											badge_click = Some((response.rect.left_bottom(), None));
-										}
-									}
-								});
-							}
-						}
-
-						if full {
-							ui.add_space(16.0);
-							ui.horizontal_wrapped(|ui| {
-								ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-								if let Some(picked) = friend_button(ui, state, user, false) {
-									action = Some(picked);
-								}
-								if !own
-									&& ui
-										.add_enabled_ui(state.can_open_user_dm(user), |ui| {
-											square_action(
+											let response = icons::button(
 												ui,
-												&theme,
-												Icon::Forum,
-												"profiles-message-send",
-											)
-										})
-										.inner
-										.clicked()
-								{
-									action = Some(Action::Menu(crate::user_menu::Action::Message(
-										user.clone(),
-									)));
+												Icon::Sparkle,
+												20.0,
+												&crate::i18n::translate("badges-manage"),
+											);
+											if response.clicked() {
+												badge_click =
+													Some((response.rect.left_bottom(), None));
+											}
+										}
+									});
 								}
-								let more =
-									square_action(ui, &theme, Icon::More, "profiles-show-more");
-								egui::Popup::menu(&more).id(menu_id).show(|ui| {
-									crate::design::fade_popout(ui);
+							}
+
+							if full {
+								ui.add_space(10.0);
+								ui.horizontal_wrapped(|ui| {
+									ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
 									if let Some(picked) =
-										more_menu(ui, state, user, dm_channel, &mut expand)
+										friend_button(ui, &theme, state, user, false)
 									{
 										action = Some(picked);
 									}
-								});
-							});
-							ui.add_space(12.0);
-						}
-						if !text_badges.is_empty() {
-							ui.add_space(2.0);
-							ui.horizontal_wrapped(|ui| {
-								ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-								for badge in &text_badges {
-									egui::Frame::new()
-										.fill(theme.chip)
-										.corner_radius(6)
-										.inner_margin(egui::Margin::symmetric(6, 2))
-										.show(ui, |ui| {
-											ui.label(RichText::new(&badge.description).size(11.0));
-										})
-										.response
-										.on_hover_text(&badge.id);
-								}
-							});
-						}
-						if let Some(data) = data.filter(|data| {
-							!full
-								&& !own && (!data.mutual_guilds.is_empty()
-								|| !data.mutual_friends.is_empty())
-						}) {
-							ui.add_space(4.0);
-							// Wrap: translated labels (e.g. Czech) can outgrow the fixed card width.
-							ui.horizontal_wrapped(|ui| {
-								ui.spacing_mut().item_spacing = vec2(16.0, 4.0);
-								for (kind, count, icon, one, many) in [
-									(
-										Mutuals::Servers,
-										data.mutual_guilds.len(),
-										Icon::Servers,
-										"profiles-show-mutual-server",
-										"profiles-show-mutual-servers",
-									),
-									(
-										Mutuals::Friends,
-										data.mutual_friends.len(),
-										Icon::People,
-										"profiles-show-mutual-friend",
-										"profiles-show-mutual-friends",
-									),
-								] {
-									if count == 0 {
-										continue;
-									}
-									let key = if count == 1 { one } else { many };
-									let link = mutual_link(
-										ui,
-										&theme,
-										icon,
-										format!("{count} {}", crate::i18n::translate(key)),
-									);
-									if link.clicked() {
-										mutuals = (mutuals != Some(kind)).then_some(kind);
-									}
-									if mutuals == Some(kind) {
-										mutual_anchor = Some(link.rect);
-									}
-									mutual_links.push(link.rect);
-								}
-							});
-						}
-						// The "In voice" card says it already when it is on screen.
-						if in_voice && !voice_card_shown {
-							ui.add_space(4.0);
-							ui.horizontal(|ui| {
-								ui.spacing_mut().item_spacing.x = 4.0;
-								voice_badge(ui, in_voice, false);
-							});
-						}
-						// Until the first profile arrives, its always-present sections are sketched
-						// where the details list them. Reloading a profile already shown keeps it
-						// on screen without a placeholder or spinner (owner decision).
-						let pending =
-							!user.webhook && data.is_none() && view.is_none_or(|view| view.loading);
-						if let Some(error) = view.and_then(|v| v.error) {
-							ui.add_space(4.0);
-							if ui
-								.small_button(crate::i18n::translate("profiles-show-retry-profile"))
-								.on_hover_text(error)
-								.clicked()
-							{
-								action = Some(Action::Retry);
-							}
-						}
-						if data.is_some() || pending || !activities.is_empty() || spot.is_some() {
-							if full {
-								ui.add_space(8.0);
-							} else {
-								divider(ui, &theme);
-							}
-							let used = ui.cursor().top() - header_top;
-							// No floor here: a busy profile (many badges, connections, a long
-							// bio) must still fit `bounds`, or the card's rounded bottom
-							// corner renders past the window edge and looks square.
-							let max_height = if full || docked {
-								f32::INFINITY
-							} else {
-								(bounds.height() - used - footer - 48.0).max(0.0)
-							};
-							let details = |ui: &mut egui::Ui| {
-								ui.spacing_mut().item_spacing.y = 4.0;
-								let body = if full { 15.0 } else { 13.0 };
-								let mut sections = 0;
-								if !full && !activities.is_empty() {
-									sections += 1;
-									activity_list(
-										ui,
-										egui::Id::unique(("profile-activity", user.id, docked)),
-										activities,
-										avatars,
-										state.demo,
-										(theme.chip, theme.muted),
-									);
-								}
-								if !full && let Some(spot) = &spot {
-									if !activities.is_empty() {
-										ui.add_space(4.0);
-									}
-									sections += 1;
-									if let Some(picked) = voice_card(
-										ui,
-										state,
-										user,
-										spot,
-										avatars,
-										(&theme, theme.chip),
-									) {
-										action = Some(picked);
-									}
-								}
-								if pending {
-									pending_sections(
-										ui,
-										&mut sections,
-										full,
-										!own && !crate::interface_tweaks::on(
-											ui.ctx(),
-											extensions::InterfaceTweak::HiddenProfileNotes,
-										),
-									);
-								}
-								if let Some(data) = data.filter(|d| d.private) {
-									// The service withheld the rest; say so, like Discord.
-									egui::Frame::new()
-										.fill(theme.chip)
-										.corner_radius(RADIUS)
-										.inner_margin(12)
-										.show(ui, |ui| {
-											ui.set_width(ui.available_width());
-											ui.add(
-												egui::Label::new(
-													RichText::new(crate::i18n::translate_args(
-														"profiles-private-notice",
-														&[(
-															"name",
-															state.user_display_name(&data.user),
-														)],
-													))
-													.size(body),
+									if !own
+										&& ui
+											.add_enabled_ui(state.can_open_user_dm(user), |ui| {
+												square_action(
+													ui,
+													&theme,
+													Icon::Forum,
+													"profiles-message-send",
 												)
-												.wrap(),
-											);
-										});
-									sections += 1;
-								}
-								if let Some(data) = data {
-									let bio = data
-										.guild
-										.as_ref()
-										.map(|g| g.bio.as_str())
-										.filter(|s| !s.is_empty())
-										.unwrap_or(&data.bio);
-									if !bio.is_empty() {
-										section(
+											})
+											.inner
+											.clicked()
+									{
+										action = Some(Action::Menu(
+											crate::user_menu::Action::Message(user.clone()),
+										));
+									}
+									let more =
+										square_action(ui, &theme, Icon::More, "profiles-show-more");
+									egui::Popup::menu(&more).id(menu_id).show(|ui| {
+										crate::design::fade_popout(ui);
+										if let Some(picked) =
+											more_menu(ui, state, user, dm_channel, &mut expand)
+										{
+											action = Some(picked);
+										}
+									});
+								});
+								ui.add_space(10.0);
+							}
+							if !text_badges.is_empty() {
+								ui.add_space(2.0);
+								ui.horizontal_wrapped(|ui| {
+									ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+									for badge in &text_badges {
+										egui::Frame::new()
+											.fill(theme.chip)
+											.corner_radius(6)
+											.inner_margin(egui::Margin::symmetric(6, 2))
+											.show(ui, |ui| {
+												ui.label(
+													RichText::new(&badge.description).size(11.0),
+												);
+											})
+											.response
+											.on_hover_text(&badge.id);
+									}
+								});
+							}
+							if let Some(data) = data.filter(|data| {
+								!full
+									&& !own && (!data.mutual_guilds.is_empty()
+									|| !data.mutual_friends.is_empty())
+							}) {
+								ui.add_space(4.0);
+								// Wrap: translated labels (e.g. Czech) can outgrow the fixed card width.
+								ui.horizontal_wrapped(|ui| {
+									ui.spacing_mut().item_spacing = vec2(16.0, 4.0);
+									for (kind, count, icon, one, many) in [
+										(
+											Mutuals::Servers,
+											data.mutual_guilds.len(),
+											Icon::Servers,
+											"profiles-show-mutual-server",
+											"profiles-show-mutual-servers",
+										),
+										(
+											Mutuals::Friends,
+											data.mutual_friends.len(),
+											Icon::People,
+											"profiles-show-mutual-friend",
+											"profiles-show-mutual-friends",
+										),
+									] {
+										if count == 0 {
+											continue;
+										}
+										let key = if count == 1 { one } else { many };
+										let link = mutual_link(
 											ui,
 											&theme,
-											&mut sections,
-											"profiles-show-about-me",
-											full,
+											icon,
+											format!("{count} {}", crate::i18n::translate(key)),
 										);
-										if let Some(next) = biography(
-											ui, user.id, bio, state, avatars, opening, formatted,
-											session,
+										if link.clicked() {
+											mutuals = (mutuals != Some(kind)).then_some(kind);
+										}
+										if mutuals == Some(kind) {
+											mutual_anchor = Some(link.rect);
+										}
+										mutual_links.push(link.rect);
+									}
+								});
+							}
+							// The "In voice" card says it already when it is on screen.
+							if in_voice && !voice_card_shown {
+								ui.add_space(4.0);
+								ui.horizontal(|ui| {
+									ui.spacing_mut().item_spacing.x = 4.0;
+									voice_badge(ui, in_voice, false);
+								});
+							}
+							// Until the first profile arrives, its always-present sections are sketched
+							// where the details list them. Reloading a profile already shown keeps it
+							// on screen without a placeholder or spinner (owner decision).
+							let pending = !user.webhook
+								&& data.is_none() && view.is_none_or(|view| view.loading);
+							if let Some(error) = view.and_then(|v| v.error) {
+								ui.add_space(4.0);
+								if ui
+									.small_button(crate::i18n::translate(
+										"profiles-show-retry-profile",
+									))
+									.on_hover_text(error)
+									.clicked()
+								{
+									action = Some(Action::Retry);
+								}
+							}
+							if data.is_some() || pending || !activities.is_empty() || spot.is_some()
+							{
+								if full {
+									ui.add_space(4.0);
+									divider(ui, &theme);
+									ui.add_space(4.0);
+								} else {
+									divider(ui, &theme);
+								}
+								let used = ui.cursor().top() - header_top;
+								let max_height = if full || docked {
+									f32::INFINITY
+								} else {
+									(bounds.height() - used - footer - 48.0).max(0.0)
+								};
+								let details = |ui: &mut egui::Ui| {
+									ui.spacing_mut().item_spacing.y = 4.0;
+									let body = if full { 14.0 } else { 13.0 };
+									let mut sections = 0;
+									if !full && !activities.is_empty() {
+										sections += 1;
+										activity_list(
+											ui,
+											egui::Id::unique(("profile-activity", user.id, docked)),
+											activities,
+											avatars,
+											state.demo,
+											(theme.chip, theme.muted),
+										);
+									}
+									if !full && let Some(spot) = &spot {
+										if !activities.is_empty() {
+											ui.add_space(4.0);
+										}
+										sections += 1;
+										if let Some(picked) = voice_card(
+											ui,
+											state,
+											user,
+											spot,
+											avatars,
+											(&theme, theme.chip),
 										) {
-											action = Some(Action::Profile(next));
+											action = Some(picked);
 										}
 									}
-									if let Some(guild) = data.guild.as_ref() {
-										let roles = state.profile_roles(data.user.id, guild);
-										if !roles.is_empty() {
+									if pending {
+										pending_sections(
+											ui,
+											&mut sections,
+											full,
+											!own && !crate::interface_tweaks::on(
+												ui.ctx(),
+												extensions::InterfaceTweak::HiddenProfileNotes,
+											),
+										);
+									}
+									if let Some(data) = data.filter(|d| d.private) {
+										// The service withheld the rest; say so, like Discord.
+										egui::Frame::new()
+											.fill(theme.chip)
+											.corner_radius(RADIUS)
+											.inner_margin(12)
+											.show(ui, |ui| {
+												ui.set_width(ui.available_width());
+												ui.add(
+													egui::Label::new(
+														RichText::new(crate::i18n::translate_args(
+															"profiles-private-notice",
+															&[(
+																"name",
+																state.user_display_name(&data.user),
+															)],
+														))
+														.size(body),
+													)
+													.wrap(),
+												);
+											});
+										sections += 1;
+									}
+									if let Some(data) = data {
+										let bio = data
+											.guild
+											.as_ref()
+											.map(|g| g.bio.as_str())
+											.filter(|s| !s.is_empty())
+											.unwrap_or(&data.bio);
+										if !bio.is_empty() {
+											if !full {
+												section(
+													ui,
+													&theme,
+													&mut sections,
+													"profiles-show-about-me",
+													full,
+												);
+											} else {
+												sections += 1;
+											}
+											if let Some(next) = biography(
+												ui, user.id, bio, state, avatars, opening,
+												formatted, session,
+											) {
+												action = Some(Action::Profile(next));
+											}
+										}
+										let paint_member_since =
+											|ui: &mut egui::Ui,
+											 avatars: &mut Avatars,
+											 sections: &mut usize| {
+												if data.private {
+													return;
+												}
+												section(
+													ui,
+													&theme,
+													sections,
+													"profiles-show-member-since",
+													full,
+												);
+												ui.horizontal_wrapped(|ui| {
+													ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+													let created = creation_date(user.id);
+													if let Some(date) = &created {
+														icons::inline(
+															ui,
+															Icon::Calendar,
+															14.0,
+															theme.muted,
+														);
+														ui.label(RichText::new(date).size(body));
+													}
+													if let Some(joined) = data
+														.guild
+														.as_ref()
+														.and_then(|g| g.joined_at.as_deref())
+													{
+														let date = format_iso_date(joined);
+														let known =
+															data.guild.as_ref().and_then(|g| {
+																state.guilds.iter().find(|known| {
+																	known.id == g.guild
+																})
+															});
+														if created.is_some() {
+															ui.label(
+																RichText::new("•")
+																	.size(body)
+																	.color(theme.muted),
+															);
+														}
+														if let Some(known) = known {
+															let (icon_rect, icon_resp) = ui
+																.allocate_exact_size(
+																	Vec2::splat(16.0),
+																	egui::Sense::hover(),
+																);
+															avatars.paint_guild(
+																ui, known, icon_rect, state.demo, 4,
+															);
+															icon_resp.on_hover_text(&known.name);
+															ui.label(
+																RichText::new(date).size(body),
+															);
+														} else {
+															let server = crate::i18n::translate(
+																"profiles-show-server-2",
+															);
+															ui.label(
+																RichText::new(format!(
+																	"{server} {date}"
+																))
+																.size(body),
+															);
+														}
+													}
+												});
+											};
+										let paint_roles =
+											|ui: &mut egui::Ui, sections: &mut usize| {
+												let Some(guild) = data.guild.as_ref() else {
+													return;
+												};
+												let roles =
+													state.profile_roles(data.user.id, guild);
+												if !roles.is_empty() {
+													section(
+														ui,
+														&theme,
+														sections,
+														"profiles-show-roles",
+														full,
+													);
+													paint_role_chips(
+														ui,
+														&theme,
+														state,
+														data.user.id,
+														guild,
+														full,
+													);
+												}
+											};
+										if full {
+											paint_member_since(ui, avatars, &mut sections);
+											paint_roles(ui, &mut sections);
+										} else {
+											paint_roles(ui, &mut sections);
+											paint_member_since(ui, avatars, &mut sections);
+										}
+										if let Some(since) =
+											state.friend_since(user.id).and_then(local_date)
+										{
 											section(
 												ui,
 												&theme,
 												&mut sections,
-												"profiles-show-roles",
+												"profiles-show-friends-since",
 												full,
 											);
-											role_chips(ui, &theme, state, data.user.id, guild);
+											ui.horizontal(|ui| {
+												ui.spacing_mut().item_spacing.x = 6.0;
+												icons::inline(ui, Icon::People, 14.0, theme.muted);
+												ui.label(RichText::new(since).size(body));
+											});
 										}
-									}
-									if !data.private {
-										section(
-											ui,
-											&theme,
-											&mut sections,
-											"profiles-show-member-since",
-											full,
-										);
-										ui.horizontal_wrapped(|ui| {
-											ui.spacing_mut().item_spacing.x = 6.0;
-											if let Some(date) = creation_date(user.id) {
-												icons::inline(
-													ui,
-													Icon::Calendar,
-													16.0,
-													theme.muted,
-												);
-												ui.label(RichText::new(date).size(body));
-											}
-											if let Some(joined) = data
-												.guild
-												.as_ref()
-												.and_then(|g| g.joined_at.as_deref())
-											{
-												let server = data
-													.guild
-													.as_ref()
-													.and_then(|g| {
-														state
-															.guilds
-															.iter()
-															.find(|known| known.id == g.guild)
-													})
-													.map_or_else(
-														|| {
-															crate::i18n::translate(
-																"profiles-show-server-2",
-															)
-														},
-														|g| g.name.clone(),
-													);
-												ui.label(
-													RichText::new("•")
-														.size(body)
-														.color(theme.muted),
-												);
-												ui.label(
-													RichText::new(format!(
-														"{server} {}",
-														joined.split('T').next().unwrap_or(joined)
+										if full && !data.connections.is_empty() {
+											section(
+												ui,
+												&theme,
+												&mut sections,
+												"profiles-show-connections",
+												full,
+											);
+											connection_icons(
+												ui,
+												&theme,
+												&data.connections,
+												opening,
+												full,
+											);
+										}
+										if !own
+											&& !user.webhook && !data.private
+											&& !crate::interface_tweaks::on(
+												ui.ctx(),
+												extensions::InterfaceTweak::HiddenProfileNotes,
+											) {
+											let note = state
+												.user_note(user.id)
+												.filter(|note| !note.trim().is_empty());
+											let enabled = actions_enabled(state);
+											let text = note.map_or_else(
+												|| {
+													RichText::new(crate::i18n::translate(
+														"profiles-show-note-hint",
 													))
-													.size(body),
-												);
-											}
-										});
-									}
-									if let Some(since) =
-										state.friend_since(user.id).and_then(local_date)
-									{
-										section(
-											ui,
-											&theme,
-											&mut sections,
-											"profiles-show-friends-since",
-											full,
-										);
-										ui.horizontal(|ui| {
-											ui.spacing_mut().item_spacing.x = 6.0;
-											icons::inline(ui, Icon::People, 16.0, theme.muted);
-											ui.label(RichText::new(since).size(body));
-										});
-									}
-									if full && !data.connections.is_empty() {
-										section(
-											ui,
-											&theme,
-											&mut sections,
-											"profiles-show-connections",
-											full,
-										);
-										connection_icons(
-											ui,
-											&theme,
-											&data.connections,
-											opening,
-											full,
-										);
-									}
-									// Discord keeps the private note at the bottom of the profile.
-									if !own
-										&& !user.webhook && !data.private
-										&& !crate::interface_tweaks::on(
-											ui.ctx(),
-											extensions::InterfaceTweak::HiddenProfileNotes,
-										) {
-										section(
-											ui,
-											&theme,
-											&mut sections,
-											"profiles-show-note",
-											full,
-										);
-										let note = state
-											.user_note(user.id)
-											.filter(|note| !note.trim().is_empty());
-										let text = note.map_or_else(
-											|| {
-												RichText::new(crate::i18n::translate(
-													"profiles-show-note-hint",
-												))
-												.color(theme.muted)
-											},
-											RichText::new,
-										);
-										let enabled = actions_enabled(state);
-										let response = ui
-											.add(egui::Label::new(text.size(body)).wrap().sense(
-												if enabled {
-													egui::Sense::click()
-												} else {
-													egui::Sense::hover()
+													.color(theme.muted)
 												},
-											))
-											.on_hover_text(crate::i18n::translate(
-												"profiles-show-note-only-you",
-											));
-										if enabled
-											&& response
-												.on_hover_cursor(egui::CursorIcon::PointingHand)
-												.clicked()
-										{
-											action = Some(Action::Menu(
-												crate::user_menu::Action::Note(user.clone()),
-											));
+												RichText::new,
+											);
+											if full {
+												if sections > 0 {
+													ui.add_space(16.0);
+												}
+												ui.horizontal_wrapped(|ui| {
+													ui.spacing_mut().item_spacing.x = 6.0;
+													ui.label(
+														RichText::new(sentence(
+															&crate::i18n::translate(
+																"profiles-show-note",
+															),
+														))
+														.size(12.5)
+														.strong()
+														.color(theme.text.gamma_multiply(0.82)),
+													);
+													ui.label(
+														RichText::new(format!(
+															"({})",
+															crate::i18n::translate(
+																"profiles-show-note-only-you",
+															)
+															.to_lowercase()
+														))
+														.size(11.5)
+														.color(theme.muted),
+													);
+												});
+												ui.add_space(6.0);
+												let bg = ui.painter().add(egui::Shape::Noop);
+												let frame = egui::Frame::new()
+													.inner_margin(egui::Margin::symmetric(10, 8))
+													.show(ui, |ui| {
+														ui.set_width(ui.available_width());
+														ui.add(
+															egui::Label::new(text.size(13.0))
+																.wrap()
+																.selectable(false),
+														);
+													});
+												let response = ui.interact(
+													frame.response.rect,
+													ui.make_persistent_id((
+														"full-note-box",
+														user.id,
+													)),
+													if enabled {
+														egui::Sense::click()
+													} else {
+														egui::Sense::hover()
+													},
+												);
+												let fill = if enabled
+													&& (response.hovered() || response.has_focus())
+												{
+													theme.chip_hover
+												} else {
+													theme.chip
+												};
+												ui.painter().set(
+													bg,
+													egui::Shape::Vec(vec![
+														egui::Shape::rect_filled(
+															frame.response.rect,
+															8,
+															fill,
+														),
+														egui::Shape::rect_stroke(
+															frame.response.rect,
+															8,
+															Stroke::new(1.0, theme.divider),
+															egui::StrokeKind::Inside,
+														),
+													]),
+												);
+												if response.has_focus() {
+													design::paint_focus_ring(ui, response.rect, 8);
+												}
+												if enabled
+													&& response
+														.on_hover_cursor(
+															egui::CursorIcon::PointingHand,
+														)
+														.clicked()
+												{
+													action = Some(Action::Menu(
+														crate::user_menu::Action::Note(
+															user.clone(),
+														),
+													));
+												}
+											} else {
+												section(
+													ui,
+													&theme,
+													&mut sections,
+													"profiles-show-note",
+													full,
+												);
+												let response = ui
+													.add(
+														egui::Label::new(text.size(body))
+															.wrap()
+															.sense(if enabled {
+																egui::Sense::click()
+															} else {
+																egui::Sense::hover()
+															}),
+													)
+													.on_hover_text(crate::i18n::translate(
+														"profiles-show-note-only-you",
+													));
+												if enabled
+													&& response
+														.on_hover_cursor(
+															egui::CursorIcon::PointingHand,
+														)
+														.clicked()
+												{
+													action = Some(Action::Menu(
+														crate::user_menu::Action::Note(
+															user.clone(),
+														),
+													));
+												}
+											}
 										}
 									}
+								};
+								if full {
+									ui.push_id("profile-details", details);
+								} else {
+									egui::ScrollArea::vertical()
+										.id_salt("profile-details")
+										.max_height(max_height)
+										.auto_shrink([false, true])
+										.show(ui, details);
 								}
-							};
-							if full {
-								ui.push_id("profile-details", details);
-							} else {
-								egui::ScrollArea::vertical()
-									.id_salt("profile-details")
-									.max_height(max_height)
-									.auto_shrink([false, true])
-									.show(ui, details);
 							}
+						});
+					// Footer: one full-width primary action when available. The docked card
+					// draws its own below the scrolling content.
+					if docked {
+					} else if state.user.as_ref().is_some_and(|own| own.id == user.id) {
+						let (fill, fg) = if full {
+							theme.primary_action(&colors)
+						} else {
+							(colors.accent, colors.accent_text)
+						};
+						let edit_text =
+							RichText::new(crate::i18n::translate("profiles-show-edit-profile"))
+								.color(fg);
+						if ui
+							.add_sized(
+								[ui.available_width(), if full { FULL_ACTION } else { 32.0 }],
+								egui::Button::new(if full {
+									edit_text.strong()
+								} else {
+									edit_text
+								})
+								.fill(fill)
+								.stroke(Stroke::NONE)
+								.corner_radius(if full { 8 } else { RADIUS }),
+							)
+							.clicked()
+						{
+							action = Some(Action::Edit);
 						}
-					});
-				// Footer: one full-width primary action when available. The docked card
-				// draws its own below the scrolling content.
-				if docked {
-				} else if state.user.as_ref().is_some_and(|own| own.id == user.id) {
-					if ui
-						.add_sized(
-							[ui.available_width(), 32.0],
-							egui::Button::new(
-								RichText::new(crate::i18n::translate("profiles-show-edit-profile"))
-									.color(colors.accent_text),
+					} else if message_target && !full {
+						if let Some(submitted) = message_input(ui, user, state, session, &theme) {
+							action = Some(submitted);
+						}
+					} else if user.webhook
+						&& ui
+							.add_sized(
+								[ui.available_width(), 32.0],
+								egui::Button::new(
+									RichText::new(crate::i18n::translate(
+										"profiles-show-copy-webhook-id",
+									))
+									.size(13.0)
+									.strong(),
+								)
+								.corner_radius(RADIUS),
 							)
-							.fill(colors.accent)
-							.stroke(Stroke::NONE)
-							.corner_radius(RADIUS),
-						)
-						.clicked()
+							.clicked()
 					{
-						action = Some(Action::Edit);
+						ui.ctx().copy_text(user.id.to_string());
 					}
-				} else if message_target && !full {
-					if let Some(submitted) = message_input(ui, user, state, session, &theme) {
-						action = Some(submitted);
+					if state.demo {
+						ui.label(
+							RichText::new(crate::i18n::translate(
+								"profiles-show-offline-preview-synthetic",
+							))
+							.size(11.0)
+							.color(theme.muted),
+						);
 					}
-				} else if user.webhook
-					&& ui
-						.add_sized(
-							[ui.available_width(), 32.0],
-							egui::Button::new(
-								RichText::new(crate::i18n::translate(
-									"profiles-show-copy-webhook-id",
-								))
-								.size(13.0)
-								.strong(),
-							)
-							.corner_radius(RADIUS),
-						)
-						.clicked()
-				{
-					ui.ctx().copy_text(user.id.to_string());
-				}
-				if state.demo {
-					ui.label(
-						RichText::new(crate::i18n::translate(
-							"profiles-show-offline-preview-synthetic",
-						))
-						.size(11.0)
-						.color(theme.muted),
-					);
-				}
-			});
-		let rect = dock_card.unwrap_or_else(|| ui.min_rect());
+				});
+		};
+		if let Some(target) = full_card_rect {
+			let body_rect = Rect::from_min_max(
+				pos2(target.left(), ui.cursor().top()),
+				pos2(
+					target.right(),
+					(target.bottom() - 2.0).max(ui.cursor().top() + 40.0),
+				),
+			);
+			ui.scope_builder(
+				UiBuilder::new()
+					.max_rect(body_rect)
+					.layout(egui::Layout::top_down(egui::Align::Min)),
+				|ui| {
+					ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
+					egui::ScrollArea::vertical()
+						.id_salt(("full-profile-card-scroll", user.id))
+						.auto_shrink([false, false])
+						.max_width(body_rect.width())
+						.max_height(body_rect.height())
+						.show(ui, |ui| {
+							let inner_w = ui.available_width().min(body_rect.width());
+							ui.set_width(inner_w);
+							ui.set_max_width(inner_w);
+							paint_body(ui, avatars);
+						});
+				},
+			);
+			ui.advance_cursor_after_rect(target);
+		} else {
+			paint_body(ui, avatars);
+		}
+		let rect = dock_card.unwrap_or_else(|| full_card_rect.unwrap_or_else(|| ui.min_rect()));
 		if !docked {
-			ui.painter().set(background, theme.background(rect));
+			ui.painter().set(
+				background,
+				if full {
+					theme.inset_card_background(rect, &colors)
+				} else {
+					theme.background(rect)
+				},
+			);
 		}
 		// The private strip and banner span the card, so its outline goes back over them.
 		ui.painter().rect_stroke(
@@ -5070,90 +5763,116 @@ fn card_view(
 			crate::design::modal_motion(ui.ctx(), egui::Id::unique(("user-profile-full", user.id)));
 		let modal = egui::Modal::new(id)
 			.backdrop_color(crate::dialog::backdrop_faded(ui.ctx(), motion.eased))
-			.frame(crate::design::fade_frame(
+			.frame(
 				egui::Frame::new()
-					.fill(colors.sidebar)
-					.stroke(crate::design::hairline(ui))
-					.shadow(ui.style().visuals.window_shadow)
-					.corner_radius(14)
-					.inner_margin(24),
-				motion.opacity,
-			))
+					.fill(Color32::TRANSPARENT)
+					.stroke(Stroke::NONE)
+					.shadow(egui::epaint::Shadow::NONE)
+					.inner_margin(0),
+			)
 			.show(ui.ctx(), |ui| {
 				ui.multiply_opacity(motion.opacity);
-				ui.set_width(full_width - 48.0);
-				let origin = ui.cursor().min;
-				let close_rect = Rect::from_min_size(
-					pos2(origin.x + ui.available_width() - 28.0, origin.y),
-					Vec2::splat(28.0),
-				);
-				ui.scope_builder(UiBuilder::new().max_rect(close_rect), |ui| {
-					close = icons::button(ui, Icon::Close, 28.0, "Close").clicked();
-				});
-				ui.add_space(4.0);
-				egui::ScrollArea::vertical()
-					.id_salt(("full-profile-content", user.id))
-					.max_height(column)
-					// Keep the modal tall enough to grow after showing a short profile.
-					.min_scrolled_height(column)
-					.auto_shrink([false, false])
-					.show(ui, |ui| {
-						if split {
-							ui.horizontal_top(|ui| {
-								ui.spacing_mut().item_spacing.x = 24.0;
-								ui.allocate_ui_with_layout(
-									vec2(width, column),
-									egui::Layout::top_down(egui::Align::Min),
-									|ui| {
-										if let Some([top, ..]) = frame_overflow {
-											ui.add_space(top);
-										}
-										card(ui, avatars);
-										// Painted overflow does not grow the scroll area.
-										if let Some([_, bottom, _]) = frame_overflow {
-											ui.add_space(bottom);
-										}
-									},
+				theme.apply_visuals(ui);
+				ui.set_width(full_width);
+				let modal_bg = ui.painter().add(egui::Shape::Noop);
+				let outer = egui::Frame::new().inner_margin(24).show(ui, |ui| {
+					ui.set_width(full_width - 48.0);
+					if split {
+						let extra_left = (frame_side - 12.0).max(0.0);
+						let gap = 24.0 + extra_left;
+						let (row_rect, _) = ui.allocate_exact_size(
+							vec2(full_width - 48.0, column),
+							egui::Sense::hover(),
+						);
+						let left_rect = Rect::from_min_size(
+							pos2(row_rect.left() + extra_left, row_rect.top()),
+							vec2(width, column),
+						);
+						let right_left = left_rect.right() + gap;
+						let right_rect = Rect::from_min_max(
+							pos2(right_left, row_rect.top()),
+							pos2(row_rect.right().max(right_left + 120.0), row_rect.bottom()),
+						);
+						ui.scope_builder(
+							UiBuilder::new()
+								.max_rect(left_rect)
+								.layout(egui::Layout::top_down(egui::Align::Min)),
+							|ui| {
+								if frame_top > 0.0 {
+									ui.add_space(frame_top);
+								}
+								card(ui, avatars);
+								if frame_bottom > 0.0 {
+									ui.add_space(frame_bottom);
+								}
+							},
+						);
+						ui.scope_builder(
+							UiBuilder::new()
+								.max_rect(right_rect)
+								.layout(egui::Layout::top_down(egui::Align::Min)),
+							|ui| {
+								ui.set_width(right_rect.width());
+								ui.set_max_width(right_rect.width());
+								panel_action = full_panel(
+									ui,
+									&mut full_tab,
+									data,
+									view,
+									state,
+									activities,
+									spot.as_ref().map(|spot| (user, spot)),
+									avatars,
+									(&theme, &colors),
+									true,
 								);
-								ui.allocate_ui_with_layout(
-									vec2(ui.available_width(), column),
-									egui::Layout::top_down(egui::Align::Min),
-									|ui| {
-										panel_action = full_panel(
-											ui,
-											&mut full_tab,
-											data,
-											view,
-											state,
-											activities,
-											spot.as_ref().map(|spot| (user, spot)),
-											avatars,
-											&panel_theme,
-										);
-									},
+							},
+						);
+					} else {
+						ui.add_space(28.0);
+						egui::ScrollArea::vertical()
+							.id_salt(("full-profile-content", user.id))
+							.max_height((column - 28.0).max(160.0))
+							.auto_shrink([false, false])
+							.show(ui, |ui| {
+								if frame_top > 0.0 {
+									ui.add_space(frame_top);
+								}
+								ui.horizontal(|ui| {
+									ui.spacing_mut().item_spacing.x = 0.0;
+									if frame_side > 0.0 {
+										ui.add_space(frame_side);
+									}
+									card(ui, avatars);
+								});
+								ui.add_space(if frame_bottom > 0.0 {
+									frame_bottom + 20.0
+								} else {
+									20.0
+								});
+								panel_action = full_panel(
+									ui,
+									&mut full_tab,
+									data,
+									view,
+									state,
+									activities,
+									spot.as_ref().map(|spot| (user, spot)),
+									avatars,
+									(&theme, &colors),
+									false,
 								);
 							});
-						} else {
-							if let Some([top, ..]) = frame_overflow {
-								ui.add_space(top);
-							}
-							card(ui, avatars);
-							ui.add_space(
-								frame_overflow.map_or(20.0, |[_, bottom, _]| bottom + 20.0),
-							);
-							panel_action = full_panel(
-								ui,
-								&mut full_tab,
-								data,
-								view,
-								state,
-								activities,
-								spot.as_ref().map(|spot| (user, spot)),
-								avatars,
-								&panel_theme,
-							);
-						}
-					});
+					}
+				});
+				let modal_rect = outer.response.rect;
+				ui.painter()
+					.set(modal_bg, theme.modal_background(modal_rect, &colors, 16));
+				let close_rect = Rect::from_min_size(
+					pos2(modal_rect.right() - 16.0 - 32.0, modal_rect.top() + 16.0),
+					Vec2::splat(32.0),
+				);
+				close = modal_close_button(ui, close_rect, &theme).clicked();
 			});
 		crate::design::apply_modal_transform(
 			ui.ctx(),
@@ -5427,8 +6146,8 @@ pub(crate) fn paint_collectibles(
 	let clip = if let Some(panel) = dock_clip {
 		panel
 	} else if full {
-		let [_, _, side] = frame.overflow(card.width());
-		ui.clip_rect().expand2(vec2(side, 0.0))
+		let [top, bottom, side] = frame.overflow(card.width());
+		ui.clip_rect().expand2(vec2(side, top.max(bottom)))
 	} else {
 		ui.ctx().content_rect()
 	};
@@ -6099,7 +6818,8 @@ mod tests {
 		let mut chosen = None;
 		let render_button = |events, chosen: &mut Option<Action>| {
 			ctx.run_ui(input(size, events), |ui| {
-				if let Some(action) = friend_button(ui, &state, &person, true) {
+				let theme = Theme::new(&design::palette(ui), None);
+				if let Some(action) = friend_button(ui, &theme, &state, &person, true) {
 					*chosen = Some(action);
 				}
 			})
@@ -6707,6 +7427,236 @@ mod tests {
 				!visible.is_positive() || visible.bottom() <= panel.bottom() + 0.5,
 				"{visible:?}"
 			);
+		}
+	}
+
+	#[test]
+	fn full_split_modal_scrolls_independently_and_renders_mutual_servers() {
+		let ctx = egui::Context::default();
+		let mut state = test_support::chat_demo_state();
+		let mut snapshot = test_support::permission_snapshot(&state);
+		let guild = snapshot.guilds[0].id;
+		let guild_name = state
+			.guilds
+			.iter()
+			.find(|known| known.id == guild)
+			.expect("demo guild")
+			.name
+			.clone();
+		let roles: Vec<Id> = (0..25).map(|i| Id(700 + i)).collect();
+		for (index, id) in roles.iter().enumerate() {
+			snapshot.guilds[0]
+				.roles
+				.as_mut()
+				.unwrap()
+				.push(model::permissions::Role {
+					name: format!("Full Role {index}"),
+					color: 0,
+					secondary_color: None,
+					tertiary_color: None,
+					position: index as i32 + 1,
+					hoist: false,
+					managed: false,
+					id: *id,
+					bits: 0,
+				});
+		}
+		state.apply(client_core::Envelope {
+			generation: state.generation,
+			event: client_core::Event::Permissions(client_core::permissions::Event::Snapshot(
+				snapshot,
+			)),
+		});
+		let user = state
+			.channels
+			.iter()
+			.find(|channel| channel.kind == 1)
+			.and_then(|channel| channel.recipients.first().cloned())
+			.unwrap();
+		let mut data = synthetic(&user, Some(guild));
+		data.pronouns =
+			"they/them | extended-pronouns-segment-that-wraps-inside-the-profile-card-without-overflowing"
+				.into();
+		data.mutual_guilds = vec![model::ProfileGuild {
+			id: guild,
+			nick: Some("Server Alias".into()),
+		}];
+		data.guild.as_mut().unwrap().roles = roles;
+		let view = ProfileView {
+			user: user.id,
+			guild: Some(guild),
+			request: 0,
+			loading: false,
+			error: None,
+			data: Some(data),
+		};
+		let mut avatars = Avatars::default();
+		avatars.cosmetics = model::CosmeticPreferences::SHOWN;
+		let mut session = ProfileSession::default();
+		session.open_full(user.clone());
+		let run = |ctx: &egui::Context,
+		           session: &mut ProfileSession,
+		           avatars: &mut Avatars|
+		 -> Vec<egui::epaint::ClippedShape> {
+			let mut shapes = Vec::new();
+			for _ in 0..3 {
+				let output = ctx.run_ui(
+					egui::RawInput {
+						screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))),
+						..Default::default()
+					},
+					|ui| {
+						show_with_session(
+							ui,
+							&user,
+							Some(&view),
+							&state,
+							avatars,
+							&mut None,
+							&mut FormatCache::default(),
+							false,
+							pos2(300.0, 200.0),
+							session,
+						);
+					},
+				);
+				shapes = output.shapes.clone();
+				output.drop_without_applying_deltas();
+			}
+			shapes
+		};
+		let shapes = run(&ctx, &mut session, &mut avatars);
+		let mut text_boxes = Vec::new();
+		let mut rects = Vec::new();
+		let mut stack: Vec<(Rect, &egui::Shape)> =
+			shapes.iter().map(|s| (s.clip_rect, &s.shape)).collect();
+		while let Some((clip, shape)) = stack.pop() {
+			match shape {
+				egui::Shape::Text(text) => text_boxes.push((
+					text.galley.job.text.clone(),
+					shape.visual_bounding_rect().intersect(clip),
+				)),
+				egui::Shape::Rect(rect) => rects.push((rect.rect, rect.corner_radius)),
+				egui::Shape::Vec(inner) => {
+					for item in inner {
+						stack.push((clip, item));
+					}
+				}
+				_ => {}
+			}
+		}
+		let board_rect = text_boxes
+			.iter()
+			.find(|(t, _)| t == "Board")
+			.map(|(_, r)| *r)
+			.expect("Board tab");
+		let servers_rect = text_boxes
+			.iter()
+			.find(|(t, _)| t == "1 Mutual Server")
+			.map(|(_, r)| *r)
+			.expect("1 Mutual Server tab");
+		assert!(
+			(board_rect.top() - servers_rect.top()).abs() < 4.0,
+			"{board_rect:?} {servers_rect:?}"
+		);
+		let role_rect = text_boxes
+			.iter()
+			.find(|(t, _)| t == "Full Role 0")
+			.map(|(_, r)| *r)
+			.expect("Full Role 0");
+		assert!(
+			role_rect.right() < board_rect.left(),
+			"{role_rect:?} {board_rect:?}"
+		);
+		let id_rect = text_boxes
+			.iter()
+			.find(|(t, _)| t.contains("extended-pronouns"))
+			.map(|(_, r)| *r)
+			.expect("long pronouns row");
+		assert!(
+			id_rect.right() < board_rect.left(),
+			"{id_rect:?} {board_rect:?}"
+		);
+		let modal_rect = rects
+			.iter()
+			.find(|(rect, _)| (rect.width() - FULL_WIDTH).abs() < 2.0)
+			.map(|(rect, _)| *rect)
+			.expect("full modal rect");
+		assert!(
+			modal_rect.height() <= FULL_MAX_COLUMN + 64.0,
+			"{modal_rect:?}"
+		);
+		session.full_tab = FullTab::Servers;
+		let shapes = run(&ctx, &mut session, &mut avatars);
+		let mut server_texts = Vec::new();
+		let mut server_rects = Vec::new();
+		let mut stack: Vec<&egui::Shape> = shapes.iter().map(|s| &s.shape).collect();
+		while let Some(shape) = stack.pop() {
+			match shape {
+				egui::Shape::Text(text) => server_texts.push(text.galley.job.text.clone()),
+				egui::Shape::Rect(rect) => server_rects.push((rect.rect, rect.corner_radius)),
+				egui::Shape::Vec(inner) => stack.extend(inner),
+				_ => {}
+			}
+		}
+		assert!(
+			server_texts.iter().any(|t| t == "1 Mutual Server"),
+			"{server_texts:?}"
+		);
+		assert!(
+			!server_texts.iter().any(|t| t == "1 Mutual Servers"),
+			"{server_texts:?}"
+		);
+		assert!(
+			server_texts.iter().any(|t| t == &guild_name),
+			"{server_texts:?}"
+		);
+		assert!(
+			server_texts.iter().any(|t| t == "Server Alias"),
+			"{server_texts:?}"
+		);
+		assert!(
+			server_rects.iter().any(|(rect, radius)| {
+				(rect.width() - 40.0).abs() < 0.5
+					&& (rect.height() - 40.0).abs() < 0.5
+					&& radius.nw > 0
+					&& radius.nw < 20
+			}),
+			"expected rounded-square server icon"
+		);
+	}
+
+	#[test]
+	fn themed_primary_action_maintains_wcag_contrast() {
+		let contrast = |a: Color32, b: Color32| {
+			let (la, lb) = (design::luminance(a) + 0.05, design::luminance(b) + 0.05);
+			la.max(lb) / la.min(lb)
+		};
+		let gradients = [
+			[0xf7b2cc, 0xf2d1df],
+			[0x8be9fd, 0xb8f3ff],
+			[0xf8f9fa, 0xebedef],
+			[0x0f1e36, 0x1e3557],
+			[0x4a0e1c, 0x6b182c],
+			[0x24262b, 0x353840],
+		];
+		for dark in [true, false] {
+			let ctx = egui::Context::default();
+			ctx.set_theme(if dark {
+				egui::Theme::Dark
+			} else {
+				egui::Theme::Light
+			});
+			let colors = design::palette_for(&ctx);
+			for gradient in gradients {
+				let theme = Theme::new(&colors, Some(gradient));
+				let (fill, fg) = theme.primary_action(&colors);
+				let ratio = contrast(fill, fg);
+				assert!(
+					ratio >= 4.5,
+					"contrast too low ({ratio:.2}) for gradient {gradient:#08x?} (dark={dark})"
+				);
+			}
 		}
 	}
 }

@@ -945,15 +945,23 @@ impl MessagingUi {
 						egui::vec2(ui.available_width(), 28.0),
 						egui::Layout::left_to_right(egui::Align::Center),
 						|ui| {
-							let name_label = ui.add(
-								egui::Label::new(RichText::new(name).color(name_color))
-									.truncate()
-									.show_tooltip_when_elided(false)
-									.selectable(false),
-							);
-							if !channel_dragging {
-								name_label.on_hover_text(name);
-							}
+							crate::name_styles::in_row(hovered, || {
+								crate::name_styles::label(
+									ui,
+									user.and_then(crate::name_styles::style),
+									name,
+									egui::TextStyle::Body.resolve(ui.style()),
+									None,
+									if hovered {
+										colors.hover
+									} else {
+										colors.sidebar
+									},
+									name_color,
+									egui::Sense::hover(),
+									false,
+								)
+							});
 						},
 					);
 				});

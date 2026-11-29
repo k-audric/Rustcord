@@ -337,6 +337,25 @@ enum RequestContent {
 	Multipart { content_type: String, body: Vec<u8> },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LimitedError {
+	Oversized,
+	Failure(Failure),
+}
+impl From<Failure> for LimitedError {
+	fn from(failure: Failure) -> Self {
+		Self::Failure(failure)
+	}
+}
+impl LimitedError {
+	fn into_failure(self) -> Failure {
+		match self {
+			Self::Oversized => Failure::Capacity,
+			Self::Failure(failure) => failure,
+		}
+	}
+}
+
 fn sample_unix_millis() -> i64 {
 	std::time::SystemTime::now()
 		.duration_since(std::time::UNIX_EPOCH)
@@ -526,7 +545,7 @@ fn api_client(route: &proxy::ApiProxy) -> Result<Client, Failure> {
 /// How long a profile card waits for its optional board-game names and collectible artwork;
 /// a card without them is still complete, so it opens rather than waiting on a slow read.
 /// Matches the badge catalog wait it runs beside, so it adds no latency of its own.
-const PROFILE_EXTRAS: Duration = Duration::from_secs(2);
+const PROFILE_EXTRAS: Duration = Duration::from_secs(5);
 fn board_changed(
 	before: Option<&[model::ProfileGameWidget]>,
 	after: Option<&[model::ProfileGameWidget]>,
@@ -546,6 +565,55 @@ fn board_changed(
 						|| ga.tags != gb.tags
 				})
 		})
+}
+fn apply_catalog(
+	profile: &mut model::UserProfile,
+	(effect, frame): (Option<model::ProfileEffect>, Option<model::ProfileFrame>),
+) -> bool {
+	let mut changed = false;
+	if let Some(effect) = effect {
+		profile.effect = Some(Box::new(effect));
+		if profile.valid() {
+			changed = true;
+		} else {
+			profile.effect = None;
+		}
+	}
+	if let Some(frame) = frame {
+		profile.frame = Some(Box::new(frame));
+		if profile.valid() {
+			changed = true;
+		} else {
+			profile.frame = None;
+		}
+	}
+	changed
+}
+fn apply_badges(
+	profile: &mut model::UserProfile,
+	catalog: Option<model::badges::BadgeCatalog>,
+) -> bool {
+	let Some(catalog) = catalog else {
+		return false;
+	};
+	profile.badge_catalog = Some(Box::new(catalog));
+	if profile.valid() {
+		true
+	} else {
+		profile.badge_catalog = None;
+		false
+	}
+}
+fn apply_board(
+	profile: &mut model::UserProfile,
+	enriched: Option<Vec<model::ProfileGameWidget>>,
+) -> bool {
+	if board_changed(profile.board.as_deref(), enriched.as_deref()) {
+		profile.board = enriched;
+		true
+	} else {
+		false
+	}
 }
 impl DiscordApi {
 	pub fn new(secret: Arc<SessionSecret>) -> Result<Self, Failure> {
@@ -640,13 +708,20 @@ impl DiscordApi {
 		))
 	}
 
-	async fn enrich_profile(
+	#[allow(clippy::too_many_arguments)]
+	async fn enrich_profile<F>(
 		&self,
 		user: Id,
+		guild: Option<Id>,
+		request: u64,
 		with_mutuals: bool,
 		cosmetics: model::CosmeticPreferences,
 		profile: &mut model::UserProfile,
-	) -> Result<bool, Failure> {
+		on_event: &mut F,
+	) -> Result<(), Failure>
+	where
+		F: FnMut(Event) -> Result<(), Failure>,
+	{
 		// Optional names/artwork must not hold the entire profile behind slow reads
 		// or a shared service cooldown. Dropping these reads is safe: they never write.
 		let want_board = profile.board.as_ref().is_some_and(|board| {
@@ -662,82 +737,111 @@ impl DiscordApi {
 			.filter(|_| cosmetics.frames && profile.frame.is_none());
 		let want_badges = profile.badge_catalog.is_none();
 		if !want_board && want_effect.is_none() && want_frame.is_none() && !want_badges {
-			return Ok(false);
+			return Ok(());
 		}
-		let mut board_target = want_board.then(|| profile.clone());
-		let (board, catalog, badges) = tokio::join!(
-			async {
-				if let Some(target) = &mut board_target {
-					tokio::time::timeout(PROFILE_EXTRAS, self.load_profile_board_games(target))
-						.await
-				} else {
-					Ok(Ok(()))
-				}
-			},
-			async {
-				if want_effect.is_some() || want_frame.is_some() {
-					tokio::time::timeout(
-						PROFILE_EXTRAS,
-						self.load_profile_collectibles(want_effect, want_frame),
-					)
-					.await
-				} else {
-					Ok(Ok((None, None)))
-				}
-			},
-			async {
-				if want_badges {
-					// Only the account's own profile is requested without mutuals.
-					tokio::time::timeout(
-						Duration::from_secs(2),
-						self.load_badge_catalog(user, !with_mutuals),
-					)
-					.await
-				} else {
-					Ok(Ok(None))
-				}
-			},
-		);
-		let mut changed = false;
-		if let Ok(result) = board {
-			result?;
-			if let Some(enriched) = board_target
-				&& board_changed(profile.board.as_deref(), enriched.board.as_deref())
+		let speculative = SPECULATIVE.try_with(|()| ()).is_ok();
+		let board_seed = want_board.then(|| profile.clone());
+		let run_board = async move {
+			let Some(mut target) = board_seed else {
+				return Ok(None);
+			};
+			match tokio::time::timeout(PROFILE_EXTRAS, self.load_profile_board_games(&mut target))
+				.await
 			{
-				profile.board = enriched.board;
-				changed = true;
+				Ok(Ok(())) => Ok(Some(target.board)),
+				Ok(Err(failure)) if failure.ends_session() && failure != Failure::Capacity => {
+					Err(failure)
+				}
+				Ok(Err(_)) | Err(_) => Ok(None),
 			}
-		}
-		if let Ok(result) = badges
-			&& let Some(catalog) = result?
-		{
-			profile.badge_catalog = Some(Box::new(catalog));
-			if profile.valid() {
-				changed = true;
+		};
+		let run_catalog = async {
+			if want_effect.is_some() || want_frame.is_some() {
+				match tokio::time::timeout(
+					PROFILE_EXTRAS,
+					self.load_profile_collectibles(want_effect, want_frame),
+				)
+				.await
+				{
+					Ok(Ok(pair)) => Ok(pair),
+					Ok(Err(failure)) if failure.ends_session() && failure != Failure::Capacity => {
+						Err(failure)
+					}
+					Ok(Err(_)) | Err(_) => Ok((None, None)),
+				}
 			} else {
-				profile.badge_catalog = None;
+				Ok((None, None))
 			}
+		};
+		let run_badges = async {
+			if want_badges {
+				match tokio::time::timeout(
+					Duration::from_secs(2),
+					self.load_badge_catalog(user, !with_mutuals),
+				)
+				.await
+				{
+					Ok(Ok(catalog)) => Ok(catalog),
+					Ok(Err(failure)) if failure.ends_session() && failure != Failure::Capacity => {
+						Err(failure)
+					}
+					Ok(Err(_)) | Err(_) => Ok(None),
+				}
+			} else {
+				Ok(None)
+			}
+		};
+		let emit_enriched = |on_event: &mut F, profile: &model::UserProfile| {
+			on_event(Event::ProfileEnriched {
+				user,
+				guild,
+				request,
+				data: Box::new(profile.clone()),
+			})
+		};
+		if speculative {
+			if apply_catalog(profile, run_catalog.await?) {
+				emit_enriched(on_event, profile)?;
+			}
+			let mut changed = apply_badges(profile, run_badges.await?);
+			if let Some(board) = run_board.await? {
+				changed |= apply_board(profile, board);
+			}
+			if changed {
+				emit_enriched(on_event, profile)?;
+			}
+			return Ok(());
 		}
-		if let Ok(result) = catalog {
-			let (effect, frame) = result?;
-			if let Some(effect) = effect {
-				profile.effect = Some(Box::new(effect));
-				if profile.valid() {
-					changed = true;
-				} else {
-					profile.effect = None;
+		let mut catalog_done = want_effect.is_none() && want_frame.is_none();
+		let mut badges_done = !want_badges;
+		let mut board_done = !want_board;
+		let mut rest_changed = false;
+		tokio::pin!(run_catalog, run_badges, run_board);
+		while !catalog_done || !badges_done || !board_done {
+			tokio::select! {
+				result = &mut run_catalog, if !catalog_done => {
+					catalog_done = true;
+					if apply_catalog(profile, result?) {
+						emit_enriched(on_event, profile)?;
+						rest_changed = false;
+					}
+				}
+				result = &mut run_badges, if !badges_done => {
+					badges_done = true;
+					rest_changed |= apply_badges(profile, result?);
+				}
+				result = &mut run_board, if !board_done => {
+					board_done = true;
+					if let Some(board) = result? {
+						rest_changed |= apply_board(profile, board);
+					}
 				}
 			}
-			if let Some(frame) = frame {
-				profile.frame = Some(Box::new(frame));
-				if profile.valid() {
-					changed = true;
-				} else {
-					profile.frame = None;
-				}
-			}
 		}
-		Ok(changed)
+		if rest_changed {
+			emit_enriched(on_event, profile)?;
+		}
+		Ok(())
 	}
 
 	/// Emits the decoded base profile immediately, then enriches slow/optional metadata if needed.
@@ -784,22 +888,16 @@ impl DiscordApi {
 			if !needs_enrichment {
 				return Ok(());
 			}
-			match self
-				.enrich_profile(user, with_mutuals, cosmetics, &mut profile)
-				.await
-			{
-				Ok(true) => on_event(Event::ProfileEnriched {
-					user,
-					guild,
-					request,
-					data: Box::new(profile),
-				}),
-				Ok(false) => Ok(()),
-				Err(failure) if failure.ends_session() && failure != Failure::Capacity => {
-					Err(failure)
-				}
-				Err(_) => Ok(()),
-			}
+			self.enrich_profile(
+				user,
+				guild,
+				request,
+				with_mutuals,
+				cosmetics,
+				&mut profile,
+				&mut on_event,
+			)
+			.await
 		};
 		if speculative {
 			SPECULATIVE.scope((), run).await
@@ -982,6 +1080,22 @@ impl DiscordApi {
 		self.request_limited_with_reason(method, path, body, max_bytes, None)
 			.await
 	}
+	async fn request_limited_checked(
+		&self,
+		method: Method,
+		path: &str,
+		body: Option<serde_json::Value>,
+		max_bytes: usize,
+	) -> Result<Vec<u8>, LimitedError> {
+		self.request_with_content_checked(
+			method,
+			path,
+			body.map(RequestContent::Json),
+			max_bytes,
+			Extras::default(),
+		)
+		.await
+	}
 	async fn request_limited_with_reason(
 		&self,
 		method: Method,
@@ -1078,6 +1192,18 @@ impl DiscordApi {
 		max_bytes: usize,
 		extras: Extras<'_>,
 	) -> Result<Vec<u8>, Failure> {
+		self.request_with_content_checked(method, path, body, max_bytes, extras)
+			.await
+			.map_err(LimitedError::into_failure)
+	}
+	async fn request_with_content_checked(
+		&self,
+		method: Method,
+		path: &str,
+		body: Option<RequestContent>,
+		max_bytes: usize,
+		extras: Extras<'_>,
+	) -> Result<Vec<u8>, LimitedError> {
 		let Extras {
 			retry,
 			mut challenge,
@@ -1092,7 +1218,7 @@ impl DiscordApi {
 			|| path.contains('\\')
 			|| path.contains("..")
 		{
-			return Err(Failure::Protocol);
+			return Err(Failure::Protocol.into());
 		}
 		// A write Discord put on hold is refused here, before it can reach the service again.
 		self.restrictions
@@ -1103,14 +1229,16 @@ impl DiscordApi {
 		let _permit = if speculative {
 			// A hover preload takes only spare capacity, so it never delays a click.
 			if self.requests.available_permits() <= FOREGROUND_PERMITS {
-				return Err(Failure::Capacity);
+				return Err(Failure::Capacity.into());
 			}
-			self.requests.try_acquire().map_err(|_| Failure::Capacity)?
+			self.requests
+				.try_acquire()
+				.map_err(|_| LimitedError::Failure(Failure::Capacity))?
 		} else {
 			self.requests
 				.acquire()
 				.await
-				.map_err(|_| Failure::Network)?
+				.map_err(|_| LimitedError::Failure(Failure::Network))?
 		};
 		// Four permits bound concurrent REST work. A slow profile body must not hold the
 		// cooldown mutex and delay a message write; only service rate admission is shared.
@@ -1125,7 +1253,7 @@ impl DiscordApi {
 				.map_err(|_| Failure::Protocol)?
 				.check(&method, path, Instant::now())?;
 			if let Some(failure) = self.stop_reason() {
-				return Err(failure);
+				return Err(failure.into());
 			}
 			self.wait_cooldown(speculative).await?;
 			self.restrictions
@@ -1133,10 +1261,10 @@ impl DiscordApi {
 				.map_err(|_| Failure::Protocol)?
 				.check(&method, path, Instant::now())?;
 			if let Some(failure) = self.stop_reason() {
-				return Err(failure);
+				return Err(failure.into());
 			}
 			let mut authorization = HeaderValue::from_str(self.secret.expose())
-				.map_err(|_| Failure::InvalidCredential)?;
+				.map_err(|_| LimitedError::Failure(Failure::InvalidCredential))?;
 			authorization.set_sensitive(true);
 			#[cfg(not(test))]
 			let base = API_ORIGIN;
@@ -1174,9 +1302,9 @@ impl DiscordApi {
 			}
 			if let Some(retry) = retry {
 				if retry.expired() {
-					return Err(Failure::ProtocolAt(
-						"Verification expired; start the check again",
-					));
+					return Err(
+						Failure::ProtocolAt("Verification expired; start the check again").into(),
+					);
 				}
 				for (name, value) in [
 					("x-captcha-key", Some(retry.passcode())),
@@ -1215,7 +1343,7 @@ impl DiscordApi {
 				.map_err(|_| Failure::Protocol)?
 				.check(&method, path, Instant::now())?;
 			if let Some(failure) = self.stop_reason() {
-				return Err(failure);
+				return Err(failure.into());
 			}
 			if let Some(prepare) = &mut prepare {
 				request = request.json(&prepare()?);
@@ -1233,7 +1361,8 @@ impl DiscordApi {
 						Failure::Ambiguous
 					} else {
 						Failure::Network
-					});
+					}
+					.into());
 				}
 			};
 			admission.feedback(response.headers());
@@ -1256,16 +1385,16 @@ impl DiscordApi {
 
 			if status == StatusCode::UNAUTHORIZED {
 				if advisory {
-					return Err(Failure::Expired);
+					return Err(Failure::Expired.into());
 				}
 				let code = error_code(response).await;
 				// Unofficial: a route that wants a fresh MFA check answers a valid token with
 				// 401 and code 60003. That is a challenge, not an expired session.
 				if code == Some(60003) {
 					self.stop_with(Failure::Challenged);
-					return Err(Failure::Challenged);
+					return Err(Failure::Challenged.into());
 				}
-				return Err(self.expire("REST HTTP 401", code, &method, path));
+				return Err(self.expire("REST HTTP 401", code, &method, path).into());
 			}
 			let cloudflare_block = response
 				.headers()
@@ -1279,7 +1408,7 @@ impl DiscordApi {
 					status,
 					StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
 				) {
-				return Err(self.block_response(retry_header.or(reset)).await);
+				return Err(self.block_response(retry_header.or(reset)).await.into());
 			}
 			if exhausted && status != StatusCode::TOO_MANY_REQUESTS {
 				admission.hold(safe_delay(reset)?);
@@ -1289,9 +1418,9 @@ impl DiscordApi {
 				.is_some_and(|n| n > max_bytes as u64)
 			{
 				if status == StatusCode::TOO_MANY_REQUESTS {
-					return Err(self.block_response(retry_header.or(reset)).await);
+					return Err(self.block_response(retry_header.or(reset)).await.into());
 				}
-				return Err(Failure::Capacity);
+				return Err(LimitedError::Oversized);
 			}
 			let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(
 				response.content_length().unwrap_or(0).min(max_bytes as u64) as usize,
@@ -1301,17 +1430,17 @@ impl DiscordApi {
 				.await
 				.transpose()
 				.map_err(|_| {
-					if write {
+					LimitedError::Failure(if write {
 						Failure::Ambiguous
 					} else {
 						Failure::Network
-					}
+					})
 				})? {
 				if bytes.len() + chunk.len() > max_bytes {
 					if status == StatusCode::TOO_MANY_REQUESTS {
-						return Err(self.block_response(retry_header.or(reset)).await);
+						return Err(self.block_response(retry_header.or(reset)).await.into());
 					}
-					return Err(Failure::Capacity);
+					return Err(LimitedError::Oversized);
 				}
 				bytes.extend_from_slice(&chunk);
 			}
@@ -1319,15 +1448,16 @@ impl DiscordApi {
 				let error = decode::<ErrorBody>(&bytes).unwrap_or_default();
 				if matches!(error.code, Some(40001)) {
 					if advisory {
-						return Err(Failure::Expired);
+						return Err(Failure::Expired.into());
 					}
-					return Err(self.expire("REST code 40001", None, &method, path));
+					return Err(self.expire("REST code 40001", None, &method, path).into());
 				}
 
 				if error.code == Some(40012) {
 					return Err(Failure::ProtocolAt(
 						"Discord revoked this connection; reconnect the linked service in the official client",
-					));
+					)
+					.into());
 				}
 
 				if matches!(error.code, Some(40002 | 40004)) {
@@ -1338,7 +1468,7 @@ impl DiscordApi {
 						.rejected(&method, path, error.code, error.retry_after, Instant::now())
 						.unwrap_or(Failure::AccountRestricted);
 					self.stop_with(failure);
-					return Err(failure);
+					return Err(failure.into());
 				}
 
 				if error.captcha_key.is_some() || matches!(error.code, Some(60003 | 50014)) {
@@ -1350,11 +1480,12 @@ impl DiscordApi {
 					{
 						if let Some(parsed) = invite_captcha(&bytes) {
 							**output = Some(parsed);
-							return Err(Failure::Challenged);
+							return Err(Failure::Challenged.into());
 						}
 						return Err(Failure::ProtocolAt(
 							"This verification is unavailable; complete the action in the official client",
-						));
+						)
+						.into());
 					}
 					if !auth_challenge && write && challenge.is_none() {
 						// The service can require a captcha for one write (for example a friend
@@ -1362,11 +1493,12 @@ impl DiscordApi {
 						// challenge: keep the connection and report a bounded local reason.
 						return Err(Failure::ProtocolAt(
 							"Discord requires verification for this action; complete it in the official client",
-						));
+						)
+						.into());
 					}
 
 					self.stop_with(Failure::Challenged);
-					return Err(Failure::Challenged);
+					return Err(Failure::Challenged.into());
 				}
 				if error.code == Some(40333)
 					|| (status == StatusCode::TOO_MANY_REQUESTS
@@ -1374,7 +1506,7 @@ impl DiscordApi {
 							.retry_after
 							.is_some_and(|s| s.is_finite() && s > 0.0 && s <= 86400.0))
 				{
-					return Err(self.block_response(retry_header.or(reset)).await);
+					return Err(self.block_response(retry_header.or(reset)).await.into());
 				}
 				// Scoped restriction codes hold back the relevant writes and never reach
 				// the automatic resend of a rate-limited message.
@@ -1390,7 +1522,7 @@ impl DiscordApi {
 						let mut next = self.cooldown.lock().await;
 						*next = (*next).max(Instant::now() + delay);
 					}
-					return Err(failure);
+					return Err(failure.into());
 				}
 
 				if status == StatusCode::TOO_MANY_REQUESTS {
@@ -1408,7 +1540,7 @@ impl DiscordApi {
 						rate_limits += 1;
 						continue;
 					}
-					return Err(Failure::RateLimited);
+					return Err(Failure::RateLimited.into());
 				}
 				// A missing private note is empty, not a missing user profile. No other 404 is converted.
 				if !write
@@ -1420,7 +1552,8 @@ impl DiscordApi {
 				if error.code == Some(160004) {
 					return Err(Failure::ProtocolAt(
 						client_core::channel_actions::THREAD_ALREADY_OPENED,
-					));
+					)
+					.into());
 				}
 				if status.is_server_error() {
 					if !write {
@@ -1430,15 +1563,16 @@ impl DiscordApi {
 							tokio::time::sleep(Duration::from_millis(150)).await;
 							continue;
 						}
-						return Err(Failure::Network);
+						return Err(Failure::Network.into());
 					}
-					return Err(Failure::Ambiguous);
+					return Err(Failure::Ambiguous.into());
 				}
 				return Err(if status == StatusCode::FORBIDDEN {
 					Failure::Forbidden
 				} else {
 					Failure::Protocol
-				});
+				}
+				.into());
 			}
 			return Ok(std::mem::take(&mut *bytes));
 		}
@@ -2346,9 +2480,16 @@ impl DiscordApi {
 						.fetch_profile_base(user, guild, with_mutuals, cosmetics)
 						.await?;
 					if needs_enrichment {
-						let _ = self
-							.enrich_profile(user, with_mutuals, cosmetics, &mut profile)
-							.await?;
+						self.enrich_profile(
+							user,
+							guild,
+							request,
+							with_mutuals,
+							cosmetics,
+							&mut profile,
+							&mut |_| Ok(()),
+						)
+						.await?;
 					}
 					Ok(Box::new(profile))
 				}
@@ -5427,6 +5568,369 @@ mod tests {
 				assert_eq!(result.err(), Some(Failure::Protocol));
 			}
 		}
+	}
+
+	#[tokio::test]
+	async fn speculative_profile_collectibles_do_not_collide_or_poison_catalog() {
+		let hash = "a".repeat(64);
+		let ok = |body: &str| {
+			format!(
+				"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+				body.len()
+			)
+		};
+		let profile_body = |id: u64, effect_sku: Option<u64>, frame_sku: Option<u64>| {
+			let mut collectibles = Vec::new();
+			if let Some(sku) = effect_sku {
+				collectibles.push(serde_json::json!({"sku_id": sku.to_string(), "type": 1}));
+			}
+			if let Some(sku) = frame_sku {
+				collectibles.push(serde_json::json!({"sku_id": sku.to_string(), "type": 3}));
+			}
+			serde_json::json!({
+				"user": {"id": id.to_string(), "username": "Synthetic"},
+				"user_profile": {"bio": "Bio", "collectibles": collectibles},
+				"badges": []
+			})
+			.to_string()
+		};
+		let effect_body = |sku: u64| {
+			serde_json::json!({
+				"sku_id": sku.to_string(),
+				"type": 1,
+				"items": [{
+					"type": 1,
+					"sku_id": sku.to_string(),
+					"title": "Spark",
+					"effects": [{
+						"src": format!("https://cdn.discordapp.com/assets/content/{hash}"),
+						"loop": true,
+						"duration": 1000,
+						"start": 0,
+						"loopDelay": 0,
+						"zIndex": 1,
+						"randomizedSources": []
+					}]
+				}]
+			})
+			.to_string()
+		};
+		let frame_body = |sku: u64| {
+			serde_json::json!({
+				"sku_id": sku.to_string(),
+				"type": 3,
+				"items": [{
+					"type": 3,
+					"sku_id": sku.to_string(),
+					"label": "Frame",
+					"layers": [{"id": "31", "type": "staple", "order": "front", "anchor": "top", "responsive": false}],
+					"inner_width": 1200,
+					"overflow_top": 60,
+					"overflow_bottom": 40,
+					"overflow_horizontal": 20
+				}]
+			})
+			.to_string()
+		};
+
+		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let mut api = DiscordApi::new(Arc::new(
+			SessionSecret::from_owner_input("SYNTHETIC_COLLECTIBLE_TOKEN".into()).unwrap(),
+		))
+		.unwrap();
+		api.base = format!("http://{}", listener.local_addr().unwrap());
+
+		let u5 = profile_body(5, Some(20), Some(30));
+		let u6 = profile_body(6, Some(40), Some(50));
+		let u7 = profile_body(7, None, Some(60));
+		let e20 = effect_body(20);
+		let f30 = frame_body(30);
+		let e40 = effect_body(40);
+		let f50 = frame_body(50);
+
+		let server = tokio::spawn(async move {
+			let mut buffer = [0u8; 4096];
+			let mut product_60_hits = 0usize;
+			for _ in 0..12 {
+				let (mut socket, _) = listener.accept().await.unwrap();
+				let n = socket.read(&mut buffer).await.unwrap();
+				let head = std::str::from_utf8(&buffer[..n]).unwrap();
+				let path = head
+					.lines()
+					.next()
+					.unwrap()
+					.split_whitespace()
+					.nth(1)
+					.unwrap();
+				let response = if path.starts_with("/users/5/profile") {
+					ok(&u5)
+				} else if path.starts_with("/users/6/profile") {
+					ok(&u6)
+				} else if path.starts_with("/users/7/profile") {
+					ok(&u7)
+				} else if path.starts_with("/users/") && path.ends_with("/badges") {
+					ok(r#"{"badges":[]}"#)
+				} else if path == "/collectibles-products/20" {
+					ok(&e20)
+				} else if path == "/collectibles-products/30" {
+					ok(&f30)
+				} else if path == "/collectibles-products/40" {
+					ok(&e40)
+				} else if path == "/collectibles-products/50" {
+					ok(&f50)
+				} else if path == "/collectibles-products/60" {
+					product_60_hits += 1;
+					format!(
+						"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+						discord_protocol::collectibles::MAX_PRODUCT_WIRE + 1
+					)
+				} else {
+					panic!("unexpected path: {path}");
+				};
+				socket.write_all(response.as_bytes()).await.unwrap();
+			}
+			assert_eq!(product_60_hits, 1);
+			assert!(
+				tokio::time::timeout(Duration::from_millis(80), listener.accept())
+					.await
+					.is_err()
+			);
+		});
+
+		let mut events = Vec::new();
+		api.execute_profile_progressive(
+			model::Id(5),
+			None,
+			1,
+			true,
+			model::CosmeticPreferences::SHOWN,
+			true,
+			|event| {
+				events.push(event);
+				Ok(())
+			},
+		)
+		.await
+		.unwrap();
+		assert!(matches!(
+			events.last(),
+			Some(Event::ProfileEnriched { data, .. })
+				if data.effect.as_ref().is_some_and(|e| e.sku == model::Id(20))
+					&& data.frame.as_ref().is_some_and(|f| f.sku == model::Id(30))
+		));
+
+		let p1 = api.requests.acquire().await.unwrap();
+		let p2 = api.requests.acquire().await.unwrap();
+		let (missed_effect, missed_frame) = SPECULATIVE
+			.scope(
+				(),
+				api.load_profile_collectibles(Some(model::Id(40)), Some(model::Id(50))),
+			)
+			.await
+			.unwrap();
+		assert!(missed_effect.is_none() && missed_frame.is_none());
+		drop((p1, p2));
+
+		let mut events = Vec::new();
+		api.execute_profile_progressive(
+			model::Id(6),
+			None,
+			2,
+			true,
+			model::CosmeticPreferences::SHOWN,
+			false,
+			|event| {
+				events.push(event);
+				Ok(())
+			},
+		)
+		.await
+		.unwrap();
+		assert!(matches!(
+			events.last(),
+			Some(Event::ProfileEnriched { data, .. })
+				if data.effect.as_ref().is_some_and(|e| e.sku == model::Id(40))
+					&& data.frame.as_ref().is_some_and(|f| f.sku == model::Id(50))
+		));
+
+		let mut events = Vec::new();
+		api.execute_profile_progressive(
+			model::Id(7),
+			None,
+			3,
+			true,
+			model::CosmeticPreferences::SHOWN,
+			false,
+			|event| {
+				events.push(event);
+				Ok(())
+			},
+		)
+		.await
+		.unwrap();
+		assert!(matches!(
+			events.first(),
+			Some(Event::Profile { result: Ok(_), .. })
+		));
+
+		let mut events = Vec::new();
+		api.execute_profile_progressive(
+			model::Id(7),
+			Some(model::Id(9)),
+			4,
+			true,
+			model::CosmeticPreferences::SHOWN,
+			false,
+			|event| {
+				events.push(event);
+				Ok(())
+			},
+		)
+		.await
+		.unwrap();
+		assert!(matches!(
+			events.first(),
+			Some(Event::Profile { result: Ok(data), .. }) if data.frame.is_none()
+		));
+
+		server.await.unwrap();
+	}
+
+	#[tokio::test]
+	async fn profile_collectibles_enrich_emits_before_slow_badge_catalog() {
+		let ok = |body: &str| {
+			format!(
+				"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+				body.len()
+			)
+		};
+		let profile_body = serde_json::json!({
+			"user": {"id": "8", "username": "Synthetic"},
+			"user_profile": {"bio": "Fast", "collectibles": [{"sku_id": "31", "type": 3}]},
+			"badges": []
+		})
+		.to_string();
+		let frame_body = serde_json::json!({
+			"sku_id": "31",
+			"type": 3,
+			"items": [{
+				"type": 3,
+				"sku_id": "31",
+				"label": "Frame",
+				"layers": [{"id": "41", "type": "staple", "order": "front", "anchor": "top", "responsive": false}],
+				"inner_width": 1200,
+				"overflow_top": 60,
+				"overflow_bottom": 40,
+				"overflow_horizontal": 20
+			}]
+		})
+		.to_string();
+		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let mut api = DiscordApi::new(Arc::new(
+			SessionSecret::from_owner_input("SYNTHETIC_PROGRESSIVE_COLLECTIBLES".into()).unwrap(),
+		))
+		.unwrap();
+		api.base = format!("http://{}", listener.local_addr().unwrap());
+
+		let release_badges = Arc::new(tokio::sync::Notify::new());
+		let server_release = release_badges.clone();
+		let server = tokio::spawn(async move {
+			let mut buffer = [0u8; 4096];
+			let mut held_badges = None;
+			for _ in 0..3 {
+				let (mut socket, _) = listener.accept().await.unwrap();
+				let n = socket.read(&mut buffer).await.unwrap();
+				let head = std::str::from_utf8(&buffer[..n]).unwrap();
+				let path = head
+					.lines()
+					.next()
+					.unwrap()
+					.split_whitespace()
+					.nth(1)
+					.unwrap();
+				if path.starts_with("/users/8/profile") {
+					socket
+						.write_all(ok(&profile_body).as_bytes())
+						.await
+						.unwrap();
+				} else if path == "/collectibles-products/31" {
+					socket.write_all(ok(&frame_body).as_bytes()).await.unwrap();
+				} else if path == "/users/8/badges" {
+					held_badges = Some(socket);
+				} else {
+					panic!("unexpected path: {path}");
+				}
+			}
+			let mut badges_socket = held_badges.expect("badges request received");
+			server_release.notified().await;
+			let badges_body = r#"{"badges":[{"badge_id":18,"name":"Account Age","owned":true}]}"#;
+			badges_socket
+				.write_all(ok(badges_body).as_bytes())
+				.await
+				.unwrap();
+		});
+
+		let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+		let api = Arc::new(api);
+		let worker = tokio::spawn({
+			let api = api.clone();
+			async move {
+				api.execute_profile_progressive(
+					model::Id(8),
+					None,
+					77,
+					true,
+					model::CosmeticPreferences::SHOWN,
+					false,
+					|event| {
+						tx.send(event).map_err(|_| Failure::Network)?;
+						Ok(())
+					},
+				)
+				.await
+			}
+		});
+		let first = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+			.await
+			.unwrap()
+			.unwrap();
+		assert!(matches!(
+			first,
+			Event::Profile {
+				request: 77,
+				result: Ok(_),
+				..
+			}
+		));
+		let second = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+			.await
+			.unwrap()
+			.unwrap();
+		let Event::ProfileEnriched {
+			request: 77, data, ..
+		} = second
+		else {
+			panic!("expected early frame enrichment before badges arrived");
+		};
+		assert!(data.frame.as_ref().is_some_and(|f| f.sku == model::Id(31)));
+		assert!(data.badge_catalog.is_none());
+
+		release_badges.notify_one();
+		let third = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+			.await
+			.unwrap()
+			.unwrap();
+		let Event::ProfileEnriched {
+			request: 77, data, ..
+		} = third
+		else {
+			panic!("expected badge enrichment after badges resolved");
+		};
+		assert!(data.frame.as_ref().is_some_and(|f| f.sku == model::Id(31)));
+		assert_eq!(data.badge_catalog.as_ref().map(|c| c.badges.len()), Some(1));
+
+		worker.await.unwrap().unwrap();
+		server.await.unwrap();
 	}
 }
 

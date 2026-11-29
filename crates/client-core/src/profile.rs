@@ -38,13 +38,18 @@ struct CachedProfile {
 	data: UserProfile,
 }
 impl CachedProfile {
-	fn fresh(&self, now: Instant) -> bool {
-		let incomplete = self
-			.data
-			.board
-			.iter()
-			.flatten()
-			.any(|widget| widget.games.iter().any(|game| game.name.is_none()));
+	fn missing_cosmetics(&self, cosmetics: model::CosmeticPreferences) -> bool {
+		(cosmetics.effects && self.data.effect_sku.is_some() && self.data.effect.is_none())
+			|| (cosmetics.frames && self.data.frame_sku.is_some() && self.data.frame.is_none())
+	}
+	fn fresh(&self, now: Instant, cosmetics: model::CosmeticPreferences) -> bool {
+		let incomplete = self.missing_cosmetics(cosmetics)
+			|| self
+				.data
+				.board
+				.iter()
+				.flatten()
+				.any(|widget| widget.games.iter().any(|game| game.name.is_none()));
 		let ttl = if incomplete {
 			INCOMPLETE_TTL
 		} else {
@@ -53,12 +58,55 @@ impl CachedProfile {
 		now.saturating_duration_since(self.fetched) < ttl
 	}
 }
+fn merge_profile_enrichment(target: &mut UserProfile, incoming: &UserProfile) -> bool {
+	let mut added_effect = false;
+	let mut added_frame = false;
+	let mut added_badges = false;
+	if target.effect.is_none()
+		&& target.effect_sku == incoming.effect_sku
+		&& let Some(effect) = &incoming.effect
+	{
+		target.effect = Some(effect.clone());
+		added_effect = true;
+	}
+	if target.frame.is_none()
+		&& target.frame_sku == incoming.frame_sku
+		&& let Some(frame) = &incoming.frame
+	{
+		target.frame = Some(frame.clone());
+		added_frame = true;
+	}
+	if target.badge_catalog.is_none()
+		&& let Some(catalog) = &incoming.badge_catalog
+	{
+		target.badge_catalog = Some(catalog.clone());
+		added_badges = true;
+	}
+	if !(added_effect || added_frame || added_badges) {
+		return false;
+	}
+	if target.valid() {
+		true
+	} else {
+		if added_effect {
+			target.effect = None;
+		}
+		if added_frame {
+			target.frame = None;
+		}
+		if added_badges {
+			target.badge_catalog = None;
+		}
+		false
+	}
+}
 impl ProfileCache {
 	fn lookup_for_request(
 		&mut self,
 		user: Id,
 		guild: Option<Id>,
 		now: Instant,
+		cosmetics: model::CosmeticPreferences,
 	) -> CacheLookup<(UserProfile, u64)> {
 		self.entries
 			.retain(|entry| now.saturating_duration_since(entry.fetched) < STALE_TTL);
@@ -70,7 +118,9 @@ impl ProfileCache {
 			return CacheLookup::Miss;
 		};
 		let entry = self.entries.remove(index).expect("located profile entry");
-		if entry.fresh(now) {
+		if entry.fresh(now, cosmetics)
+			&& !(preload::is_preload(entry.source_request) && entry.missing_cosmetics(cosmetics))
+		{
 			let result = (entry.data.clone(), entry.source_request);
 			self.entries.push_back(entry);
 			CacheLookup::Fresh(result)
@@ -113,22 +163,33 @@ impl ProfileCache {
 		if source_request == 0 {
 			return;
 		}
-		let Some(entry) = self.entries.iter_mut().find(|entry| {
+		if let Some(entry) = self.entries.iter_mut().find(|entry| {
 			entry.user == user && entry.guild == guild && entry.source_request == source_request
-		}) else {
+		}) {
+			entry.data = data;
+			entry.fetched = Instant::now();
+		} else if let Some(entry) = self
+			.entries
+			.iter_mut()
+			.find(|entry| entry.user == user && entry.guild == guild)
+		{
+			if !merge_profile_enrichment(&mut entry.data, &data) {
+				return;
+			}
+			entry.fetched = Instant::now();
+		} else {
 			return;
-		};
-		entry.data = data;
-		entry.fetched = Instant::now();
+		}
 		while self.bytes() > CACHE_BYTES {
-			if let Some(evict) = self.entries.iter().position(|e| {
-				!(e.user == user && e.guild == guild && e.source_request == source_request)
-			}) {
+			if let Some(evict) = self
+				.entries
+				.iter()
+				.position(|e| !(e.user == user && e.guild == guild))
+			{
 				self.entries.remove(evict);
 			} else {
-				self.entries.retain(|e| {
-					!(e.user == user && e.guild == guild && e.source_request == source_request)
-				});
+				self.entries
+					.retain(|e| !(e.user == user && e.guild == guild));
 				break;
 			}
 		}
@@ -139,23 +200,40 @@ impl ProfileCache {
 			.map(|entry| size_of::<CachedProfile>() + entry.data.bytes())
 			.sum()
 	}
-	/// Whether an unexpired profile for `(user, guild)` is cached, without evicting anything.
-	fn contains(&self, user: Id, guild: Option<Id>, now: Instant) -> bool {
+	fn contains_for(
+		&self,
+		user: Id,
+		guild: Option<Id>,
+		now: Instant,
+		cosmetics: model::CosmeticPreferences,
+	) -> bool {
 		self.entries
 			.iter()
-			.any(|entry| entry.user == user && entry.guild == guild && entry.fresh(now))
+			.any(|entry| entry.user == user && entry.guild == guild && entry.fresh(now, cosmetics))
+	}
+	#[cfg(test)]
+	fn contains(&self, user: Id, guild: Option<Id>, now: Instant) -> bool {
+		self.contains_for(user, guild, now, model::CosmeticPreferences::default())
 	}
 	/// A cached, unexpired global profile, without refreshing or evicting anything.
 	fn peek(&self, user: Id, now: Instant) -> Option<&UserProfile> {
 		self.entries
 			.iter()
-			.find(|entry| entry.user == user && entry.guild.is_none() && entry.fresh(now))
+			.find(|entry| {
+				entry.user == user
+					&& entry.guild.is_none()
+					&& entry.fresh(now, model::CosmeticPreferences::default())
+			})
 			.map(|entry| &entry.data)
 	}
 	pub(crate) fn peek_guild(&self, user: Id, guild: Id, now: Instant) -> Option<&UserProfile> {
 		self.entries
 			.iter()
-			.find(|entry| entry.user == user && entry.guild == Some(guild) && entry.fresh(now))
+			.find(|entry| {
+				entry.user == user
+					&& entry.guild == Some(guild)
+					&& entry.fresh(now, model::CosmeticPreferences::default())
+			})
 			.map(|entry| &entry.data)
 	}
 	pub(crate) fn update_guild_nick(&mut self, guild: Id, user: Id, nick: Option<&str>) {
@@ -797,22 +875,26 @@ impl State {
 		now: Instant,
 	) -> Option<Command> {
 		self.profile_request = self.profile_request.wrapping_add(1);
-		let stale_seed = match self.profile_cache.lookup_for_request(user, guild, now) {
-			CacheLookup::Fresh((data, source_request)) => {
-				self.profile_source_request = source_request;
-				self.profile = Some(ProfileView {
-					user,
-					guild,
-					request: self.profile_request,
-					loading: false,
-					error: None,
-					data: Some(data),
-				});
-				return None;
-			}
-			CacheLookup::Stale((data, _)) => Some(data),
-			CacheLookup::Miss => None,
-		};
+		let stale_seed =
+			match self
+				.profile_cache
+				.lookup_for_request(user, guild, now, self.profile_cosmetics)
+			{
+				CacheLookup::Fresh((data, source_request)) => {
+					self.profile_source_request = source_request;
+					self.profile = Some(ProfileView {
+						user,
+						guild,
+						request: self.profile_request,
+						loading: false,
+						error: None,
+						data: Some(data),
+					});
+					return None;
+				}
+				CacheLookup::Stale((data, _)) => Some(data),
+				CacheLookup::Miss => None,
+			};
 		if guild.is_none()
 			&& self.user.as_ref().is_some_and(|own| own.id == user)
 			&& let Some(data) = self
@@ -891,7 +973,8 @@ impl State {
 		}
 	}
 	pub(crate) fn profile_cached(&self, user: Id, guild: Option<Id>, now: Instant) -> bool {
-		self.profile_cache.contains(user, guild, now)
+		self.profile_cache
+			.contains_for(user, guild, now, self.profile_cosmetics)
 	}
 	/// Applies the device's cosmetic preference. Profiles loaded while effects or frames were
 	/// hidden lack their catalog details, so showing them drops the cache and requests the open
@@ -1017,7 +1100,12 @@ impl State {
 		};
 		view.loading = false;
 		match result {
-			Ok(data) if accepts(user, guild, &data) => {
+			Ok(mut data) if accepts(user, guild, &data) => {
+				if let Some(prev) = view.data.as_ref().filter(|prev| {
+					prev.user.id == user && prev.guild.as_ref().map(|g| g.guild) == guild
+				}) {
+					merge_profile_enrichment(&mut data, prev);
+				}
 				if let Some(guild_id) = guild
 					&& let Some(gp) = &data.guild
 					&& gp.guild == guild_id
@@ -1071,14 +1159,16 @@ impl State {
 			self.guild_nicknames
 				.record(guild_id, user, gp.nick.as_deref());
 		}
-		if let Some(view) = self.profile.as_mut().filter(|v| {
-			v.user == user
-				&& v.guild == guild
-				&& !v.loading
-				&& v.error.is_none()
-				&& self.profile_source_request == request
-		}) {
-			view.data = Some((*data).clone());
+		if let Some(view) = self
+			.profile
+			.as_mut()
+			.filter(|v| v.user == user && v.guild == guild && v.error.is_none())
+		{
+			if !view.loading && self.profile_source_request == request {
+				view.data = Some((*data).clone());
+			} else if let Some(existing) = view.data.as_mut() {
+				merge_profile_enrichment(existing, &data);
+			}
 		}
 		self.profile_cache
 			.enrich_in_place(user, guild, request, *data);
@@ -2394,5 +2484,132 @@ mod tests {
 		);
 		let tag_view = state.guild_tag.as_ref().unwrap();
 		assert!(tag_view.loading && tag_view.data.is_some());
+	}
+
+	#[test]
+	fn preloaded_and_incomplete_profiles_with_missing_enabled_cosmetics_expire_promptly() {
+		let mut state = own_state();
+		state.profile_cosmetics = model::CosmeticPreferences::SHOWN;
+		let now = Instant::now();
+		let mut missing_frame = *own_data("Framed");
+		missing_frame.user.id = Id(12);
+		missing_frame.frame_sku = Some(Id(300));
+		missing_frame.frame = None;
+
+		let Some(Command::Prefetch(boxed)) = state.preload_docked_profile(Id(12), now) else {
+			panic!("expected preload command");
+		};
+		let Command::Profile {
+			request: preload_req,
+			..
+		} = *boxed
+		else {
+			panic!("expected profile preload");
+		};
+		state.apply(Envelope {
+			generation: state.generation,
+			event: Event::Profile {
+				user: Id(12),
+				guild: None,
+				request: preload_req,
+				result: Ok(Box::new(missing_frame.clone())),
+			},
+		});
+		let cmd = state.request_profile_at(Id(12), None, now);
+		assert!(matches!(cmd, Some(Command::Profile { user: Id(12), .. })));
+		let view = state.profile.as_ref().unwrap();
+		assert!(
+			view.loading
+				&& view
+					.data
+					.as_ref()
+					.is_some_and(|d| d.frame_sku == Some(Id(300)))
+		);
+
+		state
+			.profile_cache
+			.insert_with_request(Id(12), None, 42, missing_frame.clone(), now);
+		assert!(state.request_profile_at(Id(12), None, now).is_none());
+		assert!(
+			state
+				.request_profile_at(Id(12), None, now + INCOMPLETE_TTL + Duration::from_secs(1))
+				.is_some()
+		);
+
+		let mut racing = missing_frame.clone();
+		racing.user.id = Id(13);
+		let Some(Command::Prefetch(boxed)) = state.preload_docked_profile(Id(13), now) else {
+			panic!("expected preload command for race");
+		};
+		let Command::Profile {
+			request: race_preload_req,
+			..
+		} = *boxed
+		else {
+			panic!("expected profile preload for race");
+		};
+		state.apply(Envelope {
+			generation: state.generation,
+			event: Event::Profile {
+				user: Id(13),
+				guild: None,
+				request: race_preload_req,
+				result: Ok(Box::new(racing.clone())),
+			},
+		});
+		let Some(Command::Profile {
+			request: fg_req, ..
+		}) = state.request_profile_at(Id(13), None, now)
+		else {
+			panic!("expected foreground profile request");
+		};
+		let mut enriched = racing.clone();
+		enriched.frame = Some(Box::new(model::ProfileFrame {
+			sku: Id(300),
+			label: "Frame".into(),
+			inner_width: 1200,
+			overflow_top: 40,
+			overflow_bottom: 40,
+			overflow_horizontal: 20,
+			layers: vec![model::FrameLayer {
+				id: Id(1),
+				kind: model::FrameLayerKind::Staple,
+				front: true,
+				anchor: model::FrameAnchor::Top,
+				responsive: false,
+			}],
+		}));
+		state.apply(Envelope {
+			generation: state.generation,
+			event: Event::ProfileEnriched {
+				user: Id(13),
+				guild: None,
+				request: race_preload_req,
+				data: Box::new(enriched),
+			},
+		});
+		assert!(
+			state
+				.profile
+				.as_ref()
+				.and_then(|v| v.data.as_ref())
+				.is_some_and(|d| d.frame.as_ref().is_some_and(|f| f.sku == Id(300)))
+		);
+		state.apply(Envelope {
+			generation: state.generation,
+			event: Event::Profile {
+				user: Id(13),
+				guild: None,
+				request: fg_req,
+				result: Ok(Box::new(racing)),
+			},
+		});
+		assert!(
+			state
+				.profile
+				.as_ref()
+				.and_then(|v| v.data.as_ref())
+				.is_some_and(|d| d.frame.as_ref().is_some_and(|f| f.sku == Id(300)))
+		);
 	}
 }

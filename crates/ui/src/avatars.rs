@@ -15,7 +15,7 @@ pub(crate) use media::{Quality, Surface};
 
 pub type GifFrames = Vec<(Duration, std::sync::Arc<ColorImage>)>;
 const ANIMATIONS: usize = 128;
-const ANIMATION_BYTES: usize = 128 * 1024 * 1024;
+const ANIMATION_BYTES: usize = 256 * 1024 * 1024;
 const ANIMATION_INTERVAL: Duration = Duration::from_millis(16);
 /// Decoded frames unplayed for this long are released; the still stays, and the frames are decoded
 /// again from the disk cache once the artwork would play. Off-screen GIFs and hover-only avatars
@@ -451,9 +451,16 @@ impl Avatars {
 			)
 			.chain(
 				self.attempts
-					.values()
-					.filter(|(_, failed)| !failed)
-					.map(|(at, _)| *at + STALLED)
+					.iter()
+					.filter_map(|(key, (at, failed))| {
+						if !*failed {
+							Some(*at + STALLED)
+						} else if key.starts_with("frame-") || key.starts_with("effect-") {
+							Some(*at + RETRY)
+						} else {
+							None
+						}
+					})
 					.filter(|stall| *stall > now),
 			)
 			.min()
@@ -694,6 +701,7 @@ impl Avatars {
 		};
 		self.attempts.remove(&key);
 		self.failed.remove(&key);
+		self.no_animations.remove(&key);
 		self.forget_raster(&key);
 		self.remember_source(&key, &image);
 		let (textures, bytes, limit, byte_limit) = if key.starts_with("emoji-") {

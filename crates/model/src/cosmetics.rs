@@ -194,11 +194,11 @@ pub struct NameStyle {
 	pub colors: Vec<u32>,
 }
 impl NameStyle {
-	pub const MAX_COLORS: usize = 4;
+	pub const MAX_COLORS: usize = 5;
 	pub fn valid(&self) -> bool {
-		!self.colors.is_empty()
-			&& self.colors.len() <= Self::MAX_COLORS
+		self.colors.len() <= Self::MAX_COLORS
 			&& self.colors.iter().all(|color| *color <= 0xff_ffff)
+			&& (!self.colors.is_empty() || (self.font != 0 && self.font != 11))
 	}
 }
 /// The official client's display name effects.

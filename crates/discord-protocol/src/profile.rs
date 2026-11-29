@@ -259,7 +259,8 @@ struct Metadata {
 	theme_colors: Option<Small<u32, 2>>,
 	guild_id: Option<GuildId>,
 	profile_effect: Option<Lenient<collectibles::LegacyEffectDto>>,
-	collectibles: Option<Lenient<Vec<Lenient<collectibles::EquippedDto>>>>,
+	profile_frame: Option<Lenient<collectibles::FrameRefDto>>,
+	collectibles: Option<Lenient<collectibles::ProfileCollectiblesDto>>,
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -460,9 +461,15 @@ pub fn decode_profile(
 		.global_name
 		.as_ref()
 		.map(|s| text(s.clone(), 128, &mut limited));
+	let now = model::unix_now();
+	let user_frame = collectibles::collectibles_frame(&dto.user.user.collectibles, now);
 	let mut metadata = dto.user_profile.unwrap_or_default();
-	let mut equipped =
-		Equipped::parse(metadata.collectibles.take(), metadata.profile_effect.take());
+	let mut equipped = Equipped::parse(
+		metadata.collectibles.take(),
+		metadata.profile_effect.take(),
+		metadata.profile_frame.take(),
+	);
+	equipped.frame = equipped.frame.or(user_frame);
 	let mut member_cosmetics = None;
 	let mut badges: Vec<_> = dto
 		.badges
@@ -479,12 +486,18 @@ pub fn decode_profile(
 	limited |= badges.len() > 16;
 	badges.truncate(16);
 	badges.shrink_to_fit();
+	let mut server_theme_colors = None;
 	let guild = match (guild, dto.guild_member) {
 		(Some(guild), Some(mut member)) => {
 			let mut profile = dto.guild_member_profile.unwrap_or_default();
-			// A server profile's own effect or frame replaces the account's in that server.
-			let server =
-				Equipped::parse(profile.collectibles.take(), profile.profile_effect.take());
+			server_theme_colors = profile.theme_colors.take();
+			let member_frame = collectibles::collectibles_frame(&member.collectibles, now);
+			let mut server = Equipped::parse(
+				profile.collectibles.take(),
+				profile.profile_effect.take(),
+				profile.profile_frame.take(),
+			);
+			server.frame = server.frame.or(member_frame);
 			equipped.effect = server.effect.or(equipped.effect);
 			equipped.frame = server.frame.or(equipped.frame);
 			member_cosmetics = Some((
@@ -518,16 +531,16 @@ pub fn decode_profile(
 		_ => None,
 	};
 	// Exactly two colors are documented by observation; anything else is not a theme.
-	let theme_colors = metadata
-		.theme_colors
-		.as_ref()
-		.filter(|colors| !colors.limited)
-		.and_then(|colors| {
+	let parse_theme_colors = |raw: Option<&Small<u32, 2>>| {
+		raw.filter(|colors| !colors.limited).and_then(|colors| {
 			let [top, bottom] = colors.items[..] else {
 				return None;
 			};
 			(top <= 0xff_ffff && bottom <= 0xff_ffff).then_some([top, bottom])
-		});
+		})
+	};
+	let theme_colors = parse_theme_colors(server_theme_colors.as_ref())
+		.or_else(|| parse_theme_colors(metadata.theme_colors.as_ref()));
 	let mut user = dto.user.user.into_model();
 	if let Some((decoration, nameplate, style)) = member_cosmetics {
 		collectibles::apply_member(&mut user, decoration, nameplate);
@@ -695,6 +708,36 @@ mod tests {
 		let odd = json!({"user":{"id":"1","username":"n"},"user_profile":{"profile_effect":"x","collectibles":{"a":1}}});
 		let odd = decode_profile(odd.to_string().as_bytes(), None, false).unwrap();
 		assert!(odd.effect_sku.is_none() && odd.frame_sku.is_none() && !odd.limited);
+
+		let direct_frame = json!({
+			"user":{"id":"1","username":"n","collectibles":{"profile_frame":{"sku_id":"21"}}},
+			"user_profile":{"profile_frame":{"sku_id":"22"}},
+			"guild_member":{"roles":[],"collectibles":{"profile_frame":{"sku_id":"23"}}},
+			"guild_member_profile":{"guild_id":"2","collectibles":{"profile_frame":{"sku_id":"24"}}}
+		});
+		let server_frame =
+			decode_profile(direct_frame.to_string().as_bytes(), Some(Id(2)), false).unwrap();
+		assert_eq!(server_frame.frame_sku, Some(Id(24)));
+		let member_collectibles_only = json!({
+			"user":{"id":"1","username":"n","collectibles":{"profile_frame":{"sku_id":"21"}}},
+			"user_profile":{},
+			"guild_member":{"roles":[],"collectibles":{"profile_frame":{"sku_id":"23"}}},
+			"guild_member_profile":{"guild_id":"2"}
+		});
+		let overridden = decode_profile(
+			member_collectibles_only.to_string().as_bytes(),
+			Some(Id(2)),
+			false,
+		)
+		.unwrap();
+		assert_eq!(overridden.frame_sku, Some(Id(23)));
+		let user_collectibles_only = json!({
+			"user":{"id":"1","username":"n","collectibles":{"profile_frame":{"sku_id":"21"}}},
+			"user_profile":{}
+		});
+		let account_only =
+			decode_profile(user_collectibles_only.to_string().as_bytes(), None, false).unwrap();
+		assert_eq!(account_only.frame_sku, Some(Id(21)));
 	}
 	#[test]
 	fn unrequested_null_mutuals_do_not_hide_real_profile_limits() {
@@ -799,5 +842,25 @@ mod tests {
 			.unwrap()
 			.limited
 		);
+
+		let themed = json!({
+			"user": {"id": "1", "username": "n"},
+			"user_profile": {"theme_colors": [0x111111, 0x222222]},
+			"guild_member": {"roles": []},
+			"guild_member_profile": {"guild_id": "2", "theme_colors": [0x333333, 0x444444]}
+		});
+		let server_theme =
+			decode_profile(themed.to_string().as_bytes(), Some(Id(2)), false).unwrap();
+		assert_eq!(server_theme.theme_colors, Some([0x333333, 0x444444]));
+
+		let fallback_themed = json!({
+			"user": {"id": "1", "username": "n"},
+			"user_profile": {"theme_colors": [0x111111, 0x222222]},
+			"guild_member": {"roles": []},
+			"guild_member_profile": {"guild_id": "2", "theme_colors": [16777216, 0]}
+		});
+		let fallback_theme =
+			decode_profile(fallback_themed.to_string().as_bytes(), Some(Id(2)), false).unwrap();
+		assert_eq!(fallback_theme.theme_colors, Some([0x111111, 0x222222]));
 	}
 }

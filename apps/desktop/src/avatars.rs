@@ -119,6 +119,7 @@ struct FrameBudget {
 	bytes: usize,
 	count: usize,
 	shrinks: u32,
+	deadline: Duration,
 }
 
 impl Budget {
@@ -147,6 +148,7 @@ impl FrameBudget {
 			bytes: 12 * 1024 * 1024,
 			count: 80,
 			shrinks: 0,
+			deadline: Duration::from_secs(3),
 		}
 	}
 }
@@ -252,8 +254,13 @@ impl Cosmetic {
 			Self::Nameplate => (ui::EMBED_EDGE, 8 * 1024 * 1024, 0),
 			Self::EffectStill => (ui::EFFECT_EDGE, 8 * 1024 * 1024, 0),
 			Self::AnimatedNameplate => (ui::EMBED_EDGE, MAX_ANIMATED_ENCODED, 16 * 1024 * 1024),
-			Self::Effect => (ui::EFFECT_EDGE, MAX_ANIMATED_ENCODED, 64 * 1024 * 1024),
+			Self::Effect => (ui::EFFECT_EDGE, MAX_ANIMATED_ENCODED, 48 * 1024 * 1024),
 			Self::FrameLayer => (ui::FRAME_EDGE, 8 * 1024 * 1024, 0),
+		};
+		let (shrinks, deadline) = if self == Self::Effect {
+			(2, Duration::from_secs(12))
+		} else {
+			(1, Duration::from_secs(3))
 		};
 		Budget {
 			fit,
@@ -264,7 +271,8 @@ impl Cosmetic {
 				fit,
 				bytes: frames,
 				count: 120,
-				shrinks: 1,
+				shrinks,
+				deadline,
 			}),
 		}
 	}
@@ -314,6 +322,7 @@ fn budget(key: &str) -> Budget {
 				bytes: rendition.lane.frame_bytes(),
 				count: ui::MAX_FRAMES,
 				shrinks: 2,
+				deadline: Duration::from_secs(3),
 			}),
 		},
 	}
@@ -1380,7 +1389,12 @@ async fn run(
 			key = requests.recv(), if viewer.len() + artwork.len() + inline.len() < QUEUED => {
 				let Some(key) = key else { break };
 				if *cancelled.borrow() { break; }
-				if Rendition::parse(&key).is_some_and(|rendition| rendition.lane == Lane::Viewer) {
+				if Rendition::parse(&key).is_some_and(|rendition| rendition.lane == Lane::Viewer)
+					|| matches!(
+						Cosmetic::parse(&key),
+						Some(Cosmetic::FrameLayer | Cosmetic::Effect | Cosmetic::EffectStill)
+					)
+				{
 					viewer.push_back(key);
 				} else if partition(&key) == model::CachePartition::Artwork && !is_animated_key(&key) {
 					// Animated decorations decode every frame; they must not delay server icons.
@@ -2069,7 +2083,7 @@ fn decode_animation(
 		for (index, frame) in animation_frames(bytes)?.enumerate() {
 			// A partial clip would loop with a visible jump; keep the still first frame instead.
 			// The deadline waits for two frames so one slow resize of a short GIF still animates.
-			if index == 600 || (frames.len() >= 2 && started.elapsed() > Duration::from_secs(3)) {
+			if index == 600 || (frames.len() >= 2 && started.elapsed() > budget.deadline) {
 				return None;
 			}
 			let frame = frame.ok()?;

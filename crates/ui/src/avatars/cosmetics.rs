@@ -372,9 +372,18 @@ impl Avatars {
 		let mut ready = true;
 		for layer in &effect.layers {
 			let key = layer.asset.key();
-			if self.attempts.get(&key).is_some_and(|(_, failed)| *failed) {
+			if let Some(animation) = self.animations.get_mut(&key) {
+				animation.played = Instant::now();
+			}
+			if let Some((at, failed)) = self.attempts.get(&key).copied()
+				&& failed
+			{
 				self.effect_decoding.remove(&key);
-				continue;
+				if at.elapsed() < super::RETRY {
+					continue;
+				}
+				self.no_animations.remove(&key);
+				self.effect_reloaded.remove(&key);
 			}
 			if self.cosmetic(ui.ctx(), &key, demo).is_none() {
 				// `cosmetic` requested it; its frames arrive with the settled result.
@@ -439,7 +448,7 @@ impl Avatars {
 				vec2(f32::from(size[0]), f32::from(size[1])) * scale,
 			)
 		};
-		if !self.animate_gifs || effect.layers.is_empty() {
+		if !self.animate_gifs || effect.layers.is_empty() || !ui.input(|input| input.focused) {
 			if let Some(still) = &effect.still
 				&& let Some(texture) = self.cosmetic(ui.ctx(), &still.still_key(), demo)
 				&& let Some(shape) = clipped_rounded(
@@ -453,7 +462,7 @@ impl Avatars {
 			}
 			return;
 		}
-		let Some(elapsed) = elapsed.filter(|_| ui.input(|input| input.focused)) else {
+		let Some(elapsed) = elapsed else {
 			return;
 		};
 		let intro = Duration::from_millis(model::EFFECT_INTRO_MS);
@@ -464,14 +473,20 @@ impl Avatars {
 		let timeline = timeline.as_millis() as u64;
 		let mut next: Option<u64> = None;
 		for layer in &effect.layers {
+			let key = layer.asset.key();
 			let Some(local) = layer.local_ms(timeline) else {
 				if let Some(at) = layer.next_visible_ms(timeline) {
+					if let Some(animation) = self.animations.get_mut(&key) {
+						animation.played = Instant::now();
+					}
+					if let Some((used, _)) = self.textures.get_mut(&key) {
+						*used = Instant::now();
+					}
 					next = Some(next.map_or(at, |next| next.min(at)));
 				}
 				continue;
 			};
 			next = Some(timeline);
-			let key = layer.asset.key();
 			let Some(still) = self.cosmetic(ui.ctx(), &key, demo) else {
 				continue;
 			};
@@ -859,5 +874,110 @@ mod tests {
 		assert_eq!(avatars.take_requests(), std::slice::from_ref(&key));
 		avatars.accept(&ctx, key.clone(), None);
 		assert!(!avatars.effect_decoding.contains(&key));
+		assert!(avatars.next_release().is_some());
+
+		avatars.attempts.insert(
+			key.clone(),
+			(
+				Instant::now() - crate::avatars::RETRY - Duration::from_secs(1),
+				true,
+			),
+		);
+		assert!(!ready(&mut avatars));
+		assert_eq!(avatars.take_requests(), std::slice::from_ref(&key));
+		avatars.accept(
+			&ctx,
+			key.clone(),
+			Some(ColorImage::filled([4, 4], Color32::WHITE)),
+		);
+		assert!(!avatars.no_animations.contains(&key));
+		assert!(!ready(&mut avatars));
+		avatars.accept_animation(key.clone(), frames());
+		assert!(ready(&mut avatars));
+	}
+
+	#[test]
+	fn waiting_and_ready_effect_layers_survive_idle_release() {
+		let ctx = egui::Context::default();
+		let delayed = model::EffectLayer {
+			asset: model::EffectAsset {
+				shop: false,
+				hash: "b".repeat(64),
+			},
+			looping: true,
+			position: [0, 0],
+			size: model::EFFECT_CANVAS,
+			start_ms: 8_000,
+			duration_ms: 2_000,
+			loop_delay_ms: 0,
+			z: 1,
+		};
+		let pending = model::EffectLayer {
+			asset: model::EffectAsset {
+				shop: false,
+				hash: "c".repeat(64),
+			},
+			looping: false,
+			position: [0, 0],
+			size: model::EFFECT_CANVAS,
+			start_ms: 0,
+			duration_ms: 2_000,
+			loop_delay_ms: 0,
+			z: 0,
+		};
+		let effect = ProfileEffect {
+			sku: Id(2),
+			title: String::new(),
+			label: String::new(),
+			still: None,
+			layers: vec![pending, delayed.clone()],
+		};
+		let delayed_key = delayed.asset.key();
+		let frames: crate::avatars::GifFrames = (0..2)
+			.map(|_| {
+				(
+					Duration::from_millis(50),
+					std::sync::Arc::new(ColorImage::filled([4, 4], Color32::WHITE)),
+				)
+			})
+			.collect();
+		let mut avatars = Avatars::default();
+		avatars.set_animation(true);
+		let raw = || egui::RawInput {
+			screen_rect: Some(egui::Rect::from_min_size(
+				egui::Pos2::ZERO,
+				egui::vec2(400.0, 500.0),
+			)),
+			..Default::default()
+		};
+		ctx.run_ui(raw(), |ui| {
+			assert!(!avatars.effect_ready(ui, &effect, false));
+		})
+		.drop_without_applying_deltas();
+		let _ = avatars.take_requests();
+		avatars.accept(
+			&ctx,
+			delayed_key.clone(),
+			Some(ColorImage::filled([4, 4], Color32::WHITE)),
+		);
+		avatars.accept_animation(delayed_key.clone(), frames);
+		let stale = Instant::now() - crate::avatars::IDLE_FRAMES - Duration::from_secs(1);
+		avatars.animations.get_mut(&delayed_key).unwrap().played = stale;
+		ctx.run_ui(raw(), |ui| {
+			assert!(!avatars.effect_ready(ui, &effect, false));
+		})
+		.drop_without_applying_deltas();
+		avatars.release_idle(Instant::now());
+		assert!(avatars.animations.contains_key(&delayed_key));
+
+		avatars.animations.get_mut(&delayed_key).unwrap().played = stale;
+		let elapsed = Some(Duration::from_millis(model::EFFECT_INTRO_MS + 100));
+		ctx.run_ui(raw(), |ui| {
+			let card = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0));
+			avatars.paint_effect(ui, &effect, card, 8.0, elapsed, 1.0, false);
+		})
+		.drop_without_applying_deltas();
+		avatars.release_idle(Instant::now());
+		assert!(avatars.animations.contains_key(&delayed_key));
 	}
 }

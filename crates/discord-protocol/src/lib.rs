@@ -3164,6 +3164,12 @@ pub struct VoiceMemberDto {
 	pub user_id: Option<Id>,
 	#[serde(default)]
 	pub nick: Option<String>,
+	#[serde(default)]
+	pub avatar_decoration_data: collectibles::DecorationField,
+	#[serde(default)]
+	pub collectibles: collectibles::CollectiblesField,
+	#[serde(default)]
+	pub display_name_styles: collectibles::NameStyleField,
 }
 #[derive(Deserialize)]
 pub struct ReadySupplemental {
@@ -3178,7 +3184,7 @@ pub struct ReadySupplemental {
 }
 #[derive(Deserialize)]
 pub struct PassiveVoiceUpdate {
-	#[serde(default, deserialize_with = "read_state::account_entries")]
+	#[serde(default, deserialize_with = "read_state::nullable_account_entries")]
 	pub updated_channels: Vec<read_state::LatestChannel>,
 	#[serde(default)]
 	pub guild_id: Option<Id>,

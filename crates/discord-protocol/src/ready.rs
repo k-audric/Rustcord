@@ -546,10 +546,10 @@ pub struct PassiveEnvelope<'a> {
 	updated_voice_states: Lossy<crate::VoiceStateDto, MAX_ENTRIES, true>,
 	#[serde(default)]
 	removed_voice_states: Lossy<model::Id, MAX_ENTRIES, true>,
-	#[serde(default, deserialize_with = "read_state::account_entries")]
+	#[serde(default, deserialize_with = "read_state::nullable_account_entries")]
 	updated_channels: Vec<read_state::LatestChannel>,
-	#[serde(default = "empty_array", borrow)]
-	updated_members: &'a RawValue,
+	#[serde(default, borrow)]
+	updated_members: Option<&'a RawValue>,
 }
 pub fn passive(bytes: &[u8]) -> Result<PassiveEnvelope<'_>, DecodeError> {
 	if bytes.len() > MAX_WIRE {
@@ -558,22 +558,93 @@ pub fn passive(bytes: &[u8]) -> Result<PassiveEnvelope<'_>, DecodeError> {
 	serde_json::from_slice(bytes).map_err(|_| DecodeError)
 }
 impl PassiveEnvelope<'_> {
+	fn members_raw(&self) -> Option<&str> {
+		self.updated_members
+			.map(RawValue::get)
+			.filter(|raw| *raw != "null")
+	}
 	pub fn permissions(
 		&self,
 		user: model::Id,
 	) -> Result<Option<permissions::MemberUpdate>, DecodeError> {
-		permissions::passive_fields(self.guild_id, self.updated_members.get().as_bytes(), user)
+		let Some(raw) = self.members_raw() else {
+			return Ok(None);
+		};
+		permissions::passive_fields(self.guild_id, raw.as_bytes(), user)
 	}
 	pub fn voice(self) -> Result<crate::PassiveVoiceUpdate, DecodeError> {
-		let updated_members: Lossy<crate::VoiceMemberDto, MAX_ENTRIES, true> =
-			serde_json::from_str(self.updated_members.get()).map_err(|_| DecodeError)?;
+		let updated_members = match self.members_raw() {
+			Some(raw) => {
+				serde_json::from_str::<Lossy<crate::VoiceMemberDto, MAX_ENTRIES, true>>(raw)
+					.map_err(|_| DecodeError)?
+					.items
+			}
+			None => Vec::new(),
+		};
 		Ok(crate::PassiveVoiceUpdate {
 			guild_id: self.guild_id,
 			updated_voice_states: self.updated_voice_states.items,
 			removed_voice_states: self.removed_voice_states.items,
-			updated_members: updated_members.items,
+			updated_members,
 			updated_channels: self.updated_channels,
 		})
+	}
+}
+#[derive(Deserialize)]
+pub struct PassiveV1Envelope<'a> {
+	guild_id: model::Id,
+	#[serde(default, deserialize_with = "read_state::nullable_account_entries")]
+	channels: Vec<read_state::LatestChannel>,
+	#[serde(default)]
+	voice_states: Option<Lossy<crate::VoiceStateDto, MAX_ENTRIES, true>>,
+	#[serde(default, borrow)]
+	members: Option<&'a RawValue>,
+}
+pub fn passive_v1(bytes: &[u8]) -> Result<PassiveV1Envelope<'_>, DecodeError> {
+	if bytes.len() > MAX_WIRE {
+		return Err(DecodeError);
+	}
+	serde_json::from_slice(bytes).map_err(|_| DecodeError)
+}
+impl PassiveV1Envelope<'_> {
+	fn members_raw(&self) -> Option<&str> {
+		self.members.map(RawValue::get).filter(|raw| *raw != "null")
+	}
+	pub fn permissions(
+		&self,
+		user: model::Id,
+	) -> Result<Option<permissions::MemberUpdate>, DecodeError> {
+		let Some(raw) = self.members_raw() else {
+			return Ok(None);
+		};
+		permissions::passive_fields(Some(self.guild_id), raw.as_bytes(), user)
+	}
+	#[allow(clippy::type_complexity)]
+	pub fn into_parts(
+		self,
+	) -> Result<
+		(
+			model::Id,
+			Vec<read_state::LatestChannel>,
+			Option<Vec<crate::VoiceStateDto>>,
+			Vec<crate::VoiceMemberDto>,
+		),
+		DecodeError,
+	> {
+		let members = match self.members_raw() {
+			Some(raw) => {
+				serde_json::from_str::<Lossy<crate::VoiceMemberDto, MAX_ENTRIES, true>>(raw)
+					.map_err(|_| DecodeError)?
+					.items
+			}
+			None => Vec::new(),
+		};
+		Ok((
+			self.guild_id,
+			self.channels,
+			self.voice_states.map(|rows| rows.items),
+			members,
+		))
 	}
 }
 
@@ -943,6 +1014,33 @@ mod tests {
 			let voice = passive(malformed_member).unwrap().voice().unwrap();
 			assert_eq!(voice.updated_members.len(), 1);
 			assert_eq!(voice.updated_members[0].user.as_ref().unwrap().id, Id(9));
+
+			let nullable = br#"{"guild_id":"1","updated_channels":null,"updated_members":null,"updated_voice_states":[{"channel_id":"5","user_id":"9"}],"removed_voice_states":["10"]}"#;
+			let envelope = passive(nullable).unwrap();
+			assert!(envelope.permissions(Id(9)).unwrap().is_none());
+			let voice = envelope.voice().unwrap();
+			assert!(voice.updated_channels.is_empty());
+			assert!(voice.updated_members.is_empty());
+			assert_eq!(voice.updated_voice_states.len(), 1);
+			assert_eq!(voice.removed_voice_states, vec![Id(10)]);
+
+			let v1_present = br#"{"guild_id":"1","channels":null,"voice_states":[{"channel_id":"5","user_id":"9"}],"members":null}"#;
+			let envelope = passive_v1(v1_present).unwrap();
+			assert!(envelope.permissions(Id(9)).unwrap().is_none());
+			let (guild, channels, states, members) = envelope.into_parts().unwrap();
+			assert_eq!(guild, Id(1));
+			assert!(channels.is_empty());
+			assert!(members.is_empty());
+			assert_eq!(states.unwrap().len(), 1);
+
+			let v1_absent = br#"{"guild_id":"1","channels":[{"id":"2","last_message_id":"8"}],"members":[{"user":{"id":"9","username":"Synthetic"},"roles":[]}]}"#;
+			let envelope = passive_v1(v1_absent).unwrap();
+			assert!(envelope.permissions(Id(9)).unwrap().is_some());
+			let (guild, channels, states, members) = envelope.into_parts().unwrap();
+			assert_eq!(guild, Id(1));
+			assert_eq!(channels.len(), 1);
+			assert!(states.is_none());
+			assert_eq!(members.len(), 1);
 		}
 	}
 }

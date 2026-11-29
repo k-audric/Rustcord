@@ -1369,6 +1369,20 @@ impl ClientState {
 				user,
 				streaming,
 			} => {
+				for entry in &mut self.voice.roster {
+					if entry.channel == channel && entry.participant.user == user {
+						entry.participant.streaming = streaming;
+					}
+				}
+				if !streaming
+					&& self
+						.voice
+						.preview
+						.as_ref()
+						.is_some_and(|preview| preview.channel == channel && preview.user == user)
+				{
+					self.voice.preview = None;
+				}
 				// A stream key is the only live signal a private call gives for its participants.
 				if let Some(call) = &mut self.voice.active
 					&& call.channel == channel
@@ -3255,5 +3269,60 @@ mod tests {
 			Phase::Failed,
 			"evicting an unviewed guild must not fail an active call"
 		);
+
+		state.voice.roster.push(RosterEntry {
+			guild: Id(20),
+			channel: Id(200),
+			participant: Participant {
+				streaming: true,
+				..participant(100_033)
+			},
+			member: None,
+		});
+		if let Some(call) = &mut state.voice.active {
+			call.participants.push(Participant {
+				streaming: true,
+				..participant(100_033)
+			});
+			call.watching = Some(Id(100_033));
+		}
+		state.voice.preview = Some(StreamPreview {
+			guild: Id(20),
+			channel: Id(200),
+			user: Id(100_033),
+			request: 1,
+			loading: false,
+			url: Some("https://cdn.discordapp.com/example.jpg".into()),
+			error: None,
+		});
+		state.apply_voice(Event::ParticipantStream {
+			channel: Id(200),
+			user: Id(100_033),
+			streaming: false,
+		});
+		assert!(
+			!state
+				.voice
+				.roster
+				.iter()
+				.find(|entry| entry.participant.user == Id(100_033))
+				.unwrap()
+				.participant
+				.streaming
+		);
+		assert!(
+			!state
+				.voice
+				.active
+				.as_ref()
+				.unwrap()
+				.participants
+				.iter()
+				.find(|p| p.user == Id(100_033))
+				.unwrap()
+				.streaming
+		);
+		assert_eq!(state.voice.active.as_ref().unwrap().watching, None);
+		assert!(state.voice.preview.is_none());
 	}
 }

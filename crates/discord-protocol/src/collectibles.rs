@@ -43,6 +43,8 @@ pub struct DecorationDto {
 pub struct CollectiblesDto {
 	#[serde(default)]
 	nameplate: Option<Lenient<NameplateDto>>,
+	#[serde(default)]
+	profile_frame: Option<Lenient<FrameRefDto>>,
 }
 #[derive(Clone, Deserialize)]
 struct NameplateDto {
@@ -112,8 +114,8 @@ pub type NameStyleField = Option<Lenient<NameStyleDto>>;
 /// A style with at most four valid colours; anything else is dropped.
 pub fn name_style(field: NameStyleField) -> Option<model::NameStyle> {
 	let dto = Lenient::value(field)?;
-	let colors = dto.colors?;
-	if colors.is_empty() || colors.len() > model::NameStyle::MAX_COLORS {
+	let colors = dto.colors.unwrap_or_default();
+	if colors.len() > model::NameStyle::MAX_COLORS {
 		return None;
 	}
 	let style = model::NameStyle {
@@ -170,23 +172,80 @@ pub fn apply_member(
 }
 
 /// One entry of a profile's `collectibles` list.
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
+enum ExpiryDto {
+	Unix(u64),
+	Text(String),
+}
+impl ExpiryDto {
+	fn expired(&self, now: u64) -> bool {
+		match self {
+			Self::Unix(seconds) => *seconds <= now,
+			Self::Text(at) => {
+				time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339)
+					.is_ok_and(|at| at.unix_timestamp() <= now as i64)
+			}
+		}
+	}
+}
+fn expires_expired(expires_at: Option<Lenient<ExpiryDto>>, now: u64) -> bool {
+	Lenient::value(expires_at).is_some_and(|expiry| expiry.expired(now))
+}
+pub(crate) fn collectibles_frame(dto: &CollectiblesField, now: u64) -> Option<Id> {
+	let dto = match dto.as_deref()? {
+		Lenient::Value(dto) => dto,
+		Lenient::Invalid(_) => return None,
+	};
+	match dto.profile_frame.as_ref()? {
+		Lenient::Value(frame) if frame.sku_id.0 != 0 => {
+			let expired = matches!(
+				frame.expires_at.as_ref(),
+				Some(Lenient::Value(expiry)) if expiry.expired(now)
+			);
+			(!expired).then_some(frame.sku_id)
+		}
+		_ => None,
+	}
+}
+
 #[derive(Deserialize)]
 pub(crate) struct EquippedDto {
+	#[serde(alias = "id")]
 	sku_id: Id,
 	#[serde(rename = "type")]
 	kind: u8,
 	#[serde(default)]
-	expires_at: Option<Lenient<String>>,
+	expires_at: Option<Lenient<ExpiryDto>>,
 }
-/// Legacy `profile_effect` metadata; its id is used as the effect SKU.
+#[derive(Clone, Deserialize)]
+pub(crate) struct FrameRefDto {
+	#[serde(alias = "id")]
+	sku_id: Id,
+	#[serde(default)]
+	expires_at: Option<Lenient<ExpiryDto>>,
+}
 #[derive(Deserialize)]
 pub(crate) struct LegacyEffectDto {
+	#[serde(alias = "sku_id")]
 	id: Id,
 	#[serde(default)]
-	expires_at: Option<u64>,
+	expires_at: Option<Lenient<ExpiryDto>>,
+}
+#[derive(Deserialize)]
+pub(crate) struct ProfileCollectiblesMapDto {
+	#[serde(default)]
+	profile_effect: Option<Lenient<LegacyEffectDto>>,
+	#[serde(default)]
+	profile_frame: Option<Lenient<FrameRefDto>>,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum ProfileCollectiblesDto {
+	List(Vec<Lenient<EquippedDto>>),
+	Map(ProfileCollectiblesMapDto),
 }
 
-/// Effect and frame SKUs equipped on one profile layer.
 #[derive(Default)]
 pub(crate) struct Equipped {
 	pub effect: Option<Id>,
@@ -194,61 +253,95 @@ pub(crate) struct Equipped {
 }
 impl Equipped {
 	pub(crate) fn parse(
-		collectibles: Option<Lenient<Vec<Lenient<EquippedDto>>>>,
-		legacy: Option<Lenient<LegacyEffectDto>>,
+		collectibles: Option<Lenient<ProfileCollectiblesDto>>,
+		legacy_effect: Option<Lenient<LegacyEffectDto>>,
+		legacy_frame: Option<Lenient<FrameRefDto>>,
 	) -> Self {
 		let now = model::unix_now();
 		let mut equipped = Self::default();
-		for item in Lenient::value(collectibles)
-			.unwrap_or_default()
-			.into_iter()
-			.take(16)
-			.filter_map(|item| Lenient::value(Some(item)))
-		{
-			let expired = Lenient::value(item.expires_at).is_some_and(|at| {
-				time::OffsetDateTime::parse(&at, &time::format_description::well_known::Rfc3339)
-					.is_ok_and(|at| at.unix_timestamp() <= now as i64)
-			});
-			if item.sku_id.0 == 0 || expired {
-				continue;
+		let pick_effect = |target: &mut Option<Id>, effect: Option<Lenient<LegacyEffectDto>>| {
+			if target.is_none()
+				&& let Some(effect) = Lenient::value(effect)
+				&& effect.id.0 != 0
+				&& !expires_expired(effect.expires_at, now)
+			{
+				*target = Some(effect.id);
 			}
-			match item.kind {
-				PROFILE_EFFECT => equipped.effect = equipped.effect.or(Some(item.sku_id)),
-				PROFILE_FRAME => equipped.frame = equipped.frame.or(Some(item.sku_id)),
-				_ => {}
+		};
+		let pick_frame = |target: &mut Option<Id>, frame: Option<Lenient<FrameRefDto>>| {
+			if target.is_none()
+				&& let Some(frame) = Lenient::value(frame)
+				&& frame.sku_id.0 != 0
+				&& !expires_expired(frame.expires_at, now)
+			{
+				*target = Some(frame.sku_id);
 			}
+		};
+		match Lenient::value(collectibles) {
+			Some(ProfileCollectiblesDto::List(items)) => {
+				for item in items
+					.into_iter()
+					.take(16)
+					.filter_map(|item| Lenient::value(Some(item)))
+				{
+					if item.sku_id.0 == 0 || expires_expired(item.expires_at, now) {
+						continue;
+					}
+					match item.kind {
+						PROFILE_EFFECT => equipped.effect = equipped.effect.or(Some(item.sku_id)),
+						PROFILE_FRAME => equipped.frame = equipped.frame.or(Some(item.sku_id)),
+						_ => {}
+					}
+				}
+			}
+			Some(ProfileCollectiblesDto::Map(map)) => {
+				pick_effect(&mut equipped.effect, map.profile_effect);
+				pick_frame(&mut equipped.frame, map.profile_frame);
+			}
+			None => {}
 		}
-		if equipped.effect.is_none()
-			&& let Some(effect) = Lenient::value(legacy)
-			&& effect.id.0 != 0
-			&& unexpired(effect.expires_at, now)
-		{
-			equipped.effect = Some(effect.id);
-		}
+		pick_effect(&mut equipped.effect, legacy_effect);
+		pick_frame(&mut equipped.frame, legacy_frame);
 		equipped
 	}
 }
 
 #[derive(Deserialize)]
-struct ProductDto {
+struct SubProductDto {
+	#[serde(alias = "skuId")]
 	sku_id: Id,
-	#[serde(default)]
+	#[serde(default, deserialize_with = "crate::lossy::null_default")]
 	items: Vec<serde_json::Value>,
+}
+#[derive(Deserialize)]
+struct ProductDto {
+	#[serde(alias = "skuId")]
+	sku_id: Id,
+	#[serde(default, deserialize_with = "crate::lossy::null_default")]
+	items: Vec<serde_json::Value>,
+	#[serde(default, deserialize_with = "crate::lossy::null_default")]
+	variants: Vec<Lenient<SubProductDto>>,
+	#[serde(
+		default,
+		alias = "bundledProducts",
+		deserialize_with = "crate::lossy::null_default"
+	)]
+	bundled_products: Vec<Lenient<SubProductDto>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EffectDto {
 	#[serde(rename = "type")]
 	kind: u8,
-	#[serde(rename = "sku_id")]
+	#[serde(rename = "sku_id", alias = "skuId")]
 	sku_id: Id,
 	#[serde(default)]
 	title: Option<String>,
-	#[serde(default)]
+	#[serde(default, alias = "accessibility_label")]
 	accessibility_label: Option<String>,
-	#[serde(default)]
+	#[serde(default, alias = "reduced_motion_src")]
 	reduced_motion_src: Option<String>,
-	#[serde(default)]
+	#[serde(default, alias = "static_frame_src")]
 	static_frame_src: Option<String>,
 	effects: Vec<Lenient<EffectLayerDto>>,
 }
@@ -256,23 +349,39 @@ struct EffectDto {
 #[serde(rename_all = "camelCase")]
 struct EffectLayerDto {
 	src: String,
-	#[serde(default, rename = "loop")]
+	#[serde(
+		default,
+		rename = "loop",
+		deserialize_with = "crate::lossy::null_default"
+	)]
 	looping: bool,
 	#[serde(default)]
 	width: Option<u16>,
 	#[serde(default)]
 	height: Option<u16>,
-	#[serde(default)]
+	#[serde(default, deserialize_with = "crate::lossy::null_default")]
 	duration: u32,
-	#[serde(default)]
+	#[serde(default, deserialize_with = "crate::lossy::null_default")]
 	start: u32,
-	#[serde(default)]
+	#[serde(
+		default,
+		alias = "loop_delay",
+		deserialize_with = "crate::lossy::null_default"
+	)]
 	loop_delay: u32,
 	#[serde(default)]
 	position: Option<PositionDto>,
-	#[serde(default)]
+	#[serde(
+		default,
+		alias = "z_index",
+		deserialize_with = "crate::lossy::null_default"
+	)]
 	z_index: i32,
-	#[serde(default)]
+	#[serde(
+		default,
+		alias = "randomized_sources",
+		deserialize_with = "crate::lossy::null_default"
+	)]
 	randomized_sources: Vec<Lenient<SourceDto>>,
 }
 #[derive(Deserialize)]
@@ -288,28 +397,42 @@ struct SourceDto {
 struct FrameDto {
 	#[serde(rename = "type")]
 	kind: u8,
-	sku_id: Id,
+	#[serde(default, alias = "skuId")]
+	sku_id: Option<Id>,
 	#[serde(default)]
 	label: Option<String>,
 	layers: Vec<Lenient<FrameLayerDto>>,
-	#[serde(default)]
+	#[serde(default, alias = "innerWidth")]
 	inner_width: Option<u32>,
-	#[serde(default)]
+	#[serde(
+		default,
+		alias = "overflowTop",
+		deserialize_with = "crate::lossy::null_default"
+	)]
 	overflow_top: u32,
-	#[serde(default)]
+	#[serde(
+		default,
+		alias = "overflowBottom",
+		deserialize_with = "crate::lossy::null_default"
+	)]
 	overflow_bottom: u32,
-	#[serde(default)]
+	#[serde(
+		default,
+		alias = "overflowHorizontal",
+		deserialize_with = "crate::lossy::null_default"
+	)]
 	overflow_horizontal: u32,
 }
 #[derive(Deserialize)]
 struct FrameLayerDto {
+	#[serde(alias = "asset_id", alias = "assetId")]
 	id: Id,
 	#[serde(rename = "type")]
 	kind: String,
 	order: String,
 	#[serde(default)]
 	anchor: Option<String>,
-	#[serde(default)]
+	#[serde(default, deserialize_with = "crate::lossy::null_default")]
 	responsive: bool,
 }
 
@@ -317,28 +440,48 @@ fn product_item<T: serde::de::DeserializeOwned>(
 	bytes: &[u8],
 	sku: Id,
 	kind: u8,
-	matches: impl Fn(&T) -> Option<(u8, Id)>,
-) -> Result<T, DecodeError> {
+	matches: impl Fn(&T, Id) -> Option<(u8, Id)>,
+) -> Result<(T, Id), DecodeError> {
 	if bytes.len() > MAX_PRODUCT_WIRE {
 		return Err(DecodeError);
 	}
 	let product: ProductDto = crate::decode(bytes)?;
-	if product.sku_id != sku {
+	let sub_products: Vec<SubProductDto> = product
+		.variants
+		.into_iter()
+		.take(16)
+		.chain(product.bundled_products.into_iter().take(16))
+		.filter_map(|sub| Lenient::value(Some(sub)))
+		.collect();
+	if product.sku_id != sku && !sub_products.iter().any(|sub| sub.sku_id == sku) {
 		return Err(DecodeError);
 	}
+	let product_sku = product.sku_id;
 	product
 		.items
 		.into_iter()
-		.take(8)
-		.filter_map(|item| serde_json::from_value::<T>(item).ok())
-		.find(|item| matches(item) == Some((kind, sku)))
+		.take(16)
+		.map(|item| (product_sku, item))
+		.chain(sub_products.into_iter().flat_map(|sub| {
+			let sub_sku = sub.sku_id;
+			sub.items
+				.into_iter()
+				.take(16)
+				.map(move |item| (sub_sku, item))
+		}))
+		.filter_map(|(owner, item)| {
+			serde_json::from_value::<T>(item)
+				.ok()
+				.map(|item| (item, owner))
+		})
+		.find(|(item, owner)| matches(item, *owner) == Some((kind, sku)))
 		.ok_or(DecodeError)
 }
 
 /// The profile effect sold as `sku`. Randomized layer sources are resolved once here, sharing
 /// one random index as the official client does.
 pub fn decode_effect(bytes: &[u8], sku: Id) -> Result<ProfileEffect, DecodeError> {
-	let dto: EffectDto = product_item(bytes, sku, PROFILE_EFFECT, |item: &EffectDto| {
+	let (dto, _) = product_item::<EffectDto>(bytes, sku, PROFILE_EFFECT, |item, _| {
 		Some((item.kind, item.sku_id))
 	})?;
 	let layers: Vec<EffectLayerDto> = dto
@@ -409,26 +552,30 @@ pub fn decode_effect(bytes: &[u8], sku: Id) -> Result<ProfileEffect, DecodeError
 
 /// The profile frame sold as `sku`. Unknown layer types, orders or anchors drop that layer.
 pub fn decode_frame(bytes: &[u8], sku: Id) -> Result<ProfileFrame, DecodeError> {
-	let dto: FrameDto = product_item(bytes, sku, PROFILE_FRAME, |item: &FrameDto| {
-		Some((item.kind, item.sku_id))
+	let (dto, owner) = product_item::<FrameDto>(bytes, sku, PROFILE_FRAME, |item, owner| {
+		Some((item.kind, item.sku_id.unwrap_or(owner)))
 	})?;
 	let layers: Vec<FrameLayer> = dto
 		.layers
 		.into_iter()
 		.filter_map(|layer| Lenient::value(Some(layer)))
 		.filter_map(|layer| {
-			let kind = match layer.kind.as_str() {
+			let kind = match layer.kind.trim().to_ascii_lowercase().as_str() {
 				"staple" => FrameLayerKind::Staple,
 				"rail" => FrameLayerKind::Rail,
 				"border" => FrameLayerKind::Border,
 				_ => return None,
 			};
-			let front = match layer.order.as_str() {
+			let front = match layer.order.trim().to_ascii_lowercase().as_str() {
 				"front" => true,
 				"back" => false,
 				_ => return None,
 			};
-			let anchor = match layer.anchor.as_deref() {
+			let anchor = layer
+				.anchor
+				.as_deref()
+				.map(|anchor| anchor.trim().to_ascii_lowercase());
+			let anchor = match anchor.as_deref() {
 				Some("top") => FrameAnchor::Top,
 				Some("bottom") => FrameAnchor::Bottom,
 				Some("center") | None => FrameAnchor::Center,
@@ -447,7 +594,7 @@ pub fn decode_frame(bytes: &[u8], sku: Id) -> Result<ProfileFrame, DecodeError> 
 		.take(model::MAX_FRAME_LAYERS)
 		.collect();
 	let frame = ProfileFrame {
-		sku,
+		sku: dto.sku_id.unwrap_or(owner),
 		label: label(dto.label),
 		// Defaults observed in the official client when the catalog omits dimensions.
 		inner_width: dto.inner_width.filter(|width| *width > 0).unwrap_or(1200),
@@ -490,10 +637,28 @@ mod tests {
 			(member.effect, member.colors.as_slice()),
 			(model::NameEffect::Neon, &[0x00ff00][..])
 		);
+		let font_only = name_style(
+			serde_json::from_value(serde_json::json!({"font_id": 8, "effect_id": 1, "colors": []}))
+				.ok(),
+		)
+		.unwrap();
+		assert_eq!(font_only.font, 8);
+		assert!(font_only.colors.is_empty());
+		let omitted_colors =
+			name_style(serde_json::from_value(serde_json::json!({"font_id": 14})).ok()).unwrap();
+		assert_eq!(omitted_colors.font, 14);
+		assert!(omitted_colors.colors.is_empty());
+		let five_colors = name_style(
+			serde_json::from_value(serde_json::json!({"effect_id": 7, "colors": [1, 2, 3, 4, 5]}))
+				.ok(),
+		)
+		.unwrap();
+		assert_eq!(five_colors.colors, [1, 2, 3, 4, 5]);
 		for bad in [
+			serde_json::json!({"font_id": 11, "effect_id": 2, "colors": []}),
 			serde_json::json!({"effect_id": 2, "colors": []}),
 			serde_json::json!({"effect_id": 2, "colors": [16777216]}),
-			serde_json::json!({"effect_id": 2, "colors": [1, 2, 3, 4, 5]}),
+			serde_json::json!({"effect_id": 2, "colors": [1, 2, 3, 4, 5, 6]}),
 			serde_json::json!("not a style"),
 		] {
 			assert!(name_style(serde_json::from_value(bad).ok()).is_none());
@@ -629,6 +794,46 @@ mod tests {
 		assert_eq!(frame.layers[0].key(Id(30)), "frame-30-31");
 		let [top, bottom, side] = frame.overflow(300.0);
 		assert_eq!((top, bottom, side), (76.0, 53.0, 14.0));
+		let effect_nulls = json!({"sku_id":"20","type":1,"items":[{"type":1,"sku_id":"20","effects":[
+			{"src":format!("https://cdn.discordapp.com/assets/content/{HASH}"),"loop":null,"duration":2573,"start":null,"loopDelay":null,"zIndex":null,"randomizedSources":null}
+		]}]});
+		let effect_nulls = decode_effect(effect_nulls.to_string().as_bytes(), Id(20)).unwrap();
+		assert_eq!(effect_nulls.layers.len(), 1);
+		assert!(!effect_nulls.layers[0].looping && effect_nulls.layers[0].loop_delay_ms == 0);
+
+		let frame_variant = json!({"sku_id":"29","type":2000,"items":null,"variants":[{"sku_id":"30","items":[{"type":3,"skuId":"30",
+			"layers":[{"id":"31","type":"STAPLE","order":"FRONT","anchor":"TOP","responsive":null}],
+			"innerWidth":null,"overflowTop":null,"overflowBottom":212,"overflowHorizontal":null}]}]});
+		let frame_variant = decode_frame(frame_variant.to_string().as_bytes(), Id(30)).unwrap();
+		assert_eq!(frame_variant.inner_width, 1200);
+		assert_eq!(frame_variant.overflow_bottom, 212);
+		assert_eq!(frame_variant.layers[0].kind, FrameLayerKind::Staple);
+		assert!(frame_variant.layers[0].front);
+		assert_eq!(frame_variant.layers[0].anchor, FrameAnchor::Top);
+
+		let snake_effect = json!({"sku_id":"22","type":1,"items":[{"type":1,"sku_id":"22",
+			"accessibility_label":"Glow",
+			"static_frame_src":format!("https://cdn.discordapp.com/assets/content/{HASH}"),
+			"effects":[{"src":format!("https://cdn.discordapp.com/assets/content/{HASH}"),"duration":1000,"loop_delay":500,"z_index":3,"randomized_sources":[]}]
+		}]});
+		let snake_effect = decode_effect(snake_effect.to_string().as_bytes(), Id(22)).unwrap();
+		assert_eq!(snake_effect.label, "Glow");
+		assert!(snake_effect.still.is_some());
+		assert_eq!(
+			(
+				snake_effect.layers[0].loop_delay_ms,
+				snake_effect.layers[0].z
+			),
+			(500, 3)
+		);
+
+		let inherited_frame = json!({"sku_id":"39","type":3,"items":[{"type":3,
+			"layers":[{"asset_id":"41","type":"staple","order":"front","anchor":"bottom"}]
+		}]});
+		let inherited_frame = decode_frame(inherited_frame.to_string().as_bytes(), Id(39)).unwrap();
+		assert_eq!(inherited_frame.sku, Id(39));
+		assert_eq!(inherited_frame.layers[0].id, Id(41));
+
 		assert!(decode_frame(frame_json_without_layers().as_bytes(), Id(30)).is_err());
 	}
 
@@ -647,18 +852,30 @@ mod tests {
 			]))
 			.ok(),
 			serde_json::from_value(json!({"id":"9"})).ok(),
+			None,
 		);
 		assert_eq!(
 			(equipped.effect, equipped.frame),
 			(Some(Id(5)), Some(Id(7)))
 		);
+		let mapped = Equipped::parse(
+			serde_json::from_value(json!({
+				"profile_effect":{"sku_id":"15","expires_at":null},
+				"profile_frame":{"sku_id":"17","expires_at":null}
+			}))
+			.ok(),
+			None,
+			None,
+		);
+		assert_eq!((mapped.effect, mapped.frame), (Some(Id(15)), Some(Id(17))));
 		let legacy = Equipped::parse(
 			None,
 			serde_json::from_value(json!({"id":"9","expires_at":null})).ok(),
+			serde_json::from_value(json!({"sku_id":"11"})).ok(),
 		);
-		assert_eq!(legacy.effect, Some(Id(9)));
+		assert_eq!((legacy.effect, legacy.frame), (Some(Id(9)), Some(Id(11))));
 		assert!(
-			Equipped::parse(serde_json::from_value(json!("x")).ok(), None)
+			Equipped::parse(serde_json::from_value(json!("x")).ok(), None, None)
 				.frame
 				.is_none()
 		);
