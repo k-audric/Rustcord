@@ -81,7 +81,7 @@ body:
     id: version
     attributes:
       label: Rustcord Version / Commit
-      placeholder: "e.g. 1.0.0"
+      placeholder: "e.g. 1.0.1 or nightly"
     validations:
       required: true
 

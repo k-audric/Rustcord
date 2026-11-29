@@ -13,7 +13,8 @@
   <a href="#highlights"><strong>Highlights</strong></a> &nbsp;•&nbsp;
   <a href="#quick-start"><strong>Quick Start</strong></a> &nbsp;•&nbsp;
   <a href="#feature-matrix"><strong>Features</strong></a> &nbsp;•&nbsp;
-  <a href="#architecture-overview"><strong>Architecture</strong></a>
+  <a href="#architecture-overview"><strong>Architecture</strong></a> &nbsp;•&nbsp;
+  <a href="#contributing"><strong>Contributing</strong></a>
 </p>
 
 <p align="center">
@@ -43,7 +44,7 @@ Prebuilt releases target **Windows** and native **Linux** distributions via GitH
 
 ### Release Channels & Updates
 
-- **Stable & Nightly channels:** Release builds default to **Stable** (`v1.0.0`). You can switch to **Nightly** prereleases (published automatically when new commits land on `main`) in **Settings → Updates**.
+- **Stable & Nightly channels:** Release builds default to **Stable** (`vX.Y.Z`). You can switch to **Nightly** prereleases (published automatically when new commits land on `main`) in **Settings → Updates**.
 - **Windows:** Checks GitHub Releases in-app, downloads the release archive verified against `SHA256SUMS.txt`, and installs on restart.
 - **Linux:** Checks GitHub Releases in-app, shows release notes when a newer build is available, and links to GitHub Releases for the updated native package.
 
@@ -231,6 +232,17 @@ For full details, review the [Storage Policy](docs/storage-policy.md), [Threat M
 - [Theme API Specification](docs/theme-api.md)
 
 </details>
+
+---
+
+## Contributing
+
+Contributions, bug reports, and feature ideas are welcome:
+
+- **Bug Reports:** [Open a bug report](https://github.com/k-audric/Rustcord/issues/new?template=bug_report.yml) (use **Settings → Updates → Copy issue diagnostics** for quick version and OS details).
+- **Feature Requests:** [Suggest a feature or enhancement](https://github.com/k-audric/Rustcord/issues/new?template=feature_request.yml).
+- **Pull Requests:** Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR so changes follow the workspace checks and storage/protocol boundaries.
+- **Conduct & Security:** Participation is governed by our [Code of Conduct](CODE_OF_CONDUCT.md); report security vulnerabilities privately via [SECURITY.md](SECURITY.md).
 
 ---
 
