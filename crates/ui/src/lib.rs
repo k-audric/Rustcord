@@ -34,6 +34,7 @@ mod channel_welcome_tests;
 mod command_palette;
 mod components;
 mod composer_text;
+mod context_menu;
 mod events;
 #[cfg(any(test, all(debug_assertions, feature = "demo")))]
 mod recovery_demo;
@@ -585,6 +586,7 @@ pub struct MessagingUi {
 	watch_request: Option<Option<Id>>,
 	ring_request: Option<(Id, u64, Id, bool)>,
 	voice_moderation: Option<(Id, Id, Id, model::server_admin::VoiceChange)>,
+	voice_self_toggle: Option<bool>,
 	stream_preview_open: Option<((Id, Id, Id), u64)>,
 	stream_preview_hover: Option<((Id, Id, Id), egui::Rect)>,
 	stream_preview_request: Option<(Id, Id, Id)>,
@@ -7797,6 +7799,7 @@ impl MessagingUi {
 		commands: &mut Vec<Command>,
 		message_fill: Option<(egui::layers::ShapeIdx, f32)>,
 	) {
+		self.emoji_picker.clear_trigger_rect();
 		let ctx = ui.ctx().clone();
 		let colors = design::palette(ui);
 		let background = design::window_palette(ui);
@@ -7900,6 +7903,9 @@ impl MessagingUi {
 					})
 					.unwrap_or_default();
 				self.timeline.quick_reactions = Some(self.reaction_picker.quick_reactions(state));
+				self.reaction_picker.hide_nitro_emojis = self.hide_nitro_emojis;
+				self.timeline.reaction_menu_emojis =
+					self.reaction_picker.reaction_menu_emojis(state);
 				design::with_chat_font_scale(
 					ui,
 					self.reading_preferences.chat_font_percent,
@@ -7985,8 +7991,21 @@ impl MessagingUi {
 					self.extensions
 						.invoke_message(action, text, target, state, ui.ctx());
 				}
-				if let Some((message, anchor, trigger)) = self.timeline.reaction_picker.take() {
+				if let Some((message, anchor, trigger, use_composer_anchor)) =
+					self.timeline.reaction_picker.take()
+				{
 					self.emoji_picker.dismiss(state, commands);
+					let anchor = if use_composer_anchor {
+						let chat = ui.max_rect();
+						self.emoji_picker.trigger_rect().unwrap_or_else(|| {
+							egui::Rect::from_min_size(
+								egui::pos2(chat.right() - 44.0, chat.bottom() - 44.0),
+								egui::vec2(28.0, 28.0),
+							)
+						})
+					} else {
+						anchor
+					};
 					self.reaction_picker
 						.open_reaction(state, message, anchor, trigger);
 				}
@@ -8437,6 +8456,9 @@ impl MessagingUi {
 		if let Some(text) = self.timeline.quick_reaction_used.take() {
 			self.reaction_picker.record(state, text, true);
 		}
+		if let Some(emoji) = self.timeline.menu_reaction_used.take() {
+			self.reaction_picker.record_reaction_emoji(state, &emoji);
+		}
 		if let Some((message, emoji)) = self.timeline.reaction.take() {
 			if let Some(emoji) = emoji {
 				if let Some(command) = state.prepare_reaction(message, emoji) {
@@ -8646,6 +8668,12 @@ impl MessagingUi {
 		select::show_menu(&ctx);
 		self.show_call_switch(&ctx, state, &mut commands);
 		self.apply_ring_request(state, &mut commands);
+		if let Some(deafen) = self.voice_self_toggle.take() {
+			let (muted, deafened) = self.toggle_voice(deafen);
+			if let Some(command) = state.set_call_mute(muted, deafened) {
+				commands.push(command);
+			}
+		}
 		if let Some((guild, channel, user, change)) = self.voice_moderation.take()
 			&& let Some(command) = state.request_server_admin(
 				guild,

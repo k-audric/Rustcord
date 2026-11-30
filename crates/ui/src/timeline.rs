@@ -103,15 +103,17 @@ pub struct TimelineView {
 	/// The unread banner asked to acknowledge this channel up to its latest message.
 	pub(super) mark_channel_read: Option<Id>,
 	unread_banner_shown: bool,
-	pub(super) reaction_picker: Option<(Id, egui::Rect, egui::Id)>,
+	pub(super) reaction_picker: Option<(Id, egui::Rect, egui::Id, bool)>,
 	pub(super) reaction: Option<(Id, Option<model::ReactionEmoji>)>,
 	pub(super) reaction_users: Option<(Id, model::ReactionEmoji, bool)>,
 	/// Hover-bar reactions, most used first; `None` uses the defaults.
 	pub(super) quick_reactions: Option<[&'static str; 3]>,
+	pub(super) reaction_menu_emojis: Vec<crate::emoji_picker::ReactionMenuEmoji>,
 	/// Explicit preset for the double-click gesture; `None` disables it.
 	pub(super) double_click_reaction: Option<&'static str>,
 	/// A quick reaction the reader added this frame, for the usage ranking.
 	pub(super) quick_reaction_used: Option<&'static str>,
+	pub(super) menu_reaction_used: Option<model::ReactionEmoji>,
 	/// Requested pin change: channel, message, pinned.
 	pub(super) pin_request: Option<(Id, Id, bool)>,
 	/// Requested new thread: parent channel and the message that starts it.
@@ -1652,14 +1654,23 @@ fn quick_reaction(
 		id: None,
 		name: Some(text.to_owned()),
 	};
+	let (reacted, enabled) = menu_reaction_state(state, message, &emoji);
+	(emoji, reacted, enabled)
+}
+
+fn menu_reaction_state(
+	state: &State,
+	message: &Message,
+	emoji: &model::ReactionEmoji,
+) -> (bool, bool) {
 	let reactions = state.reactions.display(message);
 	let reacted = reactions
-		.and_then(|items| items.iter().find(|r| r.emoji.same(&emoji)))
+		.and_then(|items| items.iter().find(|r| r.emoji.same(emoji)))
 		.is_some_and(|r| r.me);
 	let enabled = reactions.is_some()
 		&& !state.reactions.busy()
-		&& state.can_react(message.id, Some(&emoji), !reacted);
-	(emoji, reacted, enabled)
+		&& state.can_react(message.id, Some(emoji), !reacted);
+	(reacted, enabled)
 }
 fn action_button(ui: &mut egui::Ui, icon: crate::icons::Icon, label: &str) -> egui::Response {
 	crate::icons::button_immediate(ui, icon, 28.0, label)
@@ -1893,25 +1904,32 @@ enum DeletedLocalAction {
 fn deleted_message_actions(popup: egui::Popup<'_>, action: &mut Option<DeletedLocalAction>) {
 	popup.show(|ui| {
 		crate::design::fade_popout(ui);
-		ui.set_min_width(160.0);
-		if ui
-			.button(crate::i18n::translate(
-				"timeline-deleted-message-actions-toggle-deleted-highlight",
-			))
+		crate::context_menu::scroll_body(ui, 212.0, |ui| {
+			if crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(crate::icons::Icon::EyeSlash),
+				&crate::i18n::translate(
+					"timeline-deleted-message-actions-toggle-deleted-highlight",
+				),
+				false,
+			)
 			.clicked()
-		{
-			*action = Some(DeletedLocalAction::ToggleHighlight);
-			ui.close();
-		}
-		if ui
-			.button(crate::i18n::translate(
-				"timeline-deleted-message-actions-remove-message",
-			))
+			{
+				*action = Some(DeletedLocalAction::ToggleHighlight);
+				ui.close();
+			}
+			if crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(crate::icons::Icon::Trash),
+				&crate::i18n::translate("timeline-deleted-message-actions-remove-message"),
+				true,
+			)
 			.clicked()
-		{
-			*action = Some(DeletedLocalAction::Remove);
-			ui.close();
-		}
+			{
+				*action = Some(DeletedLocalAction::Remove);
+				ui.close();
+			}
+		});
 	});
 }
 /// Whether the first paragraph's first strong character reads right to left (bidi P2).
@@ -1921,6 +1939,148 @@ fn starts_rtl(text: &str) -> bool {
 		.map(unicode_bidi::bidi_class)
 		.find(|class| matches!(class, L | R | AL | B))
 		.is_some_and(|class| matches!(class, R | AL))
+}
+
+struct MenuReactions<'a> {
+	can_react: bool,
+	busy: bool,
+	anchor: (egui::Rect, egui::Id),
+	items: Vec<(crate::emoji_picker::ReactionMenuEmoji, bool, bool)>,
+	avatars: Option<&'a mut crate::avatars::Avatars>,
+	demo: bool,
+	chosen: &'a mut Option<model::ReactionEmoji>,
+	used_emoji: &'a mut Option<model::ReactionEmoji>,
+	picker: &'a mut Option<(Id, egui::Rect, egui::Id, bool)>,
+}
+
+fn default_reaction_menu_emojis() -> Vec<crate::emoji_picker::ReactionMenuEmoji> {
+	[
+		("😭", ":sob:"),
+		("👍", ":thumbsup:"),
+		("❤️", ":heart:"),
+		("😂", ":joy:"),
+	]
+	.into_iter()
+	.map(|(text, shortcode)| crate::emoji_picker::ReactionMenuEmoji {
+		emoji: model::ReactionEmoji {
+			id: None,
+			name: Some(text.to_owned()),
+		},
+		shortcode: shortcode.to_owned(),
+		unicode: Some(text),
+	})
+	.collect()
+}
+
+fn paint_reaction_emoji(
+	ui: &egui::Ui,
+	rect: egui::Rect,
+	avatars: &mut Option<&mut crate::avatars::Avatars>,
+	demo: bool,
+	item: &crate::emoji_picker::ReactionMenuEmoji,
+	tint: egui::Color32,
+) {
+	let size = rect.width();
+	if let Some(id) = item.emoji.id {
+		let image = avatars
+			.as_deref_mut()
+			.and_then(|avatars| avatars.custom_image(ui.ctx(), id, size, demo))
+			.unwrap_or_else(|| crate::emoji::blank(ui.ctx(), size));
+		image.tint(tint).paint_at(ui, rect);
+		return;
+	}
+	if let Some(text) = item.unicode.or(item.emoji.name.as_deref()) {
+		if let Some(image) = crate::emoji::image(ui.ctx(), text, size) {
+			image.tint(tint).paint_at(ui, rect);
+		} else {
+			ui.painter().text(
+				rect.center(),
+				egui::Align2::CENTER_CENTER,
+				text,
+				egui::FontId::proportional((size * 0.8).max(12.0)),
+				crate::design::palette(ui)
+					.text_strong
+					.gamma_multiply(tint.a() as f32 / 255.0),
+			);
+		}
+	}
+}
+
+fn menu_quick_reactions(ui: &mut egui::Ui, reactions: &mut MenuReactions<'_>) {
+	let colors = crate::design::palette(ui);
+	ui.horizontal(|ui| {
+		ui.spacing_mut().item_spacing.x = 4.0;
+		let tile_w = ((ui.available_width() - 12.0) / 4.0).max(32.0);
+		for (index, (item, reacted, enabled)) in reactions.items.iter().take(4).enumerate() {
+			let can = !reactions.busy && *enabled;
+			let (response, pressed_reaction) = ui
+				.push_id(("menu-quick-reaction", index), |ui| {
+					ui.add_enabled_ui(can, |ui| {
+						let (rect, response) =
+							ui.allocate_exact_size(egui::vec2(tile_w, 34.0), egui::Sense::click());
+						let hot = can && (response.hovered() || response.has_focus());
+						if *reacted {
+							ui.painter()
+								.rect_filled(rect, 6.0, colors.accent.gamma_multiply(0.22));
+							ui.painter().rect_stroke(
+								rect,
+								6.0,
+								egui::Stroke::new(1.0, colors.accent),
+								egui::StrokeKind::Inside,
+							);
+						} else if hot {
+							ui.painter().rect_filled(rect, 6.0, colors.hover);
+						} else {
+							ui.painter()
+								.rect_filled(rect, 6.0, colors.hover.gamma_multiply(0.55));
+						}
+						if response.has_focus() {
+							crate::design::paint_focus_ring(ui, rect, 6);
+						}
+						let tint = if can {
+							egui::Color32::WHITE
+						} else {
+							egui::Color32::WHITE.gamma_multiply(0.4)
+						};
+						let target =
+							egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(20.0));
+						paint_reaction_emoji(
+							ui,
+							target,
+							&mut reactions.avatars,
+							reactions.demo,
+							item,
+							tint,
+						);
+						response.widget_info(|| {
+							egui::WidgetInfo::selected(
+								egui::Role::Button,
+								can,
+								*reacted,
+								&item.shortcode,
+							)
+						});
+						let response = if can {
+							response.on_hover_cursor(egui::CursorIcon::PointingHand)
+						} else {
+							response
+						};
+						let clicked = can && response.clicked();
+						(response, clicked)
+					})
+					.inner
+				})
+				.inner;
+			let _ = response;
+			if pressed_reaction {
+				*reactions.chosen = Some(item.emoji.clone());
+				if !*reacted {
+					*reactions.used_emoji = Some(item.emoji.clone());
+				}
+				ui.close();
+			}
+		}
+	});
 }
 
 /// Fills a message's action menu, including plugin message actions, and records the chosen
@@ -1962,7 +2122,11 @@ fn message_actions(
 		Option<&State>,
 		&mut Option<model::bookmarks::Bookmark>,
 	),
+	reactions: Option<MenuReactions<'_>>,
 ) {
+	use crate::context_menu::{self, Leading};
+	use crate::icons::Icon;
+
 	let (mark_read, mark_unread, reply) = selection;
 	let (editing, edit_started) = editing;
 	let (own, can_reply, can_edit, can_delete) = actions;
@@ -1972,244 +2136,447 @@ fn message_actions(
 		bookmark;
 	popup.show(|ui| {
 		crate::design::fade_popout(ui);
-		ui.set_min_width(160.0);
-		if !extension_actions.is_empty() {
-			ui.menu_button(
-				crate::i18n::translate("timeline-message-actions-extensions"),
-				|ui| {
-					for action in extension_actions {
-						if ui.button(&action.label).clicked() {
-							*extension_request = Some((
-								action.clone(),
-								message.display_text().into_owned(),
-								crate::extensions_ui::MessageTarget {
-									channel: message.channel,
-									message: message.id,
-									author: message.author.id,
-								},
-							));
+		context_menu::scroll_body(ui, 212.0, |ui| {
+			let colors = crate::design::palette(ui);
+			if let Some(mut reactions) = reactions {
+				if reactions.can_react {
+					menu_quick_reactions(ui, &mut reactions);
+					ui.add_space(2.0);
+				}
+				let add_enabled = reactions.can_react && !reactions.busy;
+				let add_label = crate::i18n::translate_if_key("Add Reaction");
+				ui.add_enabled_ui(add_enabled, |ui| {
+					context_menu::submenu(ui, Leading::Icon(Icon::Smile), &add_label, |ui| {
+						let MenuReactions {
+							busy,
+							anchor,
+							items,
+							mut avatars,
+							demo,
+							chosen,
+							used_emoji,
+							picker,
+							..
+						} = reactions;
+						ui.set_width(196.0);
+						ui.spacing_mut().item_spacing.y = 2.0;
+						egui::ScrollArea::vertical()
+							.max_height(280.0)
+							.min_scrolled_height(280.0)
+							.auto_shrink([false, true])
+							.show(ui, |ui| {
+								ui.spacing_mut().item_spacing.y = 2.0;
+								for (index, (item, reacted, enabled)) in items.iter().enumerate() {
+									let can = !busy && *enabled;
+									let row_clicked = ui
+										.push_id(("menu-reaction-row", index), |ui| {
+											ui.add_enabled_ui(can, |ui| {
+												let width = ui.available_width().max(120.0);
+												let (rect, response) = ui.allocate_exact_size(
+													egui::vec2(width, 32.0),
+													egui::Sense::click(),
+												);
+												let hot = can
+													&& (response.hovered() || response.has_focus());
+												if hot {
+													ui.painter().rect_filled(
+														rect,
+														6.0,
+														colors.hover,
+													);
+												} else if *reacted {
+													ui.painter().rect_filled(
+														rect,
+														6.0,
+														colors.accent.gamma_multiply(0.16),
+													);
+												}
+												if response.has_focus() {
+													crate::design::paint_focus_ring(ui, rect, 6);
+												}
+												let tint = if can {
+													egui::Color32::WHITE
+												} else {
+													egui::Color32::WHITE.gamma_multiply(0.4)
+												};
+												let icon_rect = egui::Rect::from_center_size(
+													egui::pos2(rect.left() + 18.0, rect.center().y),
+													egui::Vec2::splat(20.0),
+												);
+												paint_reaction_emoji(
+													ui,
+													icon_rect,
+													&mut avatars,
+													demo,
+													item,
+													tint,
+												);
+												let fg = if can {
+													colors.text_strong
+												} else {
+													colors.text_strong.gamma_multiply(0.5)
+												};
+												let max_w =
+													(rect.right() - (rect.left() + 44.0)).max(40.0);
+												let mut job =
+													egui::text::LayoutJob::simple_singleline(
+														item.shortcode.clone(),
+														egui::FontId::new(
+															13.5,
+															crate::design::medium_family(ui.ctx()),
+														),
+														fg,
+													);
+												job.wrap.max_width = max_w;
+												job.wrap.max_rows = 1;
+												job.wrap.break_anywhere = true;
+												let galley = ui.painter().layout_job(job);
+												let text_pos = egui::pos2(
+													rect.left() + 36.0,
+													rect.center().y - galley.size().y * 0.5,
+												);
+												ui.painter().galley(text_pos, galley, fg);
+												response.widget_info(|| {
+													egui::WidgetInfo::selected(
+														egui::Role::Button,
+														can,
+														*reacted,
+														&item.shortcode,
+													)
+												});
+												let response = if can {
+													response.on_hover_cursor(
+														egui::CursorIcon::PointingHand,
+													)
+												} else {
+													response
+												};
+												can && response.clicked()
+											})
+											.inner
+										})
+										.inner;
+									if row_clicked {
+										*chosen = Some(item.emoji.clone());
+										if !*reacted {
+											*used_emoji = Some(item.emoji.clone());
+										}
+										ui.close();
+									}
+								}
+							});
+						context_menu::separator(ui);
+						if context_menu::action(
+							ui,
+							Leading::Icon(Icon::Smile),
+							&crate::i18n::translate_if_key("View More"),
+							false,
+						)
+						.clicked()
+						{
+							*picker = Some((message.id, anchor.0, anchor.1, true));
+							ui.close();
+						}
+					});
+				});
+				context_menu::separator(ui);
+			}
+
+			let reply_clicked = ui
+				.add_enabled_ui(can_reply, |ui| {
+					context_menu::action(
+						ui,
+						Leading::Icon(Icon::Reply),
+						&crate::i18n::translate("timeline-message-actions-reply"),
+						false,
+					)
+				})
+				.inner
+				.clicked();
+			if can_reply && reply_clicked {
+				*reply = Some(message.id);
+				ui.close();
+			}
+			let forward_clicked = ui
+				.add_enabled_ui(forward.0, |ui| {
+					context_menu::action(
+						ui,
+						Leading::Icon(Icon::Forward),
+						&crate::i18n::translate("timeline-message-actions-forward"),
+						false,
+					)
+				})
+				.inner
+				.clicked();
+			if forward.0 && forward_clicked {
+				*forward.1 = Some(message.id);
+				ui.close();
+			}
+			if can_thread
+				&& context_menu::action(
+					ui,
+					Leading::Icon(Icon::Thread),
+					&crate::i18n::translate("timeline-message-actions-create-thread"),
+					false,
+				)
+				.clicked()
+			{
+				*thread_request = Some((message.channel, message.id));
+				ui.close();
+			}
+
+			context_menu::separator(ui);
+			if own {
+				let edit_clicked = ui
+					.add_enabled_ui(can_edit, |ui| {
+						context_menu::action(
+							ui,
+							Leading::Icon(Icon::Pencil),
+							&crate::i18n::translate("timeline-message-actions-edit-message"),
+							false,
+						)
+					})
+					.inner
+					.clicked();
+				if can_edit && edit_clicked {
+					*editing = Some((message.channel, message.id, message.content.clone()));
+					*edit_started = true;
+					ui.close();
+				}
+			}
+			let pin_clicked = ui
+				.add_enabled_ui(can_pin, |ui| {
+					context_menu::action(
+						ui,
+						Leading::Icon(Icon::Pin),
+						&crate::i18n::translate_if_key(if pinned {
+							"timeline-message-actions-unpin-message"
+						} else {
+							"timeline-message-actions-pin-message"
+						}),
+						false,
+					)
+				})
+				.inner
+				.clicked();
+			if can_pin && pin_clicked {
+				*pin_request = Some((message.channel, message.id, !pinned));
+				ui.close();
+			}
+			if crate::select::has_selection(ui.ctx())
+				&& context_menu::action(
+					ui,
+					Leading::Icon(Icon::Copy),
+					&crate::i18n::translate("timeline-message-actions-copy"),
+					false,
+				)
+				.clicked()
+			{
+				crate::select::request_copy(ui.ctx());
+				ui.close();
+			}
+			if context_menu::action(
+				ui,
+				Leading::Icon(Icon::Copy),
+				&crate::i18n::translate("message-menu-copy"),
+				false,
+			)
+			.clicked()
+			{
+				ui.ctx()
+					.copy_text(crate::i18n::message_text(message).into_owned());
+				ui.close();
+			}
+			if context_menu::action(
+				ui,
+				Leading::Icon(if bookmarked {
+					Icon::StarFill
+				} else {
+					Icon::Star
+				}),
+				if bookmarked {
+					"Remove Bookmark"
+				} else {
+					"Save to Bookmarks"
+				},
+				false,
+			)
+			.clicked()
+			{
+				let raw = if message.is_system() {
+					crate::i18n::message_text(message).into_owned()
+				} else if let Some(state) = bookmark_state {
+					let mut job = egui::text::LayoutJob::default();
+					let source = crate::mentions::MentionSource {
+						state,
+						channel: message.channel,
+					};
+					let emojis = Formatted::parse(&message.content).append_inline_preview_styled(
+						&mut job,
+						ui,
+						12.5,
+						colors.text,
+						model::bookmarks::MAX_SNIPPET_CHARS,
+						&message.mentions,
+						Some(&source),
+						crate::mentions::known_roles(state, message.channel),
+						&state.channels,
+					);
+					Formatted::inline_preview_text(&job, &emojis)
+				} else {
+					crate::i18n::message_text(message).into_owned()
+				};
+				let snippet: String = raw
+					.split_whitespace()
+					.collect::<Vec<_>>()
+					.join(" ")
+					.chars()
+					.take(model::bookmarks::MAX_SNIPPET_CHARS)
+					.collect();
+				*bookmark_toggle = Some(model::bookmarks::Bookmark {
+					guild: bookmark_guild,
+					channel: message.channel,
+					message: message.id,
+					author: message.author.name.clone(),
+					channel_name: bookmark_channel_name,
+					snippet,
+					saved_at_ms: std::time::SystemTime::UNIX_EPOCH
+						.elapsed()
+						.map_or(0, |d| d.as_millis() as u64),
+				});
+				ui.close();
+			}
+
+			context_menu::separator(ui);
+			if let Some((emoji, view)) = view_reactions
+				&& context_menu::action(
+					ui,
+					Leading::Icon(Icon::People),
+					&crate::i18n::translate("timeline-message-actions-view-reactions"),
+					false,
+				)
+				.clicked()
+			{
+				*view = Some((message.id, emoji, true));
+				ui.close();
+			}
+			let mark_read_clicked = ui
+				.add_enabled_ui(mark_read.is_some(), |ui| {
+					context_menu::action(
+						ui,
+						Leading::Icon(Icon::Inbox),
+						&crate::i18n::translate("timeline-message-actions-mark-read-through-here"),
+						false,
+					)
+				})
+				.inner
+				.clicked();
+			if mark_read_clicked && let Some(mark_read) = mark_read {
+				*mark_read = Some(message.id);
+				ui.close();
+			}
+			let mark_unread_clicked = ui
+				.add_enabled_ui(mark_unread.is_some(), |ui| {
+					context_menu::action(
+						ui,
+						Leading::Icon(Icon::Check),
+						&crate::i18n::translate("timeline-message-actions-mark-unread"),
+						false,
+					)
+				})
+				.inner
+				.clicked();
+			if mark_unread_clicked && let Some(mark_unread) = mark_unread {
+				*mark_unread = Some(message.id);
+				ui.close();
+			}
+			if !app_commands.is_empty() {
+				context_menu::submenu(ui, Leading::Icon(Icon::Activities), "Apps", |ui| {
+					ui.set_min_width(170.0);
+					for (cmd_id, name, app_name) in app_commands {
+						let label = if app_name.is_empty() {
+							name.clone()
+						} else {
+							format!("{name} · {app_name}")
+						};
+						if context_menu::action(ui, Leading::None, &label, false).clicked() {
+							*app_command = Some((*cmd_id, message.id));
 							ui.close();
 						}
 					}
-				},
-			);
-			ui.separator();
-		}
-		if !app_commands.is_empty() {
-			ui.menu_button("Apps", |ui| {
-				ui.set_min_width(170.0);
-				for (cmd_id, name, app_name) in app_commands {
-					let label = if app_name.is_empty() {
-						name.clone()
-					} else {
-						format!("{name} · {app_name}")
-					};
-					if ui.button(label).clicked() {
-						*app_command = Some((*cmd_id, message.id));
-						ui.close();
-					}
-				}
-			});
-			ui.separator();
-		}
-		if crate::select::has_selection(ui.ctx())
-			&& ui
-				.button(crate::i18n::translate("timeline-message-actions-copy"))
-				.clicked()
-		{
-			crate::select::request_copy(ui.ctx());
-			ui.close();
-		}
-		if ui
-			.button(crate::i18n::translate("message-menu-copy"))
-			.clicked()
-		{
-			ui.ctx()
-				.copy_text(crate::i18n::message_text(message).into_owned());
-			ui.close();
-		}
-		if let Some(link) = link
-			&& ui
-				.button(crate::i18n::translate(
-					"timeline-message-actions-copy-message-link",
-				))
-				.clicked()
-		{
-			ui.ctx().copy_text(link.to_owned());
-			ui.close();
-		}
-		if ui
-			.button(crate::i18n::translate(
-				"timeline-message-actions-copy-message-id",
-			))
-			.clicked()
-		{
-			ui.ctx().copy_text(message.id.to_string());
-			ui.close();
-		}
-		if ui
-			.add_enabled(
-				can_reply,
-				egui::Button::new(crate::i18n::translate("timeline-message-actions-reply")),
-			)
-			.clicked()
-		{
-			*reply = Some(message.id);
-			ui.close();
-		}
-		if ui
-			.add_enabled(
-				forward.0,
-				egui::Button::new(crate::i18n::translate("timeline-message-actions-forward")),
-			)
-			.clicked()
-		{
-			*forward.1 = Some(message.id);
-			ui.close();
-		}
-		if can_thread
-			&& ui
-				.button(crate::i18n::translate(
-					"timeline-message-actions-create-thread",
-				))
-				.clicked()
-		{
-			*thread_request = Some((message.channel, message.id));
-			ui.close();
-		}
-		if let Some((emoji, view)) = view_reactions
-			&& ui
-				.button(crate::i18n::translate(
-					"timeline-message-actions-view-reactions",
-				))
-				.clicked()
-		{
-			*view = Some((message.id, emoji, true));
-			ui.close();
-		}
-		if ui
-			.add_enabled(
-				mark_read.is_some(),
-				egui::Button::new(crate::i18n::translate(
-					"timeline-message-actions-mark-read-through-here",
-				)),
-			)
-			.clicked()
-		{
-			if let Some(mark_read) = mark_read {
-				*mark_read = Some(message.id);
+				});
 			}
-			ui.close();
-		}
-		if ui
-			.add_enabled(
-				mark_unread.is_some(),
-				egui::Button::new(crate::i18n::translate(
-					"timeline-message-actions-mark-unread",
-				)),
-			)
-			.clicked()
-		{
-			if let Some(mark_unread) = mark_unread {
-				*mark_unread = Some(message.id);
-			}
-			ui.close();
-		}
-		if ui
-			.add_enabled(
-				can_pin,
-				egui::Button::new(crate::i18n::translate_if_key(if pinned {
-					"timeline-message-actions-unpin-message"
-				} else {
-					"timeline-message-actions-pin-message"
-				})),
-			)
-			.clicked()
-		{
-			*pin_request = Some((message.channel, message.id, !pinned));
-			ui.close();
-		}
-		if ui
-			.button(if bookmarked {
-				"Remove Bookmark"
-			} else {
-				"Save to Bookmarks"
-			})
-			.clicked()
-		{
-			let raw = if message.is_system() {
-				crate::i18n::message_text(message).into_owned()
-			} else if let Some(state) = bookmark_state {
-				let mut job = egui::text::LayoutJob::default();
-				let source = crate::mentions::MentionSource {
-					state,
-					channel: message.channel,
-				};
-				let emojis = Formatted::parse(&message.content).append_inline_preview_styled(
-					&mut job,
+			if !extension_actions.is_empty() {
+				context_menu::submenu(
 					ui,
-					12.5,
-					crate::design::palette(ui).text,
-					model::bookmarks::MAX_SNIPPET_CHARS,
-					&message.mentions,
-					Some(&source),
-					crate::mentions::known_roles(state, message.channel),
-					&state.channels,
+					Leading::Icon(Icon::Sparkle),
+					&crate::i18n::translate("timeline-message-actions-extensions"),
+					|ui| {
+						ui.set_min_width(170.0);
+						for action in extension_actions {
+							if context_menu::action(ui, Leading::None, &action.label, false)
+								.clicked()
+							{
+								*extension_request = Some((
+									action.clone(),
+									message.display_text().into_owned(),
+									crate::extensions_ui::MessageTarget {
+										channel: message.channel,
+										message: message.id,
+										author: message.author.id,
+									},
+								));
+								ui.close();
+							}
+						}
+					},
 				);
-				Formatted::inline_preview_text(&job, &emojis)
-			} else {
-				crate::i18n::message_text(message).into_owned()
-			};
-			let snippet: String = raw
-				.split_whitespace()
-				.collect::<Vec<_>>()
-				.join(" ")
-				.chars()
-				.take(model::bookmarks::MAX_SNIPPET_CHARS)
-				.collect();
-			*bookmark_toggle = Some(model::bookmarks::Bookmark {
-				guild: bookmark_guild,
-				channel: message.channel,
-				message: message.id,
-				author: message.author.name.clone(),
-				channel_name: bookmark_channel_name,
-				snippet,
-				saved_at_ms: std::time::SystemTime::UNIX_EPOCH
-					.elapsed()
-					.map_or(0, |d| d.as_millis() as u64),
-			});
-			ui.close();
-		}
-		if own || can_delete {
-			ui.separator();
-		}
-		if own
-			&& ui
-				.add_enabled(
-					can_edit,
-					egui::Button::new(crate::i18n::translate(
-						"timeline-message-actions-edit-message",
-					)),
+			}
+			if let Some(link) = link
+				&& context_menu::action(
+					ui,
+					Leading::Icon(Icon::Link),
+					&crate::i18n::translate("timeline-message-actions-copy-message-link"),
+					false,
 				)
 				.clicked()
-		{
-			*editing = Some((message.channel, message.id, message.content.clone()));
-			*edit_started = true;
-			ui.close();
-		}
-		if (own || can_delete)
-			&& ui
-				.add_enabled(
-					can_delete,
-					egui::Button::new(crate::i18n::translate(
-						"timeline-message-actions-delete-message",
-					)),
-				)
-				.clicked()
-		{
-			*deleting = Some((message.channel, message.id));
-			ui.close();
-		}
+			{
+				ui.ctx().copy_text(link.to_owned());
+				ui.close();
+			}
+
+			if own || can_delete {
+				context_menu::separator(ui);
+				let delete_clicked = ui
+					.add_enabled_ui(can_delete, |ui| {
+						context_menu::action(
+							ui,
+							Leading::Icon(Icon::Trash),
+							&crate::i18n::translate("timeline-message-actions-delete-message"),
+							true,
+						)
+					})
+					.inner
+					.clicked();
+				if can_delete && delete_clicked {
+					*deleting = Some((message.channel, message.id));
+					ui.close();
+				}
+			}
+
+			context_menu::separator(ui);
+			if context_menu::action(
+				ui,
+				Leading::IdBadge,
+				&crate::i18n::translate("timeline-message-actions-copy-message-id"),
+				false,
+			)
+			.clicked()
+			{
+				ui.ctx().copy_text(message.id.to_string());
+				ui.close();
+			}
+		});
 	});
 }
 /// Flat strip painted over the timeline edge; `add` lays out its contents left to right.
@@ -5296,7 +5663,10 @@ impl TimelineView {
 									),
 								)
 							});
-							let mut popup = egui::Popup::menu(&menu);
+							let mut popup = crate::context_menu::style_popup(
+								egui::Popup::menu(&menu),
+								toolbar.ctx(),
+							);
 							if context_menu {
 								popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(true)));
 							}
@@ -5508,7 +5878,7 @@ impl TimelineView {
 								react,
 								state.reactions.busy(),
 							) {
-								self.reaction_picker = Some((id, anchor, trigger));
+								self.reaction_picker = Some((id, anchor, trigger, false));
 							}
 							let can_reply = state.can_send(message.channel) && !message.ephemeral;
 							let can_edit =
@@ -5602,7 +5972,10 @@ impl TimelineView {
 									)
 								});
 							}
-							let mut popup = egui::Popup::menu(&menu).id(popup_id);
+							let mut popup = crate::context_menu::style_popup(
+								egui::Popup::menu(&menu).id(popup_id),
+								toolbar.ctx(),
+							);
 							if context_menu {
 								popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(true)));
 							}
@@ -5626,6 +5999,20 @@ impl TimelineView {
 										state.conversation_name(c).to_owned()
 									}
 								});
+							let menu_source = if self.reaction_menu_emojis.is_empty() {
+								default_reaction_menu_emojis()
+							} else {
+								self.reaction_menu_emojis.clone()
+							};
+							let menu_items: Vec<_> = menu_source
+								.into_iter()
+								.map(|item| {
+									let (reacted, enabled) =
+										menu_reaction_state(state, message, &item.emoji);
+									(item, reacted, enabled)
+								})
+								.collect();
+							let mut menu_reaction = None;
 							message_actions(
 								popup,
 								(
@@ -5670,7 +6057,21 @@ impl TimelineView {
 									Some(state),
 									&mut self.bookmark_toggle,
 								),
+								Some(MenuReactions {
+									can_react: react,
+									busy: state.reactions.busy(),
+									anchor: (menu.rect, menu.id),
+									items: menu_items,
+									avatars: Some(avatars),
+									demo: state.demo,
+									chosen: &mut menu_reaction,
+									used_emoji: &mut self.menu_reaction_used,
+									picker: &mut self.reaction_picker,
+								}),
 							);
+							if let Some(emoji) = menu_reaction {
+								self.reaction = Some((id, Some(emoji)));
+							}
 							self.toolbar = Some((id, toolbar_rect));
 						}
 					}
@@ -7458,7 +7859,11 @@ mod tests {
 				_ => {}
 			}
 		}
-		for (own, can_delete) in [(false, true), (false, false), (true, false)] {
+		let menu_items = default_reaction_menu_emojis()
+			.into_iter()
+			.map(|item| (item, false, true))
+			.collect::<Vec<_>>();
+		let run_case = |own: bool, can_delete: bool, pick_emoji: bool, view_more: bool| {
 			let ctx = egui::Context::default();
 			let message = text_message(1);
 			let mut thread_request = None;
@@ -7466,21 +7871,35 @@ mod tests {
 			let mut edit_started = false;
 			let mut deleting = None;
 			let mut reply = None;
-			let mut frame = |events: Vec<egui::Event>| {
+			let mut menu_reaction = None;
+			let mut used_emoji = None;
+			let mut reaction_picker = None;
+			let mut frame = |events: Vec<egui::Event>, with_reactions: bool| {
 				let output = ctx.run_ui(
 					egui::RawInput {
 						focused: true,
 						events,
 						screen_rect: Some(egui::Rect::from_min_size(
 							egui::Pos2::ZERO,
-							egui::vec2(320.0, 400.0),
+							egui::vec2(520.0, 520.0),
 						)),
 						..Default::default()
 					},
 					|ui| {
 						let menu = action_button(ui, crate::icons::Icon::More, "More");
+						let reactions = with_reactions.then(|| MenuReactions {
+							can_react: true,
+							busy: false,
+							anchor: (menu.rect, menu.id),
+							items: menu_items.clone(),
+							avatars: None,
+							demo: false,
+							chosen: &mut menu_reaction,
+							used_emoji: &mut used_emoji,
+							picker: &mut reaction_picker,
+						});
 						message_actions(
-							egui::Popup::menu(&menu),
+							crate::context_menu::style_popup(egui::Popup::menu(&menu), &menu.ctx),
 							(&message, None, &[], &mut None, &[], &mut None),
 							(own, true, true, can_delete),
 							(None, None, &mut reply),
@@ -7491,6 +7910,7 @@ mod tests {
 							(false, &mut None),
 							None,
 							(None, String::new(), false, None, &mut None),
+							reactions,
 						)
 					},
 				);
@@ -7512,20 +7932,25 @@ mod tests {
 				labels
 			};
 			for _ in 0..2 {
-				frame(vec![]);
+				frame(vec![], false);
 			}
 			// The real More button is keyboard reachable and opens the native egui menu.
 			for key in [egui::Key::Tab, egui::Key::Enter] {
-				frame(vec![egui::Event::Key {
-					key,
-					physical_key: None,
-					pressed: true,
-					repeat: false,
-					modifiers: egui::Modifiers::NONE,
-				}]);
+				frame(
+					vec![egui::Event::Key {
+						key,
+						physical_key: None,
+						pressed: true,
+						repeat: false,
+						modifiers: egui::Modifiers::NONE,
+					}],
+					false,
+				);
 			}
-			frame(vec![]);
-			let labels = frame(vec![]);
+			frame(vec![], false);
+			let mut labels = frame(vec![], true);
+			assert!(labels.iter().any(|(label, _)| label == "Add Reaction"));
+			assert!(labels.iter().any(|(label, _)| label == "Copy Message ID"));
 			assert!(labels.iter().any(|(label, _)| label == "Copy message"));
 			assert_eq!(
 				labels
@@ -7539,6 +7964,70 @@ mod tests {
 				.iter()
 				.find(|(label, _)| label.starts_with("Delete message"));
 			assert_eq!(delete.is_some(), own || can_delete);
+			if pick_emoji || view_more {
+				let sub = labels
+					.iter()
+					.find(|(label, _)| label == "Add Reaction")
+					.unwrap()
+					.1
+					.center();
+				for pressed in [true, false] {
+					labels = frame(
+						vec![
+							egui::Event::PointerMoved(sub),
+							egui::Event::PointerButton {
+								pos: sub,
+								button: egui::PointerButton::Primary,
+								pressed,
+								modifiers: egui::Modifiers::NONE,
+							},
+						],
+						true,
+					);
+				}
+				for _ in 0..2 {
+					if labels.iter().any(|(label, _)| label == "View More") {
+						break;
+					}
+					labels = frame(vec![], true);
+				}
+				assert!(labels.iter().any(|(label, _)| label == ":thumbsup:"));
+				assert!(labels.iter().any(|(label, _)| label == "View More"));
+				let target = if view_more { "View More" } else { ":thumbsup:" };
+				let pos = labels
+					.iter()
+					.find(|(label, _)| label == target)
+					.unwrap()
+					.1
+					.center();
+				for pressed in [true, false] {
+					frame(
+						vec![
+							egui::Event::PointerMoved(pos),
+							egui::Event::PointerButton {
+								pos,
+								button: egui::PointerButton::Primary,
+								pressed,
+								modifiers: egui::Modifiers::NONE,
+							},
+						],
+						true,
+					);
+				}
+				if view_more {
+					assert!(matches!(reaction_picker, Some((Id(1), _, _, true))));
+				} else {
+					assert_eq!(
+						menu_reaction,
+						Some(model::ReactionEmoji {
+							id: None,
+							name: Some("👍".into()),
+						})
+					);
+					assert_eq!(used_emoji, menu_reaction);
+				}
+				return;
+			}
 			let action = if own {
 				labels.iter().find(|(label, _)| label == "Edit message")
 			} else {
@@ -7547,15 +8036,18 @@ mod tests {
 			if let Some((_, rect)) = action {
 				let pos = rect.center();
 				for pressed in [true, false] {
-					frame(vec![
-						egui::Event::PointerMoved(pos),
-						egui::Event::PointerButton {
-							pos,
-							button: egui::PointerButton::Primary,
-							pressed,
-							modifiers: egui::Modifiers::NONE,
-						},
-					]);
+					frame(
+						vec![
+							egui::Event::PointerMoved(pos),
+							egui::Event::PointerButton {
+								pos,
+								button: egui::PointerButton::Primary,
+								pressed,
+								modifiers: egui::Modifiers::NONE,
+							},
+						],
+						true,
+					);
 				}
 			}
 			assert!(reply.is_none());
@@ -7572,7 +8064,12 @@ mod tests {
 			} else {
 				assert!(editing.is_none() && !edit_started);
 			}
+		};
+		for (own, can_delete) in [(false, true), (false, false), (true, false)] {
+			run_case(own, can_delete, false, false);
 		}
+		run_case(false, false, true, false);
+		run_case(false, false, false, true);
 	}
 
 	#[test]

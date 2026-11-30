@@ -343,162 +343,113 @@ impl MessagingUi {
 		state: &State,
 		entry: &RosterEntry,
 	) {
-		crate::user_menu::popup(response, egui::Popup::default_response_id(response))
-			.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-			.show(|ui| {
-				ui.set_width(220.0);
-				ui.spacing_mut().button_padding = egui::vec2(8.0, 6.0);
-				let id = entry.participant.user.0;
-				if let Some(call) = state
+		crate::context_menu::style_popup(
+			crate::user_menu::popup(response, egui::Popup::default_response_id(response)),
+			&response.ctx,
+		)
+		.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+		.show(|ui| {
+			let shown = shown_participant(state, entry);
+			let id = shown.user;
+			let is_self = state.user.as_ref().is_some_and(|own| own.id == id);
+			let inactive_dm_recipient = state
+				.voice
+				.active
+				.as_ref()
+				.filter(|call| call.channel == entry.channel && call.guild.is_none())
+				.filter(|call| !is_self && !call.participants.iter().any(|p| p.user == id))
+				.map(|call| {
+					let stop = state.voice.ringing(call.channel).contains(&id);
+					let ring_enabled = state
+						.ring_recipient(call.channel, call.request, id, stop)
+						.is_some();
+					(stop, ring_enabled)
+				});
+			let in_call = state
+				.voice
+				.active
+				.as_ref()
+				.filter(|call| call.channel == entry.channel && call.phase != Phase::Failed);
+			let can_watch_stream = !is_self
+				&& inactive_dm_recipient.is_none()
+				&& shown.streaming
+				&& in_call.is_some_and(|call| call.watching != Some(id));
+			let volume = self
+				.voice_user_volumes
+				.as_deref()
+				.and_then(|values| values.iter().find(|(user, _)| *user == id.0))
+				.map_or(100, |(_, volume)| *volume);
+			let self_audio = if is_self {
+				in_call.map(|call| (call.self_muted(), call.deafened))
+			} else {
+				None
+			};
+			let voice_ctx = crate::user_menu::VoiceContext {
+				guild: entry.guild,
+				channel: entry.channel,
+				participant: shown,
+				is_self,
+				inactive_dm_recipient,
+				can_watch_stream,
+				local_muted: self.voice_user_locally_muted(id),
+				volume,
+				self_audio,
+			};
+			let (resolved, name) = resolve_member(state, entry);
+			let fallback;
+			let user = match resolved {
+				Some(user) => user,
+				None => {
+					fallback = model::User {
+						kind: model::AccountKind::Human,
+						webhook: false,
+						id,
+						name: name.to_owned(),
+						avatar: None,
+						discriminator: 0,
+						primary_guild: None,
+						cosmetics: Default::default(),
+					};
+					&fallback
+				}
+			};
+			let mut outcome = crate::user_menu::VoiceMenuOutcome::default();
+			crate::user_menu::contents_with_voice(
+				ui,
+				state,
+				user,
+				crate::user_menu::Place::Conversation(entry.channel),
+				&mut self.profile,
+				&mut self.user_action,
+				None,
+				Some(&voice_ctx),
+				Some(&mut outcome),
+			);
+			if let Some(stop) = outcome.ring_toggle
+				&& let Some(call) = state
 					.voice
 					.active
 					.as_ref()
 					.filter(|call| call.channel == entry.channel && call.guild.is_none())
-					&& state.user.as_ref().is_some_and(|own| own.id.0 != id)
-					&& !call.participants.iter().any(|p| p.user.0 == id)
-				{
-					let stop = state
-						.voice
-						.ringing(call.channel)
-						.contains(&entry.participant.user);
-					let enabled = state
-						.ring_recipient(call.channel, call.request, entry.participant.user, stop)
-						.is_some();
-					if ui
-						.add_enabled(
-							enabled,
-							egui::Button::new(crate::i18n::translate(if stop {
-								"voice-recipient-stop-ringing"
-							} else {
-								"voice-recipient-ring"
-							})),
-						)
-						.clicked()
-					{
-						self.ring_request =
-							Some((call.channel, call.request, entry.participant.user, stop));
-						ui.close();
-					}
-					ui.separator();
-				}
-				if state.user.as_ref().is_some_and(|own| own.id.0 != id)
-					&& !inactive_recipient(state, entry.channel, entry.participant.user)
-				{
-					let muted = self.voice_user_locally_muted(entry.participant.user);
-					if ui
-						.button(crate::i18n::translate_if_key(
-							&(if muted {
-								crate::i18n::translate("voice-voice-participant-menu-unmute")
-							} else {
-								crate::i18n::translate("voice-voice-participant-menu-mute")
-							}),
-						))
-						.on_hover_text(crate::i18n::translate(
-							"voice-voice-participant-menu-silence-this-person-on-this-device-only-nobody-else-is",
-						))
-						.clicked()
-					{
-						self.set_voice_user_locally_muted(entry.participant.user, !muted);
-					}
-					let mut volume = self
-						.voice_user_volumes
-						.as_deref()
-						.and_then(|values| values.iter().find(|(user, _)| *user == id))
-						.map_or(100, |(_, volume)| *volume);
-					let changed = egui::Frame::new()
-						.inner_margin(egui::Margin::symmetric(8, 4))
-						.show(ui, |ui| {
-							gain_slider(ui, &mut volume, "voice-voice-participant-menu-user-volume")
-						})
-						.inner
-						.changed();
-					let reset = ui
-						.add_enabled(
-							volume != 100,
-							egui::Button::new(crate::i18n::translate(
-								"voice-voice-participant-menu-reset-volume",
-							)),
-						)
-						.clicked();
-					if changed || reset {
-						self.set_voice_user_volume(
-							entry.participant.user,
-							if reset { 100 } else { volume },
-						);
-					}
-					ui.separator();
-				}
-				let (guild, channel, user) = (entry.guild, entry.channel, entry.participant.user);
-				let can_move =
-					state.can_moderate_voice(guild, channel, user, VoiceChange::Move(None));
-				let muted = entry.participant.server_muted;
-				let can_mute =
-					state.can_moderate_voice(guild, channel, user, VoiceChange::Mute(!muted));
-				if can_move || can_mute {
-					let enabled = !state.server_admin.pending
-						&& (state.demo
-							|| (state.gateway_connected && state.auth == AuthState::Authenticated));
-					ui.add_enabled_ui(enabled, |ui| {
-						if can_mute
-							&& ui
-								.button(crate::i18n::translate(if muted {
-									"voice-server-unmute"
-								} else {
-									"voice-server-mute"
-								}))
-								.clicked()
-						{
-							self.voice_moderation =
-								Some((guild, channel, user, VoiceChange::Mute(!muted)));
-							ui.close();
-						}
-						if can_move {
-							ui.menu_button(crate::i18n::translate("voice-move-to"), |ui| {
-								egui::ScrollArea::vertical()
-									.max_height(240.0)
-									.show(ui, |ui| {
-										for target in state.channels.iter().filter(|target| {
-											target.guild == Some(guild)
-												&& target.kind == 2 && target.id != channel
-										}) {
-											let change = VoiceChange::Move(Some(target.id));
-											if state.can_view(target.id)
-												&& state.permission(
-													target.id,
-													model::permissions::CONNECT,
-												) == Some(true) && ui.button(&target.name).clicked()
-											{
-												self.voice_moderation =
-													Some((guild, channel, user, change));
-												ui.close();
-											}
-										}
-									});
-							});
-							if ui
-								.button(crate::i18n::translate("voice-disconnect-member"))
-								.clicked()
-							{
-								self.voice_moderation =
-									Some((guild, channel, user, VoiceChange::Move(None)));
-								ui.close();
-							}
-						}
-					});
-					ui.separator();
-				}
-				if let Some(user) = resolve_member(state, entry).0 {
-					crate::user_menu::contents(
-						ui,
-						state,
-						user,
-						crate::user_menu::Place::Conversation(entry.channel),
-						&mut self.profile,
-						&mut self.user_action,
-						None,
-					);
-				}
-			});
+			{
+				self.ring_request = Some((call.channel, call.request, id, stop));
+			}
+			if outcome.watch_stream {
+				self.stream_preview_watch = Some((entry.channel, id));
+			}
+			if let Some(muted) = outcome.local_mute {
+				self.set_voice_user_locally_muted(id, muted);
+			}
+			if let Some(vol) = outcome.volume {
+				self.set_voice_user_volume(id, vol);
+			}
+			if outcome.self_toggle_deafen.is_some() {
+				self.voice_self_toggle = outcome.self_toggle_deafen;
+			}
+			if outcome.moderation.is_some() {
+				self.voice_moderation = outcome.moderation;
+			}
+		});
 	}
 
 	pub(super) fn is_speaking(
@@ -3174,7 +3125,7 @@ impl MessagingUi {
 			.style(|_: &mut egui::Style| {})
 			.width(228.0)
 			.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-			.frame(voice_menu_frame(&trigger.ctx))
+			.frame(crate::context_menu::frame(&trigger.ctx))
 			.show(|ui| {
 				design::fade_popout(ui);
 				ui.set_width(212.0);
@@ -3211,7 +3162,7 @@ impl MessagingUi {
 					}
 					let quality_row = voice_menu_submenu_row(ui, "Stream Quality", None);
 					egui::containers::menu::SubMenu::new()
-						.config(voice_submenu_config(ui.ctx()))
+						.config(crate::context_menu::submenu_config(ui.ctx()))
 						.show(ui, &quality_row, |ui| {
 							ui.set_width(184.0);
 							ui.spacing_mut().item_spacing.y = 2.0;
@@ -3274,7 +3225,7 @@ impl MessagingUi {
 			.style(|_: &mut egui::Style| {})
 			.width(276.0)
 			.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-			.frame(voice_menu_frame(&trigger.ctx))
+			.frame(crate::context_menu::frame(&trigger.ctx))
 			.show(|ui| {
 				design::fade_popout(ui);
 				ui.set_width(260.0);
@@ -3308,7 +3259,7 @@ impl MessagingUi {
 						let input_row =
 							voice_menu_submenu_row(ui, "Input Device", Some(&current_input));
 						egui::containers::menu::SubMenu::new()
-							.config(voice_submenu_config(ui.ctx()))
+							.config(crate::context_menu::submenu_config(ui.ctx()))
 							.show(ui, &input_row, |ui| {
 								ui.set_width(248.0);
 								ui.spacing_mut().item_spacing.y = 2.0;
@@ -3346,7 +3297,7 @@ impl MessagingUi {
 						let profile_row =
 							voice_menu_submenu_row(ui, "Input Profile", Some(profile_label));
 						egui::containers::menu::SubMenu::new()
-							.config(voice_submenu_config(ui.ctx()))
+							.config(crate::context_menu::submenu_config(ui.ctx()))
 							.show(ui, &profile_row, |ui| {
 								ui.set_width(224.0);
 								ui.spacing_mut().item_spacing.y = 2.0;
@@ -3378,7 +3329,7 @@ impl MessagingUi {
 						let output_row =
 							voice_menu_submenu_row(ui, "Output Device", Some(&current_output));
 						egui::containers::menu::SubMenu::new()
-							.config(voice_submenu_config(ui.ctx()))
+							.config(crate::context_menu::submenu_config(ui.ctx()))
 							.show(ui, &output_row, |ui| {
 								ui.set_width(248.0);
 								ui.spacing_mut().item_spacing.y = 2.0;
@@ -3888,7 +3839,7 @@ impl MessagingUi {
 			.style(|_: &mut egui::Style| {})
 			.width(232.0)
 			.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-			.frame(voice_menu_frame(&trigger.ctx))
+			.frame(crate::context_menu::frame(&trigger.ctx))
 			.show(|ui| {
 				design::fade_popout(ui);
 				ui.set_width(216.0);
@@ -3905,7 +3856,7 @@ impl MessagingUi {
 					device_display_name(&self.voice_cameras, self.voice_camera_device.as_deref());
 				let camera_row = voice_menu_submenu_row(ui, "Camera", Some(&current_camera));
 				egui::containers::menu::SubMenu::new()
-					.config(voice_submenu_config(ui.ctx()))
+					.config(crate::context_menu::submenu_config(ui.ctx()))
 					.show(ui, &camera_row, |ui| {
 						ui.set_width(240.0);
 						ui.spacing_mut().item_spacing.y = 2.0;
@@ -4959,7 +4910,7 @@ impl MessagingUi {
 					.style(|_: &mut egui::Style| {})
 					.width(236.0)
 					.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-					.frame(voice_menu_frame(ui.ctx()))
+					.frame(crate::context_menu::frame(ui.ctx()))
 					.show(|ui| {
 						crate::design::fade_popout(ui);
 						ui.set_width(220.0);
@@ -7531,34 +7482,6 @@ fn input_profile_label(profile: InputProfile) -> &'static str {
 	}
 }
 
-fn voice_menu_frame(ctx: &egui::Context) -> egui::Frame {
-	let colors = design::palette_for(ctx);
-	let dark = design::effective_dark(ctx.theme() == egui::Theme::Dark);
-	egui::Frame::popup(&ctx.style_of(ctx.theme()))
-		.fill(colors.raised)
-		.stroke(egui::Stroke::new(1.0, design::hairline_color(dark)))
-		.inner_margin(8)
-		.corner_radius(12)
-}
-
-fn voice_submenu_config(ctx: &egui::Context) -> egui::containers::menu::MenuConfig {
-	let colors = design::palette_for(ctx);
-	let dark = design::effective_dark(ctx.theme() == egui::Theme::Dark);
-	let fill = colors.raised;
-	let stroke = egui::Stroke::new(1.0, design::hairline_color(dark));
-	egui::containers::menu::MenuConfig::new()
-		.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-		.style(move |style: &mut egui::Style| {
-			egui::containers::menu::menu_style(style);
-			style.visuals.window_fill = fill;
-			style.visuals.window_stroke = stroke;
-			style.visuals.menu_corner_radius = 12.0.into();
-			style.visuals.widgets.inactive.bg_fill = fill;
-			style.spacing.menu_margin = egui::Margin::same(8);
-			style.spacing.menu_spacing = 4.0;
-		})
-}
-
 fn voice_menu_section_header(ui: &mut egui::Ui, title: &str) {
 	let colors = design::palette(ui);
 	ui.add_space(2.0);
@@ -7674,25 +7597,6 @@ fn voice_menu_action_row(
 	response
 }
 
-fn paint_checkbox_box(ui: &egui::Ui, rect: egui::Rect, colors: &design::Palette, checked: bool) {
-	if checked {
-		ui.painter().rect_filled(rect, 4.0, colors.accent);
-		crate::icons::paint(
-			ui.painter(),
-			crate::icons::Icon::Check,
-			rect.shrink(3.0),
-			colors.accent_text,
-		);
-	} else {
-		ui.painter().rect_stroke(
-			rect,
-			4.0,
-			egui::Stroke::new(1.5, colors.muted),
-			egui::StrokeKind::Inside,
-		);
-	}
-}
-
 fn voice_dialog_checkbox(ui: &mut egui::Ui, label: &str, checked: &mut bool) -> egui::Response {
 	let colors = design::palette(ui);
 	let font = egui::FontId::new(13.5, design::medium_family(ui.ctx()));
@@ -7711,7 +7615,7 @@ fn voice_dialog_checkbox(ui: &mut egui::Ui, label: &str, checked: &mut bool) -> 
 		egui::pos2(rect.left(), rect.center().y - box_size * 0.5),
 		egui::Vec2::splat(box_size),
 	);
-	paint_checkbox_box(ui, box_rect, &colors, *checked);
+	crate::context_menu::paint_checkbox_box(ui, box_rect, &colors, *checked);
 	let text_color = if *checked || response.hovered() {
 		colors.text_strong
 	} else {
@@ -7743,7 +7647,7 @@ fn voice_menu_checkbox_row(ui: &mut egui::Ui, label: &str, checked: bool) -> egu
 		None,
 		colors.text_strong,
 		18.0,
-		|ui, rect, c| paint_checkbox_box(ui, rect, c, checked),
+		|ui, rect, c| crate::context_menu::paint_checkbox_box(ui, rect, c, checked),
 	);
 	response.widget_info(|| {
 		egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), checked, label)
@@ -8256,7 +8160,7 @@ mod tests {
 			.iter_mut()
 			.find(|role| role.id == guild)
 			.unwrap()
-			.bits = p::VIEW_CHANNEL | p::CONNECT | p::MUTE_MEMBERS | p::MOVE_MEMBERS;
+			.bits = p::VIEW_CHANNEL | p::CONNECT | p::MUTE_MEMBERS | p::DEAFEN_MEMBERS | p::MOVE_MEMBERS;
 		for id in [Id(25), Id(37)] {
 			state.permissions.channels.insert(
 				id,
@@ -8269,7 +8173,9 @@ mod tests {
 		}
 		state.permissions.clear_cache();
 		assert!(state.can_moderate_voice(guild, Id(25), Id(2), VoiceChange::Move(Some(Id(37)))));
-		assert!(!state.can_moderate_voice(guild, Id(25), Id(1), VoiceChange::Mute(true)));
+		assert!(state.can_moderate_voice(guild, Id(25), Id(1), VoiceChange::Mute(true)));
+		assert!(state.can_moderate_voice(guild, Id(25), Id(1), VoiceChange::Deafen(true)));
+		assert!(!state.can_moderate_voice(guild, Id(25), Id(1), VoiceChange::Move(None)));
 		assert!(!state.can_moderate_voice(guild, Id(25), Id(2), VoiceChange::Move(Some(Id(25)))));
 		assert!(!state.can_moderate_voice(guild, Id(25), Id(2), VoiceChange::Move(Some(Id(20)))));
 		state
@@ -8295,6 +8201,8 @@ mod tests {
 		for change in [
 			VoiceChange::Mute(true),
 			VoiceChange::Mute(false),
+			VoiceChange::Deafen(true),
+			VoiceChange::Deafen(false),
 			VoiceChange::Move(Some(Id(37))),
 			VoiceChange::Move(None),
 		] {
@@ -8341,6 +8249,17 @@ mod tests {
 						.server_muted,
 					muted
 				),
+				VoiceChange::Deafen(deafened) => assert_eq!(
+					state
+						.voice
+						.roster
+						.iter()
+						.find(|entry| entry.participant.user == Id(2))
+						.unwrap()
+						.participant
+						.server_deafened,
+					deafened
+				),
 				VoiceChange::Move(to) => assert_eq!(
 					state
 						.voice
@@ -8362,6 +8281,7 @@ mod tests {
 	fn voice_moderation_menu_click_records_server_action() {
 		for (label, change) in [
 			("Server mute", VoiceChange::Mute(true)),
+			("Server deafen", VoiceChange::Deafen(true)),
 			("Disconnect", VoiceChange::Move(None)),
 		] {
 			let mut state = test_support::voice_demo_state();
@@ -8430,6 +8350,96 @@ mod tests {
 				view.voice_user_mutes().is_empty(),
 				"server mute is distinct from local mute"
 			);
+		}
+	}
+
+	#[test]
+	fn voice_participant_menu_shows_self_and_admin_actions_by_permissions() {
+		fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+			match shape {
+				egui::Shape::Text(text) => out.push(text.galley.job.text.clone()),
+				egui::Shape::Vec(shapes) => {
+					for shape in shapes {
+						collect_texts(shape, out);
+					}
+				}
+				_ => {}
+			}
+		}
+		for admin in [false, true] {
+			for self_target in [false, true] {
+				let mut state = test_support::voice_demo_state();
+				let own_id = state.user.as_ref().unwrap().id;
+				let metadata = state.permissions.guilds.get_mut(&Id(10)).unwrap();
+				if admin {
+					metadata.owner = Some(own_id);
+				} else {
+					metadata.owner = Some(Id(99));
+					metadata
+						.roles
+						.as_mut()
+						.unwrap()
+						.iter_mut()
+						.find(|role| role.id == Id(10))
+						.unwrap()
+						.bits = model::permissions::VIEW_CHANNEL | model::permissions::CONNECT;
+				}
+				state.permissions.clear_cache();
+				let target_id = if self_target { own_id } else { Id(2) };
+				let entry = state
+					.voice
+					.roster
+					.iter()
+					.find(|entry| entry.participant.user == target_id)
+					.cloned()
+					.unwrap();
+				let ctx = egui::Context::default();
+				crate::design::apply(&ctx);
+				let mut view = MessagingUi::default();
+				let mut run = |events| {
+					let output = ctx.run_ui(
+						egui::RawInput {
+							screen_rect: Some(egui::Rect::from_min_size(
+								egui::Pos2::ZERO,
+								egui::vec2(600.0, 900.0),
+							)),
+							events,
+							..Default::default()
+						},
+						|ui| view.voice_participant(ui, &state, &entry),
+					);
+					let mut texts = Vec::new();
+					for shape in &output.shapes {
+						collect_texts(&shape.shape, &mut texts);
+					}
+					output.drop_without_applying_deltas();
+					texts
+				};
+				run(vec![]);
+				let point = egui::pos2(100.0, 17.0);
+				for pressed in [true, false] {
+					run(vec![
+						egui::Event::PointerMoved(point),
+						egui::Event::PointerButton {
+							pos: point,
+							button: egui::PointerButton::Secondary,
+							pressed,
+							modifiers: egui::Modifiers::NONE,
+						},
+					]);
+				}
+				let texts = run(vec![]);
+				assert!(texts.iter().any(|t| t == "Copy User ID"));
+				assert_eq!(texts.iter().any(|t| t == "User volume"), !self_target);
+				assert_eq!(texts.iter().any(|t| t == "Deafen"), self_target);
+				assert_eq!(texts.iter().any(|t| t == "Block"), !self_target);
+				assert_eq!(texts.iter().any(|t| t == "Server mute"), admin);
+				assert_eq!(texts.iter().any(|t| t == "Server deafen"), admin);
+				assert_eq!(
+					texts.iter().any(|t| t == "Disconnect"),
+					admin && !self_target
+				);
+			}
 		}
 	}
 

@@ -1054,7 +1054,7 @@ pub(crate) fn badges_pill(
 	}
 }
 /// Discord's official support request form. No supported in-app reporting API is used.
-const REPORT_URL: &str = "https://support.discord.com/hc/en-us/requests/new";
+pub(crate) const REPORT_URL: &str = "https://support.discord.com/hc/en-us/requests/new";
 
 /// Best known account username: a loaded or recently cached profile, then the relationship lists.
 pub(crate) fn known_username(state: &State, user: Id) -> Option<String> {

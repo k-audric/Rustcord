@@ -34,6 +34,7 @@ pub enum Action {
 	Message(User),
 	StartCall(User),
 	AddFriend(User),
+	RemoveFriend(model::Id),
 	AcceptFriend(model::Id),
 	MarkRead(model::Id),
 	CloseDm(model::Id),
@@ -88,6 +89,7 @@ pub(super) fn prepare(action: Action, state: &mut State) -> Option<Command> {
 		| Action::Moderate { .. }
 		| Action::AppCommand { .. } => None,
 		Action::AddFriend(user) => state.add_profile_friend(user.id),
+		Action::RemoveFriend(user) => state.remove_friend(user),
 		Action::AcceptFriend(user) => state.resolve_friend_request(user, true),
 		Action::MarkRead(channel) => state.prepare_mark_channel_read(channel),
 		Action::CloseDm(channel) => state.close_dm(channel),
@@ -171,8 +173,12 @@ pub(super) fn show_with_pin(
 	action: &mut Option<Action>,
 	view: Option<ShortcutView<'_>>,
 ) {
-	popup(response, egui::Popup::default_response_id(response))
-		.show(|ui| contents(ui, state, user, place, profile, action, view));
+	crate::context_menu::style_popup(
+		popup(response, egui::Popup::default_response_id(response)),
+		&response.ctx,
+	)
+	.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+	.show(|ui| contents(ui, state, user, place, profile, action, view));
 }
 
 const VOICE_AVAILABLE: &str = "user-menu-voice-available";
@@ -186,6 +192,33 @@ fn voice_available(ui: &egui::Ui) -> bool {
 	ui.data(|data| data.get_temp::<bool>(egui::Id::unique(VOICE_AVAILABLE))) == Some(true)
 }
 
+pub(crate) struct VoiceContext {
+	pub(crate) guild: model::Id,
+	pub(crate) channel: model::Id,
+	pub(crate) participant: client_core::voice::Participant,
+	pub(crate) is_self: bool,
+	pub(crate) inactive_dm_recipient: Option<(bool, bool)>,
+	pub(crate) can_watch_stream: bool,
+	pub(crate) local_muted: bool,
+	pub(crate) volume: u16,
+	pub(crate) self_audio: Option<(bool, bool)>,
+}
+
+#[derive(Default)]
+pub(crate) struct VoiceMenuOutcome {
+	pub(crate) ring_toggle: Option<bool>,
+	pub(crate) watch_stream: bool,
+	pub(crate) local_mute: Option<bool>,
+	pub(crate) volume: Option<u16>,
+	pub(crate) self_toggle_deafen: Option<bool>,
+	pub(crate) moderation: Option<(
+		model::Id,
+		model::Id,
+		model::Id,
+		model::server_admin::VoiceChange,
+	)>,
+}
+
 /// Fills a user's context menu, including plugin user actions for non-webhook users. On a
 /// one-to-one DM row, plugin channel actions for that DM are offered alongside them.
 pub(super) fn contents(
@@ -197,114 +230,184 @@ pub(super) fn contents(
 	action: &mut Option<Action>,
 	view: Option<ShortcutView<'_>>,
 ) {
-	let colors = crate::design::palette(ui);
+	contents_with_voice(ui, state, user, place, profile, action, view, None, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn contents_with_voice(
+	ui: &mut egui::Ui,
+	state: &State,
+	user: &User,
+	place: Place,
+	profile: &mut crate::profiles::ProfileSession,
+	action: &mut Option<Action>,
+	view: Option<ShortcutView<'_>>,
+	voice: Option<&VoiceContext>,
+	mut voice_outcome: Option<&mut VoiceMenuOutcome>,
+) {
+	use crate::context_menu::{self, Leading};
+	use crate::icons::Icon;
+	use model::server_admin::VoiceChange;
+
 	crate::design::fade_popout(ui);
-	ui.set_min_width(200.0);
-	ui.spacing_mut().button_padding = egui::vec2(8.0, 6.0);
-	let channel = place.channel(state).and_then(|id| state.channel(id));
-	if !user.webhook {
-		let mut targets = vec![extensions::MenuTarget::User {
-			user_id: user.id.to_string(),
-			guild_id: channel.and_then(|c| c.guild).map(|g| g.to_string()),
-			channel_id: channel.map(|c| c.id.to_string()),
-		}];
+	context_menu::scroll_body(ui, 212.0, |ui| {
+		let colors = crate::design::palette(ui);
+		let channel = place.channel(state).and_then(|id| state.channel(id));
+		let is_self = state.user.as_ref().is_some_and(|own| own.id == user.id);
+		let mut has_section = false;
+
+		if let Some(v) = voice {
+			if let Some((stop, ring_enabled)) = v.inactive_dm_recipient {
+				let label = crate::i18n::translate(if stop {
+					"voice-recipient-stop-ringing"
+				} else {
+					"voice-recipient-ring"
+				});
+				let clicked = ui
+					.add_enabled_ui(ring_enabled, |ui| {
+						context_menu::action(ui, Leading::Icon(Icon::Phone), &label, false)
+					})
+					.inner
+					.clicked();
+				if ring_enabled && clicked {
+					if let Some(out) = voice_outcome.as_deref_mut() {
+						out.ring_toggle = Some(stop);
+					}
+					ui.close();
+				}
+				has_section = true;
+			} else if v.can_watch_stream {
+				if context_menu::action(
+					ui,
+					Leading::Icon(Icon::ScreenShare),
+					&crate::i18n::translate_if_key("Watch Stream"),
+					false,
+				)
+				.clicked()
+				{
+					if let Some(out) = voice_outcome.as_deref_mut() {
+						out.watch_stream = true;
+					}
+					ui.close();
+				}
+				has_section = true;
+			}
+		}
+
 		if let Place::Conversation(_) = place
 			&& let Some(dm) = channel.filter(|c| c.guild.is_none() && c.kind == 1)
 		{
-			targets.push(extensions::MenuTarget::Channel {
-				channel_id: dm.id.to_string(),
-				guild_id: None,
-			});
+			if has_section {
+				context_menu::separator(ui);
+			}
+			let can_mark = state.can_mark_channel_read(dm.id);
+			let clicked = ui
+				.add_enabled_ui(can_mark, |ui| {
+					context_menu::action(
+						ui,
+						Leading::None,
+						&crate::i18n::translate("channel-menu-context-mark-as-read"),
+						false,
+					)
+				})
+				.inner
+				.clicked();
+			if can_mark && clicked {
+				*action = Some(Action::MarkRead(dm.id));
+				ui.close();
+			}
+			has_section = true;
 		}
-		crate::extensions_ui::context_menu_targets(ui, &targets);
-	}
-	if let Place::Conversation(_) = place
-		&& let Some(dm) = channel.filter(|c| c.guild.is_none() && c.kind == 1)
-	{
-		if ui
-			.add_enabled(
-				state.can_mark_channel_read(dm.id),
-				egui::Button::new(crate::i18n::translate("channel-menu-context-mark-as-read")),
-			)
-			.clicked()
-		{
-			*action = Some(Action::MarkRead(dm.id));
-			ui.close();
+
+		let dm = state.channels.iter().find(|c| {
+			c.guild.is_none() && c.kind == 1 && c.recipients.iter().any(|u| u.id == user.id)
+		});
+		let enabled = !state.user_action_pending()
+			&& (state.demo
+				|| (state.gateway_connected
+					&& state.auth == client_core::auth::AuthState::Authenticated));
+		let reachable = user.id.0 != 0
+			&& !is_self
+			&& state.user.is_some()
+			&& state.user_blocked(user.id) == Some(false);
+
+		if has_section {
+			context_menu::separator(ui);
 		}
-		ui.separator();
-	}
-	if ui
-		.button(crate::i18n::translate("user-menu-contents-profile"))
-		.clicked()
-	{
-		profile.command_open(user.clone());
-		ui.close();
-	}
-	if !user.webhook
-		&& ui
-			.button(crate::i18n::translate("profiles-view-full-profile"))
-			.clicked()
-	{
-		profile.open_full(user.clone());
-		ui.close();
-	}
-	if !user.webhook
-		&& state.selected.is_some_and(|id| {
-			state
-				.channel(id)
-				.is_some_and(|channel| channel.supports_text())
-		}) && ui
-		.button(crate::i18n::translate("user-menu-contents-mention"))
-		.clicked()
-	{
-		*action = Some(Action::Mention(user.clone()));
-		ui.close();
-	}
-	if !user.webhook {
-		crate::profiles::copy_username_button(ui, state, user);
-		if ui
-			.button(crate::i18n::translate(
-				"server-admin-member-menu-copy-user-id",
-			))
-			.clicked()
-		{
-			ui.ctx().copy_text(user.id.to_string());
-			ui.close();
-		}
-		if let Some(guild) = state
-			.selected
-			.and_then(|id| state.channel(id).and_then(|channel| channel.guild))
-		{
-			roles_menu(ui, state, guild, user.id, action);
-		}
-	}
-	if user.webhook || state.user.as_ref().is_some_and(|own| own.id == user.id) {
-		return;
-	}
-	let dm = state
-		.channels
-		.iter()
-		.find(|c| c.guild.is_none() && c.kind == 1 && c.recipients.iter().any(|u| u.id == user.id));
-	let enabled = !state.user_action_pending()
-		&& (state.demo
-			|| (state.gateway_connected
-				&& state.auth == client_core::auth::AuthState::Authenticated));
-	let reachable = user.id.0 != 0
-		&& state.user.as_ref().is_some_and(|own| own.id != user.id)
-		&& state.user_blocked(user.id) == Some(false);
-	if ui
-		.add_enabled(
-			state.can_open_user_dm(user),
-			egui::Button::new(crate::i18n::translate("friends-message")),
+		if context_menu::action(
+			ui,
+			Leading::None,
+			&crate::i18n::translate("user-menu-contents-profile"),
+			false,
 		)
 		.clicked()
-	{
-		*action = Some(Action::Message(user.clone()));
-		ui.close();
-	}
-	if ui
-		.add_enabled(
-			state.can_open_user_dm(user)
+		{
+			profile.command_open(user.clone());
+			ui.close();
+		}
+		if !user.webhook {
+			if context_menu::action(
+				ui,
+				Leading::None,
+				&crate::i18n::translate("profiles-view-full-profile"),
+				false,
+			)
+			.clicked()
+			{
+				profile.open_full(user.clone());
+				ui.close();
+			}
+			if state
+				.selected
+				.is_some_and(|id| state.channel(id).is_some_and(|c| c.supports_text()))
+				&& context_menu::action(
+					ui,
+					Leading::None,
+					&crate::i18n::translate("user-menu-contents-mention"),
+					false,
+				)
+				.clicked()
+			{
+				*action = Some(Action::Mention(user.clone()));
+				ui.close();
+			}
+			let username = crate::profiles::known_username(state, user.id);
+			let copy_user = ui
+				.add_enabled_ui(username.is_some(), |ui| {
+					context_menu::action(
+						ui,
+						Leading::None,
+						&crate::i18n::translate("profiles-copy-username"),
+						false,
+					)
+				})
+				.inner
+				.on_disabled_hover_text(crate::i18n::translate("profiles-username-unavailable"));
+			if copy_user.clicked()
+				&& let Some(username) = username
+			{
+				ui.ctx().copy_text(username);
+				ui.close();
+			}
+		}
+		if !user.webhook && !is_self {
+			let can_dm = state.can_open_user_dm(user);
+			let msg_clicked = ui
+				.add_enabled_ui(can_dm, |ui| {
+					context_menu::action(
+						ui,
+						Leading::None,
+						&crate::i18n::translate("friends-message"),
+						false,
+					)
+				})
+				.inner
+				.clicked();
+			if can_dm && msg_clicked {
+				*action = Some(Action::Message(user.clone()));
+				ui.close();
+			}
+			let can_call = can_dm
 				&& enabled && !state.demo
 				&& voice_available(ui)
 				&& state
@@ -312,236 +415,595 @@ pub(super) fn contents(
 					.active
 					.as_ref()
 					.is_none_or(|call| dm.is_none_or(|channel| call.channel != channel.id))
-				&& dm.is_none_or(|channel| state.can_call(channel.id)),
-			egui::Button::new(crate::i18n::translate("user-menu-contents-start-a-call")),
-		)
-		.clicked()
-	{
-		*action = Some(Action::StartCall(user.clone()));
-		ui.close();
-	}
-	if user.kind == model::AccountKind::Human && state.friend(user.id).is_none() {
-		let request = state
-			.pending_friends()
-			.find(|(person, _, _)| person.id == user.id);
-		let (label, friend_action) = if let Some((_, _, incoming)) = request {
-			if *incoming {
-				(
-					"profiles-friend-action-accept",
-					Some(Action::AcceptFriend(user.id)),
-				)
-			} else {
-				("profiles-friend-action-sent", None)
+				&& dm.is_none_or(|channel| state.can_call(channel.id));
+			let call_clicked = ui
+				.add_enabled_ui(can_call, |ui| {
+					context_menu::action(
+						ui,
+						Leading::None,
+						&crate::i18n::translate("user-menu-contents-start-a-call"),
+						false,
+					)
+				})
+				.inner
+				.clicked();
+			if can_call && call_clicked {
+				*action = Some(Action::StartCall(user.clone()));
+				ui.close();
 			}
-		} else if !state.friends_known() || !state.friend_requests_known() {
-			("profiles-friend-action-loading", None)
-		} else {
-			("friends-add", Some(Action::AddFriend(user.clone())))
-		};
-		if ui
-			.add_enabled(
-				enabled
+			if user.kind == model::AccountKind::Human && state.friend(user.id).is_none() {
+				let request = state
+					.pending_friends()
+					.find(|(person, _, _)| person.id == user.id);
+				let (label, friend_action) = if let Some((_, _, incoming)) = request {
+					if *incoming {
+						(
+							"profiles-friend-action-accept",
+							Some(Action::AcceptFriend(user.id)),
+						)
+					} else {
+						("profiles-friend-action-sent", None)
+					}
+				} else if !state.friends_known() || !state.friend_requests_known() {
+					("profiles-friend-action-loading", None)
+				} else {
+					("friends-add", Some(Action::AddFriend(user.clone())))
+				};
+				let friend_enabled = enabled
 					&& reachable && state.friends_known()
 					&& state.friend_requests_known()
-					&& friend_action.is_some(),
-				egui::Button::new(crate::i18n::translate(label)),
-			)
-			.clicked()
-		{
-			*action = friend_action;
-			ui.close();
-		}
-	}
-	ui.separator();
-	if ui
-		.add_enabled(
-			enabled,
-			egui::Button::new(crate::i18n::translate("user-menu-contents-add-note")),
-		)
-		.clicked()
-	{
-		*action = Some(Action::Note(user.clone()));
-		ui.close();
-	}
-	if ui
-		.add_enabled(
-			enabled && state.friends().any(|friend| friend.id == user.id),
-			egui::Button::new(crate::i18n::translate_if_key(
-				&(if state.friend_nickname(user.id).is_some() {
-					crate::i18n::translate("user-menu-contents-edit-friend-nickname")
-				} else {
-					crate::i18n::translate("user-menu-contents-add-friend-nickname")
-				}),
-			)),
-		)
-		.on_disabled_hover_text(crate::i18n::translate(
-			"user-menu-contents-private-nicknames-are-available-for-confirmed-friends",
-		))
-		.clicked()
-	{
-		*action = Some(Action::Nickname(user.clone()));
-		ui.close();
-	}
-	ui.separator();
-	if let Some(dm) = dm {
-		if let Some(view) = view {
-			let pinned = view.contains(Shortcut::Pinned, dm.id);
-			if ui
-				.add_enabled(
-					view.available(),
-					egui::Button::new(crate::i18n::translate_if_key(
-						&(if pinned {
-							crate::i18n::translate("user-menu-contents-unpin-dm")
-						} else {
-							crate::i18n::translate("user-menu-contents-pin-dm")
-						}),
-					)),
-				)
-				.on_hover_text(crate::i18n::translate(
-					"user-menu-contents-pinned-direct-messages-are-saved-on-this-device",
-				))
-				.clicked()
-			{
-				*action = Some(Action::Shortcut(view.toggle(Shortcut::Pinned, dm.id)));
+					&& friend_action.is_some();
+				let clicked = ui
+					.add_enabled_ui(friend_enabled, |ui| {
+						context_menu::action(
+							ui,
+							Leading::None,
+							&crate::i18n::translate(label),
+							false,
+						)
+					})
+					.inner
+					.clicked();
+				if friend_enabled && clicked {
+					*action = friend_action;
+					ui.close();
+				}
+			}
+			let note_clicked = ui
+				.add_enabled_ui(enabled, |ui| {
+					context_menu::action_with_subtitle(
+						ui,
+						Leading::None,
+						&crate::i18n::translate("user-menu-contents-add-note"),
+						Some(&crate::i18n::translate("profiles-show-note-only-you")),
+						false,
+					)
+				})
+				.inner
+				.clicked();
+			if enabled && note_clicked {
+				*action = Some(Action::Note(user.clone()));
+				ui.close();
+			}
+			let can_nick = enabled && state.friends().any(|friend| friend.id == user.id);
+			let nick_label = if state.friend_nickname(user.id).is_some() {
+				crate::i18n::translate("user-menu-contents-edit-friend-nickname")
+			} else {
+				crate::i18n::translate("user-menu-contents-add-friend-nickname")
+			};
+			let nick_resp = ui
+				.add_enabled_ui(can_nick, |ui| {
+					context_menu::action(ui, Leading::None, &nick_label, false)
+				})
+				.inner
+				.on_disabled_hover_text(crate::i18n::translate(
+					"user-menu-contents-private-nicknames-are-available-for-confirmed-friends",
+				));
+			if can_nick && nick_resp.clicked() {
+				*action = Some(Action::Nickname(user.clone()));
 				ui.close();
 			}
 		}
-		let muted = state.dm_muted(dm.id) == Some(true);
-		if ui
-			.add_enabled(
-				enabled,
-				egui::Button::new(crate::i18n::translate_if_key(
-					&(if muted {
+
+		if let Some(v) = voice {
+			if !v.is_self && v.inactive_dm_recipient.is_none() {
+				context_menu::separator(ui);
+				egui::Frame::new()
+					.inner_margin(egui::Margin::symmetric(8, 4))
+					.show(ui, |ui| {
+						ui.spacing_mut().item_spacing.y = 4.0;
+						let mut vol = v.volume;
+						let header = ui.horizontal(|ui| {
+							let label = ui.label(
+								egui::RichText::new(crate::i18n::translate(
+									"voice-voice-participant-menu-user-volume",
+								))
+								.size(12.5)
+								.color(colors.muted),
+							);
+							if vol != 100 {
+								ui.with_layout(
+									egui::Layout::right_to_left(egui::Align::Center),
+									|ui| {
+										if ui
+											.add(
+												egui::Button::new(
+													egui::RichText::new(crate::i18n::translate(
+														"design-save-bar-reset",
+													))
+													.size(12.0)
+													.color(colors.accent),
+												)
+												.frame(false),
+											)
+											.on_hover_cursor(egui::CursorIcon::PointingHand)
+											.clicked() && let Some(out) =
+											voice_outcome.as_deref_mut()
+										{
+											out.volume = Some(100);
+										}
+									},
+								);
+							}
+							label
+						});
+						if crate::design::slider(ui, &mut vol, 0..=200, "%")
+							.labelled_by(header.inner.id)
+							.changed() && let Some(out) = voice_outcome.as_deref_mut()
+						{
+							out.volume = Some(vol);
+						}
+					});
+				context_menu::separator(ui);
+				if context_menu::checkbox(
+					ui,
+					&crate::i18n::translate("voice-voice-participant-menu-mute"),
+					v.local_muted,
+					false,
+				)
+				.on_hover_text(crate::i18n::translate(
+					"voice-voice-participant-menu-silence-this-person-on-this-device-only-nobody-else-is",
+				))
+				.clicked() && let Some(out) = voice_outcome.as_deref_mut()
+				{
+					out.local_mute = Some(!v.local_muted);
+				}
+			} else if v.is_self
+				&& let Some((self_muted, self_deafened)) = v.self_audio
+			{
+				context_menu::separator(ui);
+				if context_menu::checkbox(
+					ui,
+					&crate::i18n::translate("voice-mute-toggle-mute"),
+					self_muted,
+					false,
+				)
+				.clicked() && let Some(out) = voice_outcome.as_deref_mut()
+				{
+					out.self_toggle_deafen = Some(false);
+				}
+				if context_menu::checkbox(
+					ui,
+					&crate::i18n::translate("voice-mute-toggle-deafen"),
+					self_deafened,
+					false,
+				)
+				.clicked() && let Some(out) = voice_outcome.as_deref_mut()
+				{
+					out.self_toggle_deafen = Some(true);
+				}
+			}
+		}
+
+		if user.webhook {
+			return;
+		}
+
+		let role_guild = voice.map(|v| v.guild).or_else(|| {
+			state
+				.selected
+				.and_then(|id| state.channel(id).and_then(|channel| channel.guild))
+		});
+		let has_roles =
+			role_guild.is_some_and(|guild| !state.member_menu_roles(guild, user.id).is_empty());
+		let apps = if !is_self {
+			place
+				.channel(state)
+				.map(|ch| state.context_commands(ch, 2))
+				.unwrap_or_default()
+		} else {
+			Vec::new()
+		};
+		let mut ext_targets = vec![extensions::MenuTarget::User {
+			user_id: user.id.to_string(),
+			guild_id: channel.and_then(|c| c.guild).map(|g| g.to_string()),
+			channel_id: channel.map(|c| c.id.to_string()),
+		}];
+		if let Place::Conversation(_) = place
+			&& let Some(dm) = channel.filter(|c| c.guild.is_none() && c.kind == 1)
+		{
+			ext_targets.push(extensions::MenuTarget::Channel {
+				channel_id: dm.id.to_string(),
+				guild_id: None,
+			});
+		}
+		let has_ext = crate::extensions_ui::has_context_targets(ui.ctx(), &ext_targets);
+		if has_roles || !apps.is_empty() || has_ext {
+			context_menu::separator(ui);
+			if let Some(guild) = role_guild {
+				roles_menu(ui, state, guild, user.id, action);
+			}
+			if !apps.is_empty() {
+				context_menu::submenu(ui, Leading::None, "Apps", |ui| {
+					ui.set_min_width(170.0);
+					for command in &apps {
+						let label = if command.application_name.is_empty() {
+							command.name.clone()
+						} else {
+							format!("{} · {}", command.name, command.application_name)
+						};
+						let clicked = ui
+							.add_enabled_ui(enabled, |ui| {
+								context_menu::action(ui, Leading::None, &label, false)
+							})
+							.inner
+							.clicked();
+						if enabled && clicked {
+							*action = Some(Action::AppCommand {
+								command_id: command.id,
+								target_user: user.id,
+							});
+							ui.close();
+						}
+					}
+				});
+			}
+			crate::extensions_ui::context_menu_targets_inline(ui, &ext_targets);
+		}
+
+		if !is_self {
+			if !voice.is_some_and(|v| v.guild.0 != 0) {
+				if let Some(dm) = dm {
+					context_menu::separator(ui);
+					if let Some(view) = view {
+						let pinned = view.contains(Shortcut::Pinned, dm.id);
+						let pin_label = if pinned {
+							crate::i18n::translate("user-menu-contents-unpin-dm")
+						} else {
+							crate::i18n::translate("user-menu-contents-pin-dm")
+						};
+						let clicked = ui
+							.add_enabled_ui(view.available(), |ui| {
+								context_menu::action(ui, Leading::None, &pin_label, false)
+							})
+							.inner
+							.on_hover_text(crate::i18n::translate(
+								"user-menu-contents-pinned-direct-messages-are-saved-on-this-device",
+							))
+							.clicked();
+						if view.available() && clicked {
+							*action = Some(Action::Shortcut(view.toggle(Shortcut::Pinned, dm.id)));
+							ui.close();
+						}
+					}
+					let muted = state.dm_muted(dm.id) == Some(true);
+					let mute_label = if muted {
 						crate::i18n::translate("user-menu-contents-unmute-conversation")
 					} else {
 						crate::i18n::translate("user-menu-contents-mute-conversation")
-					}),
-				)),
-			)
-			.on_hover_text(crate::i18n::translate(
-				"user-menu-contents-mute-this-direct-message-s-notifications-until-you-unmute-it",
-			))
-			.clicked()
-		{
-			*action = Some(Action::Mute {
-				channel: dm.id,
-				muted: !muted,
-			});
-			ui.close();
-		}
-		if ui
-			.add_enabled(
-				enabled,
-				egui::Button::new(crate::i18n::translate("user-menu-contents-close-dm")),
-			)
-			.on_hover_text(crate::i18n::translate(
-				"user-menu-contents-remove-this-conversation-from-your-dm-list-messages-are-kept",
-			))
-			.clicked()
-		{
-			*action = Some(Action::CloseDm(dm.id));
-			ui.close();
-		}
-	} else {
-		ui.add_enabled(
-			false,
-			egui::Button::new(crate::i18n::translate(
-				"user-menu-contents-mute-conversation",
-			)),
-		)
-		.on_disabled_hover_text(crate::i18n::translate(
-			"user-menu-contents-no-open-direct-message-with-this-user",
-		));
-	}
-	ui.separator();
-	if let Some(ignore) = crate::profiles::ignore_button(ui, state, user, enabled) {
-		*action = Some(ignore);
-	}
-	let blocked = state.user_blocked(user.id) == Some(true);
-	if ui
-		.add_enabled(
-			enabled,
-			egui::Button::new(
-				egui::RichText::new(crate::i18n::translate_if_key(if blocked {
-					"user-menu-contents-unblock"
-				} else {
-					"user-menu-contents-block"
-				}))
-				.color(colors.danger),
-			),
-		)
-		.clicked()
-	{
-		*action = Some(Action::Block {
-			user: user.id,
-			blocked: !blocked,
-		});
-		ui.close();
-	}
-	crate::profiles::report_button(ui, user);
-	if let Some(channel) = place.channel(state) {
-		let apps = state.context_commands(channel, 2);
-		if !apps.is_empty() {
-			ui.menu_button("Apps", |ui| {
-				ui.set_min_width(170.0);
-				for command in apps {
-					let label = if command.application_name.is_empty() {
-						command.name.clone()
-					} else {
-						format!("{} · {}", command.name, command.application_name)
 					};
-					if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-						*action = Some(Action::AppCommand {
-							command_id: command.id,
-							target_user: user.id,
+					let mute_clicked = ui
+						.add_enabled_ui(enabled, |ui| {
+							context_menu::action(ui, Leading::None, &mute_label, false)
+						})
+						.inner
+						.on_hover_text(crate::i18n::translate(
+							"user-menu-contents-mute-this-direct-message-s-notifications-until-you-unmute-it",
+						))
+						.clicked();
+					if enabled && mute_clicked {
+						*action = Some(Action::Mute {
+							channel: dm.id,
+							muted: !muted,
+						});
+						ui.close();
+					}
+					let close_clicked = ui
+						.add_enabled_ui(enabled, |ui| {
+							context_menu::action(
+								ui,
+								Leading::None,
+								&crate::i18n::translate("user-menu-contents-close-dm"),
+								false,
+							)
+						})
+						.inner
+						.on_hover_text(crate::i18n::translate(
+							"user-menu-contents-remove-this-conversation-from-your-dm-list-messages-are-kept",
+						))
+						.clicked();
+					if enabled && close_clicked {
+						*action = Some(Action::CloseDm(dm.id));
+						ui.close();
+					}
+				} else if voice.is_none() {
+					context_menu::separator(ui);
+					ui.add_enabled_ui(false, |ui| {
+						context_menu::action(
+							ui,
+							Leading::None,
+							&crate::i18n::translate("user-menu-contents-mute-conversation"),
+							false,
+						)
+					})
+					.inner
+					.on_disabled_hover_text(crate::i18n::translate(
+						"user-menu-contents-no-open-direct-message-with-this-user",
+					));
+				}
+			}
+
+			context_menu::separator(ui);
+			if user.kind == model::AccountKind::Human && state.friend(user.id).is_some() {
+				let rm_enabled = enabled && reachable;
+				let clicked = ui
+					.add_enabled_ui(rm_enabled, |ui| {
+						context_menu::action(
+							ui,
+							Leading::None,
+							&crate::i18n::translate("profiles-more-menu-remove-friend"),
+							false,
+						)
+					})
+					.inner
+					.clicked();
+				if rm_enabled && clicked {
+					*action = Some(Action::RemoveFriend(user.id));
+					ui.close();
+				}
+			}
+			let ignored = state.user_ignored(user.id);
+			let ignore_enabled =
+				enabled && ignored.is_some() && state.user_blocked(user.id) == Some(false);
+			let ignore_label = if ignored == Some(true) {
+				"profiles-unignore"
+			} else {
+				"profiles-ignore"
+			};
+			let ignore_clicked = ui
+				.add_enabled_ui(ignore_enabled, |ui| {
+					context_menu::action(
+						ui,
+						Leading::None,
+						&crate::i18n::translate(ignore_label),
+						false,
+					)
+				})
+				.inner
+				.on_hover_text(crate::i18n::translate("profiles-ignore-hint"))
+				.clicked();
+			if ignore_enabled && ignore_clicked {
+				*action = Some(Action::Ignore {
+					user: user.id,
+					ignored: ignored != Some(true),
+				});
+				ui.close();
+			}
+			let blocked = state.user_blocked(user.id) == Some(true);
+			let block_label = crate::i18n::translate_if_key(if blocked {
+				"user-menu-contents-unblock"
+			} else {
+				"user-menu-contents-block"
+			});
+			let block_clicked = ui
+				.add_enabled_ui(enabled, |ui| {
+					context_menu::action(ui, Leading::None, &block_label, true)
+				})
+				.inner
+				.clicked();
+			if enabled && block_clicked {
+				*action = Some(Action::Block {
+					user: user.id,
+					blocked: !blocked,
+				});
+				ui.close();
+			}
+			if context_menu::action(
+				ui,
+				Leading::None,
+				&crate::i18n::translate("profiles-report-user-profile"),
+				true,
+			)
+			.on_hover_text(crate::i18n::translate("profiles-report-hint"))
+			.clicked()
+			{
+				ui.ctx().copy_text(user.id.to_string());
+				ui.ctx()
+					.open_url(egui::OpenUrl::new_tab(crate::profiles::REPORT_URL));
+				ui.close();
+			}
+		}
+
+		let voice_mod = voice.and_then(|v| {
+			let server_muted = v.participant.server_muted;
+			let server_deafened = v.participant.server_deafened;
+			let can_mute = state.can_moderate_voice(
+				v.guild,
+				v.channel,
+				v.participant.user,
+				VoiceChange::Mute(!server_muted),
+			);
+			let can_deafen = state.can_moderate_voice(
+				v.guild,
+				v.channel,
+				v.participant.user,
+				VoiceChange::Deafen(!server_deafened),
+			);
+			let can_move = state.can_moderate_voice(
+				v.guild,
+				v.channel,
+				v.participant.user,
+				VoiceChange::Move(None),
+			);
+			(can_mute || can_deafen || can_move).then_some((v, can_mute, can_deafen, can_move))
+		});
+		// The row's own server: a DM or friends row never moderates in the selected server.
+		let member_mod = if !is_self {
+			place
+				.channel(state)
+				.and_then(|id| state.channel(id).and_then(|channel| channel.guild))
+				.and_then(|guild| {
+					let kinds = moderation_kinds(state, guild, user);
+					(!kinds.is_empty()).then_some((guild, kinds))
+				})
+		} else {
+			None
+		};
+		if voice_mod.is_some() || member_mod.is_some() {
+			context_menu::separator(ui);
+			if let Some((v, can_mute, can_deafen, can_move)) = voice_mod {
+				let admin_enabled = !state.server_admin.pending
+					&& (state.demo
+						|| (state.gateway_connected
+							&& state.auth == client_core::auth::AuthState::Authenticated));
+				ui.add_enabled_ui(admin_enabled, |ui| {
+					if can_mute
+						&& context_menu::checkbox(
+							ui,
+							&crate::i18n::translate("voice-server-mute"),
+							v.participant.server_muted,
+							true,
+						)
+						.clicked()
+					{
+						if let Some(out) = voice_outcome.as_deref_mut() {
+							out.moderation = Some((
+								v.guild,
+								v.channel,
+								v.participant.user,
+								VoiceChange::Mute(!v.participant.server_muted),
+							));
+						}
+						ui.close();
+					}
+					if can_deafen
+						&& context_menu::checkbox(
+							ui,
+							&crate::i18n::translate_if_key("Server deafen"),
+							v.participant.server_deafened,
+							true,
+						)
+						.clicked()
+					{
+						if let Some(out) = voice_outcome.as_deref_mut() {
+							out.moderation = Some((
+								v.guild,
+								v.channel,
+								v.participant.user,
+								VoiceChange::Deafen(!v.participant.server_deafened),
+							));
+						}
+						ui.close();
+					}
+					if can_move {
+						context_menu::submenu(
+							ui,
+							Leading::None,
+							&crate::i18n::translate("voice-move-to"),
+							|ui| {
+								ui.set_min_width(170.0);
+								egui::ScrollArea::vertical()
+									.max_height(240.0)
+									.show(ui, |ui| {
+										for target in state.channels.iter().filter(|target| {
+											target.guild == Some(v.guild)
+												&& target.kind == 2 && target.id != v.channel
+										}) {
+											let change = VoiceChange::Move(Some(target.id));
+											if state.can_view(target.id)
+												&& state.permission(
+													target.id,
+													model::permissions::CONNECT,
+												) == Some(true) && context_menu::action(
+												ui,
+												Leading::None,
+												&target.name,
+												false,
+											)
+											.clicked()
+											{
+												if let Some(out) = voice_outcome.as_deref_mut() {
+													out.moderation = Some((
+														v.guild,
+														v.channel,
+														v.participant.user,
+														change,
+													));
+												}
+												ui.close();
+											}
+										}
+									});
+							},
+						);
+						if context_menu::action(
+							ui,
+							Leading::None,
+							&crate::i18n::translate("voice-disconnect-member"),
+							true,
+						)
+						.clicked()
+						{
+							if let Some(out) = voice_outcome {
+								out.moderation = Some((
+									v.guild,
+									v.channel,
+									v.participant.user,
+									VoiceChange::Move(None),
+								));
+							}
+							ui.close();
+						}
+					}
+				});
+			}
+			if let Some((guild, kinds)) = member_mod {
+				for kind in kinds {
+					let label =
+						crate::i18n::translate_args(kind.menu_key(), &[("name", &user.name)]);
+					if context_menu::action(ui, Leading::None, &label, true).clicked() {
+						*action = Some(Action::Moderate {
+							guild,
+							user: user.clone(),
+							kind,
 						});
 						ui.close();
 					}
 				}
-			});
+			}
 		}
-	}
-	// The row's own server: a DM or friends row never moderates in the selected server.
-	if let Some(guild) = place
-		.channel(state)
-		.and_then(|id| state.channel(id).and_then(|channel| channel.guild))
-	{
-		moderation_menu(ui, state, guild, user, action);
-	}
-}
 
-/// Timeout, kick and ban for a member of the selected server whom you may moderate.
-fn moderation_menu(
-	ui: &mut egui::Ui,
-	state: &State,
-	guild: model::Id,
-	user: &User,
-	action: &mut Option<Action>,
-) {
-	use crate::moderation::Kind;
-	let kinds: Vec<_> = [Kind::Timeout, Kind::Kick, Kind::Ban]
-		.into_iter()
-		.filter(|kind| state.server_admin_action_allowed(guild, &kind.action(user.id, 0, None)))
-		.collect();
-	if kinds.is_empty() {
-		return;
-	}
-	let danger = crate::design::palette(ui).danger;
-	ui.separator();
-	for kind in kinds {
-		let label = crate::i18n::translate_args(kind.menu_key(), &[("name", &user.name)]);
-		if ui
-			.button(egui::RichText::new(label).color(danger))
-			.clicked()
+		context_menu::separator(ui);
+		if context_menu::action(
+			ui,
+			Leading::IdBadge,
+			&crate::i18n::translate("server-admin-member-menu-copy-user-id"),
+			false,
+		)
+		.clicked()
 		{
-			*action = Some(Action::Moderate {
-				guild,
-				user: user.clone(),
-				kind,
-			});
+			ui.ctx().copy_text(user.id.to_string());
 			ui.close();
 		}
-	}
+	});
+}
+
+fn moderation_kinds(state: &State, guild: model::Id, user: &User) -> Vec<crate::moderation::Kind> {
+	use crate::moderation::Kind;
+	[Kind::Timeout, Kind::Kick, Kind::Ban]
+		.into_iter()
+		.filter(|kind| state.server_admin_action_allowed(guild, &kind.action(user.id, 0, None)))
+		.collect()
 }
 
 /// Toggles assignable server roles on a member shown in the selected channel's live list.
@@ -561,35 +1023,63 @@ fn roles_menu(
 		&& (state.demo
 			|| (state.gateway_connected
 				&& state.auth == client_core::auth::AuthState::Authenticated));
-	let text = crate::design::palette(ui).text;
-	ui.menu_button(crate::i18n::translate("user-menu-contents-roles"), |ui| {
-		ui.set_min_width(180.0);
-		let background = ui.visuals().window_fill;
-		egui::ScrollArea::vertical()
-			.max_height(320.0)
-			.show(ui, |ui| {
-				for (role, assigned) in roles {
-					let mut checked = assigned;
-					let mut name = egui::RichText::new(&role.name);
-					if role.color != 0 {
-						name = name
-							.color(crate::design::role_name_color(role.color, background, text));
+	let colors = crate::design::palette(ui);
+	crate::context_menu::submenu(
+		ui,
+		crate::context_menu::Leading::None,
+		&crate::i18n::translate("user-menu-contents-roles"),
+		|ui| {
+			ui.set_min_width(180.0);
+			egui::ScrollArea::vertical()
+				.max_height(320.0)
+				.show(ui, |ui| {
+					ui.spacing_mut().item_spacing.y = 2.0;
+					for (role, assigned) in roles {
+						let color = if role.color != 0 {
+							crate::design::role_name_color(role.color, colors.raised, colors.text)
+						} else {
+							colors.text_strong
+						};
+						let row = ui
+							.add_enabled_ui(enabled, |ui| {
+								let r = crate::context_menu::row(
+									ui,
+									crate::context_menu::Leading::None,
+									&role.name,
+									None,
+									color,
+									false,
+									18.0,
+									|ui, rect, c| {
+										crate::context_menu::paint_checkbox_box(
+											ui, rect, c, assigned,
+										);
+									},
+								);
+								r.widget_info(|| {
+									egui::WidgetInfo::selected(
+										egui::Role::CheckBox,
+										ui.is_enabled(),
+										assigned,
+										&role.name,
+									)
+								});
+								r
+							})
+							.inner;
+						if enabled && row.clicked() {
+							*action = Some(Action::SetRole {
+								guild,
+								user,
+								role: role.id,
+								assigned: !assigned,
+							});
+							ui.close();
+						}
 					}
-					if ui
-						.add_enabled(enabled, egui::Checkbox::new(&mut checked, name))
-						.clicked()
-					{
-						*action = Some(Action::SetRole {
-							guild,
-							user,
-							role: role.id,
-							assigned: !assigned,
-						});
-						ui.close();
-					}
-				}
-			});
-	});
+				});
+		},
+	);
 }
 
 #[cfg(test)]

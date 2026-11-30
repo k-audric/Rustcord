@@ -424,6 +424,13 @@ fn preload_gifs(
 	}
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReactionMenuEmoji {
+	pub(crate) emoji: model::ReactionEmoji,
+	pub(crate) shortcode: String,
+	pub(crate) unicode: Option<&'static str>,
+}
+
 /// One emoji in the usage ranking: a catalog index or a custom emoji id, so the list stays
 /// `Copy` and the reaction and composer pickers can share it every frame.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -439,6 +446,7 @@ pub(crate) struct Picker {
 	pub preload: bool,
 	stickers: crate::stickers::Browser,
 	reaction: Option<(Target, egui::Rect, egui::Id)>,
+	last_trigger_rect: Option<egui::Rect>,
 	// ponytail: session-only usage; persist if cross-launch favorites are needed.
 	frequent: Vec<(Used, u32)>,
 	open: bool,
@@ -468,6 +476,7 @@ impl Default for Picker {
 			preload: false,
 			stickers: crate::stickers::Browser::default(),
 			reaction: None,
+			last_trigger_rect: None,
 			frequent: Vec::with_capacity(32),
 			open: false,
 			pending_open: false,
@@ -893,6 +902,100 @@ impl Picker {
 		quick
 	}
 
+	pub(crate) fn clear_trigger_rect(&mut self) {
+		self.last_trigger_rect = None;
+	}
+
+	pub(crate) fn trigger_rect(&self) -> Option<egui::Rect> {
+		self.last_trigger_rect
+	}
+
+	pub(crate) fn record_reaction_emoji(
+		&mut self,
+		state: &mut State,
+		emoji: &model::ReactionEmoji,
+	) {
+		if let Some(id) = emoji.id {
+			self.record_used(Used::Custom(id));
+			if let Some(key) = frecency_key(Used::Custom(id)) {
+				state.record_emoji_use(&key, true);
+			}
+		} else if let Some(text) = emoji.name.as_deref() {
+			self.record(state, text, true);
+		}
+	}
+
+	pub(crate) fn reaction_menu_emojis(&self, state: &State) -> Vec<ReactionMenuEmoji> {
+		const LIMIT: usize = 12;
+		const DEFAULTS: [&str; 12] = [
+			"😭", "👍", "❤️", "😂", "🔥", "🎉", "💯", "👎", "👀", "✅", "🙏", "😢",
+		];
+		let synced = state
+			.emoji_frecency
+			.ranking
+			.reactions
+			.iter()
+			.filter_map(|key| {
+				key.parse()
+					.ok()
+					.map(Id)
+					.filter(|id| state.custom_emoji(*id).is_some())
+					.map(Used::Custom)
+					.or_else(|| catalog_index(key).map(Used::Unicode))
+			});
+		let defaults = DEFAULTS
+			.into_iter()
+			.filter_map(|text| standard().iter().position(|(emoji, _)| *emoji == text))
+			.map(Used::Unicode);
+		let mut seen = Vec::with_capacity(LIMIT);
+		let mut items = Vec::with_capacity(LIMIT);
+		for used in self
+			.frequent
+			.iter()
+			.map(|(used, _)| *used)
+			.chain(synced)
+			.chain(defaults)
+		{
+			if items.len() == LIMIT {
+				break;
+			}
+			if seen.contains(&used) {
+				continue;
+			}
+			let entry = match used {
+				Used::Unicode(index) => standard().get(index).map(|(text, _)| {
+					let primary = discord_names().get(index).map_or("", |(_, name, _)| *name);
+					ReactionMenuEmoji {
+						emoji: model::ReactionEmoji {
+							id: None,
+							name: Some((*text).to_owned()),
+						},
+						shortcode: format!(":{primary}:"),
+						unicode: Some(*text),
+					}
+				}),
+				Used::Custom(id) => state
+					.custom_emoji(id)
+					.filter(|(guild, custom)| {
+						custom.available && !self.nitro_locked(state, Some((guild, custom)))
+					})
+					.map(|(_, custom)| ReactionMenuEmoji {
+						emoji: model::ReactionEmoji {
+							id: Some(custom.id),
+							name: Some(custom.name.clone()),
+						},
+						shortcode: format!(":{}:", custom.name),
+						unicode: None,
+					}),
+			};
+			if let Some(entry) = entry {
+				seen.push(used);
+				items.push(entry);
+			}
+		}
+		items
+	}
+
 	/// This session's most used emoji, then the account's synced ranking for reactions or
 	/// messages, as Discord's frequently used row; custom ones only while their server is
 	/// loaded. Filled with defaults.
@@ -1057,6 +1160,7 @@ impl Picker {
 			self.open && self.tab == Tab::Emoji,
 			&crate::i18n::translate("emoji-picker-show-insert-an-emoji"),
 		);
+		self.last_trigger_rect = Some(trigger.rect);
 		let gif_trigger = crate::icons::toggle(
 			ui,
 			crate::icons::Icon::Gif,
@@ -1156,6 +1260,19 @@ impl Picker {
 					(trigger.rect.top() - 8.0 - height).max(bounds.top()),
 					1.0_f32,
 				)
+			}
+		} else if matches!(self.reaction, Some((Target::React(_), ..))) {
+			let x = (trigger.rect.right() - width)
+				.min(bounds.right() - width)
+				.max(bounds.left());
+			let above = trigger.rect.top() - 8.0 - height;
+			let below = trigger.rect.bottom() + 8.0;
+			if above >= bounds.top() {
+				(x, above, 1.0_f32)
+			} else if below + height <= bounds.bottom() {
+				(x, below, -1.0_f32)
+			} else {
+				(x, (bounds.bottom() - height).max(bounds.top()), 1.0_f32)
 			}
 		} else {
 			// Anchor above the composer with the right edge on the trigger, like a Discord popout.
@@ -3919,6 +4036,76 @@ mod tests {
 		output.textures_delta.clear();
 		assert!(!picker.open && picker.server.is_none() && picker.query.is_empty());
 		assert_eq!(picker.custom.len(), 0);
+	}
+
+	#[test]
+	fn reaction_menu_ranks_frequent_custom_and_positions_picker_inside_bounds() {
+		let mut state = test_support::demo_state();
+		state.gifs.sync_attempted = true;
+		let mut picker = Picker::default();
+		picker.sync(&state, state.selected);
+		let custom_emoji = model::ReactionEmoji {
+			id: Some(Id(9001)),
+			name: Some("rustcord_wave".into()),
+		};
+		picker.record_reaction_emoji(&mut state, &custom_emoji);
+		let menu = picker.reaction_menu_emojis(&state);
+		assert_eq!(menu.len(), 12);
+		assert_eq!(menu[0].emoji, custom_emoji);
+		assert_eq!(menu[0].shortcode, ":rustcord_wave:");
+		assert!(menu[1].shortcode.starts_with(':') && menu[1].shortcode.ends_with(':'));
+
+		fn find_panel(shape: &egui::Shape) -> Option<egui::Rect> {
+			match shape {
+				egui::Shape::Rect(rect)
+					if (rect.rect.width() - WIDTH).abs() < 2.0
+						&& (rect.rect.height() - HEIGHT).abs() < 2.0 =>
+				{
+					Some(rect.rect)
+				}
+				egui::Shape::Vec(shapes) => shapes.iter().find_map(find_panel),
+				_ => None,
+			}
+		}
+		let message = Id(500);
+		let mut avatars = Avatars::default();
+		let mut measure = |anchor: egui::Rect| {
+			let ctx = egui::Context::default();
+			let mut p = Picker::default();
+			p.open_reaction(&state, message, anchor, egui::Id::unique("react-pos"));
+			let mut bounds = egui::Rect::NOTHING;
+			for _ in 0..3 {
+				let mut commands = Vec::new();
+				let output = ctx.run_ui(
+					egui::RawInput {
+						screen_rect: Some(egui::Rect::from_min_size(
+							egui::Pos2::ZERO,
+							egui::vec2(900.0, 700.0),
+						)),
+						..Default::default()
+					},
+					|ui| p.show_reaction(ui, &mut state, &mut avatars, &mut commands),
+				);
+				if let Some(panel) = output.shapes.iter().find_map(|s| find_panel(&s.shape)) {
+					bounds = panel;
+				}
+				output.drop_without_applying_deltas();
+			}
+			bounds
+		};
+		let top_anchor = egui::Rect::from_min_size(egui::pos2(700.0, 20.0), egui::vec2(28.0, 28.0));
+		let top_popout = measure(top_anchor);
+		assert!(
+			top_popout.top() >= top_anchor.bottom(),
+			"top anchor opens below: popout={top_popout:?}"
+		);
+		let bottom_anchor =
+			egui::Rect::from_min_size(egui::pos2(700.0, 640.0), egui::vec2(28.0, 28.0));
+		let bottom_popout = measure(bottom_anchor);
+		assert!(
+			bottom_popout.bottom() <= bottom_anchor.top(),
+			"composer anchor opens above: popout={bottom_popout:?}"
+		);
 	}
 }
 

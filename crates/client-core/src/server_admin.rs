@@ -116,7 +116,8 @@ impl State {
 		user: Id,
 		change: VoiceChange,
 	) -> bool {
-		if !self.user.as_ref().is_some_and(|own| own.id != user)
+		let allow_self = matches!(change, VoiceChange::Mute(_) | VoiceChange::Deafen(_));
+		if (!allow_self && !self.user.as_ref().is_some_and(|own| own.id != user))
 			|| !self.voice.roster.iter().any(|entry| {
 				entry.guild == guild && entry.channel == channel && entry.participant.user == user
 			}) || !self
@@ -128,6 +129,7 @@ impl State {
 		}
 		let permission = match change {
 			VoiceChange::Mute(_) => p::MUTE_MEMBERS,
+			VoiceChange::Deafen(_) => p::DEAFEN_MEMBERS,
 			VoiceChange::Move(_) => p::MOVE_MEMBERS,
 		};
 		self.permission(channel, permission) == Some(true)
@@ -1149,15 +1151,44 @@ impl State {
 							VoiceChange::Mute(muted) => *muted,
 							_ => participant.server_muted,
 						},
-						server_deafened: participant.server_deafened,
-						muted: participant.muted,
-						deafened: participant.deafened,
+						server_deafened: match change {
+							VoiceChange::Deafen(deafened) => *deafened,
+							_ => participant.server_deafened,
+						},
+						muted: match change {
+							VoiceChange::Mute(muted) => {
+								if *muted {
+									true
+								} else {
+									participant.muted && !participant.server_muted
+								}
+							}
+							_ => participant.muted,
+						},
+						deafened: match change {
+							VoiceChange::Deafen(deafened) => {
+								if *deafened {
+									true
+								} else {
+									participant.deafened && !participant.server_deafened
+								}
+							}
+							_ => participant.deafened,
+						},
 						video: participant.video,
 						streaming: participant.streaming,
 						suppressed: participant.suppressed,
 						requesting_to_speak: participant.requesting_to_speak,
 						member: entry.member.map(Box::new),
-						request: None,
+						request: self
+							.voice
+							.active
+							.as_ref()
+							.filter(|call| {
+								self.user.as_ref().is_some_and(|u| u.id == user)
+									&& call.channel == *channel && call.guild == Some(event.guild)
+							})
+							.map(|call| call.request),
 						session: None,
 						own_session: false,
 						negotiation_revision: None,

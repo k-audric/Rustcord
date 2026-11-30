@@ -829,7 +829,11 @@ impl MessagingUi {
 									&language.text("friends-more"),
 									colors.text_strong,
 								);
-								egui::Popup::menu(&more).show(|ui| {
+								crate::context_menu::style_popup(
+									egui::Popup::menu(&more),
+									&more.ctx,
+								)
+								.show(|ui| {
 									design::fade_popout(ui);
 									user_menu::contents(
 										ui,

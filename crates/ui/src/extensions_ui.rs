@@ -138,21 +138,39 @@ pub(crate) fn context_menu_items(ui: &mut egui::Ui, target: extensions::MenuTarg
 /// that is several things at once (a DM row is both a user and a channel). When more than one
 /// target has actions, each group is headed by what it acts on, so equal labels stay distinct.
 /// Absent when no enabled plugin offers an action for any of them.
+pub(crate) fn has_context_targets(ctx: &egui::Context, targets: &[extensions::MenuTarget]) -> bool {
+	targets
+		.iter()
+		.any(|target| has_context_actions(ctx, target.surface()))
+}
+
 pub(crate) fn context_menu_targets(ui: &mut egui::Ui, targets: &[extensions::MenuTarget]) {
+	if context_menu_targets_inline(ui, targets) {
+		crate::context_menu::separator(ui);
+	}
+}
+
+pub(crate) fn context_menu_targets_inline(
+	ui: &mut egui::Ui,
+	targets: &[extensions::MenuTarget],
+) -> bool {
 	let offered: Vec<_> = targets
 		.iter()
 		.filter(|target| has_context_actions(ui.ctx(), target.surface()))
 		.collect();
 	if offered.is_empty() {
-		return;
+		return false;
 	}
-	ui.menu_button(
-		crate::i18n::translate("timeline-message-actions-extensions"),
+	crate::context_menu::submenu(
+		ui,
+		crate::context_menu::Leading::None,
+		&crate::i18n::translate("timeline-message-actions-extensions"),
 		|ui| {
+			ui.set_min_width(170.0);
 			for (index, target) in offered.iter().enumerate() {
 				if offered.len() > 1 {
 					if index > 0 {
-						ui.separator();
+						crate::context_menu::separator(ui);
 					}
 					let heading = match target.surface() {
 						Surface::User => "extensions-ui-menu-group-user",
@@ -168,7 +186,7 @@ pub(crate) fn context_menu_targets(ui: &mut egui::Ui, targets: &[extensions::Men
 			}
 		},
 	);
-	ui.separator();
+	true
 }
 
 fn context_actions(ctx: &egui::Context) -> Arc<Vec<(Surface, MenuAction)>> {
@@ -196,7 +214,9 @@ pub(crate) fn context_menu_entries(ui: &mut egui::Ui, target: &extensions::MenuT
 		.iter()
 		.filter(|(s, _)| *s == surface)
 	{
-		if ui.button(&action.label).clicked() {
+		if crate::context_menu::action(ui, crate::context_menu::Leading::None, &action.label, false)
+			.clicked()
+		{
 			ui.ctx().data_mut(|data| {
 				data.insert_temp::<Option<MenuChoice>>(
 					egui::Id::unique(CONTEXT_CHOICE),
