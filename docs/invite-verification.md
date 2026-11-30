@@ -72,5 +72,6 @@ Implementation evidence checked September 13, 2026:
 Windows and macOS embed verification; Linux opens a temporary GTK4/WebKit6 window. The owner reported a successful
 manual live check on September 13, 2026; this is not an agent-observed interoperability
 test. macOS/Linux live verification remains unverified. Linux uses an ephemeral network
-session and a bounded main-frame query, with no cross-frame passcode IPC. Offline fixtures never
+session, a token-free boolean wake signal, and a bounded main-frame query, with no cross-frame
+passcode IPC. Offline fixtures never
 contact hCaptcha or join a server.
