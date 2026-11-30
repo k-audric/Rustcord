@@ -250,7 +250,7 @@ impl MessagingUi {
 			if !response.has_focus() && !response.lost_focus() {
 				response.request_focus();
 			}
-			let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+			let cancel = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
 			if response.lost_focus() || cancel {
 				let draft = clamp(draft);
 				let target = target.clone();

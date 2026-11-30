@@ -551,8 +551,9 @@ pub(crate) fn immediate_tooltip(response: Response, label: &str) -> Response {
 		&& !response.ctx.input(|input| input.pointer.any_down())
 		&& !egui::Popup::is_any_open(&response.ctx)
 	{
+		let colors = design::palette_for(&response.ctx);
 		egui::Tooltip::for_widget(&response).show(|ui| {
-			ui.label(label);
+			ui.label(design::medium(ui, label, 12.5).color(colors.text_strong));
 		});
 	}
 	response

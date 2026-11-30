@@ -81,7 +81,6 @@ pub struct Dialog {
 	tone: Tone,
 	icon: Option<icons::Icon>,
 	width: f32,
-	dismissable: bool,
 }
 
 /// Outcome of [`Dialog::show`].
@@ -101,7 +100,6 @@ impl Dialog {
 			tone: Tone::Neutral,
 			icon: None,
 			width: 440.0,
-			dismissable: true,
 		}
 	}
 	/// Supporting line under the title. Keep it to one sentence.
@@ -152,7 +150,6 @@ impl Dialog {
 			tone,
 			icon,
 			width,
-			dismissable,
 		} = self;
 		let available = ctx.content_rect().size();
 		let width = width.min(available.x - 32.0).max(200.0);
@@ -168,9 +165,9 @@ impl Dialog {
 				ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
 				ui.spacing_mut().item_spacing.y = 8.0;
 				close |= if let Some(toolbar) = toolbar.take() {
-					toolbar_header(ui, &title, tone, icon, dismissable, toolbar)
+					toolbar_header(ui, &title, tone, icon, toolbar)
 				} else {
-					header(ui, &title, subtitle.as_deref(), tone, icon, dismissable)
+					header(ui, &title, subtitle.as_deref(), tone, icon)
 				};
 				let mut body = Body {
 					ui,
@@ -648,7 +645,6 @@ fn toolbar_header(
 	title: &str,
 	tone: Tone,
 	icon: Option<icons::Icon>,
-	dismissable: bool,
 	toolbar: impl FnOnce(&mut egui::Ui),
 ) -> bool {
 	let title = crate::i18n::translate_if_key(title);
@@ -676,16 +672,13 @@ fn toolbar_header(
 						.wrap_mode(egui::TextWrapMode::Extend),
 					);
 					ui.separator();
-					let toolbar_width =
-						(ui.available_width() - if dismissable { 38.0 } else { 0.0 }).max(80.0);
+					let toolbar_width = (ui.available_width() - 38.0).max(80.0);
 					ui.allocate_ui_with_layout(
 						egui::vec2(toolbar_width, 38.0),
 						egui::Layout::left_to_right(egui::Align::Center),
 						toolbar,
 					);
-					if dismissable {
-						close = close_button(ui).clicked();
-					}
+					close = close_button(ui).clicked();
 				},
 			);
 		});
@@ -707,8 +700,8 @@ fn header_icon(ui: &mut egui::Ui, tone: Tone, icon: Option<icons::Icon>, colors:
 		ui.add_space(4.0);
 	}
 	if let Some(icon) = icon.filter(|_| tone != Tone::Danger) {
-		let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(30.0), egui::Sense::hover());
-		icons::paint(ui.painter(), icon, rect.shrink(3.0), colors.muted);
+		let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(32.0), egui::Sense::hover());
+		icons::paint(ui.painter(), icon, rect.shrink(4.0), colors.muted);
 		ui.add_space(6.0);
 	}
 }
@@ -720,7 +713,6 @@ fn header(
 	subtitle: Option<&str>,
 	tone: Tone,
 	icon: Option<icons::Icon>,
-	dismissable: bool,
 ) -> bool {
 	let title = crate::i18n::translate_if_key(title);
 	let subtitle = subtitle.map(crate::i18n::translate_if_key);
@@ -737,35 +729,52 @@ fn header(
 			ui.set_width(ui.available_width());
 			ui.horizontal_top(|ui| {
 				header_icon(ui, tone, icon, &colors);
-				let text_width =
-					(ui.available_width() - if dismissable { 38.0 } else { 0.0 }).max(1.0);
+				let text_width = (ui.available_width() - 38.0).max(1.0);
 				ui.allocate_ui_with_layout(
 					egui::vec2(text_width, 0.0),
 					egui::Layout::top_down(egui::Align::Min),
 					|ui| {
 						ui.set_width(text_width);
 						ui.spacing_mut().item_spacing.y = 3.0;
-						ui.add(
-							egui::Label::new(
-								design::semibold(ui, title, 18.0).color(colors.text_strong),
-							)
-							.wrap(),
-						);
 						if let Some(subtitle) = subtitle {
+							ui.add(
+								egui::Label::new(
+									design::semibold(ui, title, 18.0).color(colors.text_strong),
+								)
+								.wrap(),
+							);
 							ui.add(
 								egui::Label::new(
 									RichText::new(subtitle).size(13.5).color(colors.muted),
 								)
 								.wrap(),
 							);
+						} else {
+							let font = egui::FontId::new(18.0, design::semibold_family(ui.ctx()));
+							let galley = ui.painter().layout(
+								title.to_owned(),
+								font,
+								colors.text_strong,
+								text_width,
+							);
+							if galley.rows.len() <= 1 && galley.size().y < 32.0 {
+								let slot = egui::Rect::from_min_size(
+									egui::Pos2::ZERO,
+									egui::vec2(text_width, 32.0),
+								);
+								let top_pad =
+									design::centered_text_origin(slot, &galley).y.max(0.0);
+								if top_pad > 0.0 {
+									ui.add_space(top_pad);
+								}
+							}
+							ui.add(egui::Label::new(galley));
 						}
 					},
 				);
-				if dismissable {
-					ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-						close = close_button(ui).clicked();
-					});
-				}
+				ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+					close = close_button(ui).clicked();
+				});
 			});
 		});
 	ui.add_space(8.0);
@@ -915,5 +924,91 @@ fn enter_after_shown_frame(
 		ctx.data_mut(|data| data.remove_temp::<u64>(key));
 	} else if !ctx.will_discard() {
 		ctx.data_mut(|data| data.insert_temp(key, frame));
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn collect_shapes(
+		shape: &egui::epaint::Shape,
+		badges: &mut Vec<egui::Rect>,
+		title_y: &mut Option<f32>,
+	) {
+		match shape {
+			egui::epaint::Shape::Vec(items) => {
+				for item in items {
+					collect_shapes(item, badges, title_y);
+				}
+			}
+			egui::epaint::Shape::Rect(rect)
+				if (rect.rect.width() - 32.0).abs() < 0.5
+					&& (rect.rect.height() - 32.0).abs() < 0.5 =>
+			{
+				badges.push(rect.rect);
+			}
+			egui::epaint::Shape::Text(text) if text.galley.text() == "Delete message?" => {
+				let bounds = if text.galley.mesh_bounds.is_positive() {
+					text.galley.mesh_bounds
+				} else {
+					text.galley.rect
+				};
+				let baseline =
+					text.galley.rows.first().and_then(|placed| {
+						placed.row.glyphs.first().map(|g| placed.pos.y + g.pos.y)
+					});
+				let optical_center = match baseline {
+					Some(base) if bounds.min.y < base && bounds.max.y > base => {
+						0.5 * (bounds.min.y + base + (bounds.max.y - base) * 0.25)
+					}
+					_ => bounds.center().y,
+				};
+				*title_y = Some(text.pos.y + optical_center);
+			}
+			_ => {}
+		}
+	}
+
+	#[test]
+	fn single_line_dialog_title_centers_against_header_badge() {
+		let ctx = egui::Context::default();
+		design::set_reduced_motion(&ctx, true);
+		let mut badges = Vec::new();
+		let mut title_y = None;
+		for step in 0..2 {
+			badges.clear();
+			title_y = None;
+			let mut output = ctx.run_ui(
+				egui::RawInput {
+					screen_rect: Some(egui::Rect::from_min_size(
+						egui::Pos2::ZERO,
+						egui::vec2(640.0, 480.0),
+					)),
+					time: Some(f64::from(step)),
+					..Default::default()
+				},
+				|_| {
+					let _ = Confirm::new(
+						"delete-title-center-test",
+						"Delete message?",
+						"This permanently removes the selected message.",
+					)
+					.danger()
+					.show(&ctx);
+				},
+			);
+			for clipped in &output.shapes {
+				collect_shapes(&clipped.shape, &mut badges, &mut title_y);
+			}
+			output.textures_delta.clear();
+		}
+		let badge = badges.first().expect("32x32 danger header badge");
+		let title_center_y = title_y.expect("rendered dialog title");
+		assert!(
+			(title_center_y - badge.center().y).abs() <= 2.0,
+			"title optical center {title_center_y} should align with badge center {}",
+			badge.center().y
+		);
 	}
 }

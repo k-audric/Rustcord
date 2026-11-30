@@ -1,4 +1,5 @@
 //! Shared user actions; rendering only records intent, dispatched after borrowed rows finish.
+use crate::design;
 use crate::shortcuts::{Intent, ShortcutView};
 use client_core::{Command, State};
 use model::{Shortcut, User};
@@ -386,7 +387,7 @@ pub(crate) fn contents_with_voice(
 			if copy_user.clicked()
 				&& let Some(username) = username
 			{
-				ui.ctx().copy_text(username);
+				design::copy_text(ui.ctx(), username, "Copied username");
 				ui.close();
 			}
 		}
@@ -817,7 +818,7 @@ pub(crate) fn contents_with_voice(
 			.on_hover_text(crate::i18n::translate("profiles-report-hint"))
 			.clicked()
 			{
-				ui.ctx().copy_text(user.id.to_string());
+				design::copy_text(ui.ctx(), user.id.to_string(), "Copied user ID");
 				ui.ctx()
 					.open_url(egui::OpenUrl::new_tab(crate::profiles::REPORT_URL));
 				ui.close();
@@ -992,7 +993,7 @@ pub(crate) fn contents_with_voice(
 		)
 		.clicked()
 		{
-			ui.ctx().copy_text(user.id.to_string());
+			design::copy_text(ui.ctx(), user.id.to_string(), "Copied user ID");
 			ui.close();
 		}
 	});

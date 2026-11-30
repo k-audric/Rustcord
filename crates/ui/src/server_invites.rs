@@ -425,10 +425,14 @@ impl InvitesUi {
 													))
 													.clicked()
 												{
-													ui.ctx().copy_text(format!(
-														"https://discord.gg/{}",
-														invite.code
-													));
+													design::copy_text(
+														ui.ctx(),
+														format!(
+															"https://discord.gg/{}",
+															invite.code
+														),
+														"Copied invite link",
+													);
 													self.copied = Some((
 														invite.code.clone(),
 														ui.input(|input| input.time) + 2.0,

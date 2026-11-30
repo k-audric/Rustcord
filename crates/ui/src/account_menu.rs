@@ -477,7 +477,7 @@ impl MessagingUi {
 		)
 		.clicked()
 		{
-			ui.ctx().copy_text(user_id.to_string());
+			design::copy_text(ui.ctx(), user_id.to_string(), "Copied user ID");
 			self.account_menu.close = true;
 		}
 	}
@@ -694,20 +694,34 @@ impl MessagingUi {
 			.collect();
 		let mut clicked_clan = None;
 		if let Some(profile) = profile {
-			let mut handle = profile.username.clone();
-			if !profile.pronouns.is_empty() {
-				handle.push_str(" • ");
-				handle.push_str(&profile.pronouns);
-			}
 			ui.scope(|ui| {
 				ui.spacing_mut().interact_size.y = profiles::IDENTITY_CHIP_HEIGHT;
 				ui.horizontal_wrapped(|ui| {
 					ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-					ui.add(
-						egui::Label::new(design::medium(ui, &handle, 13.5).color(theme.muted))
+					let username = ui
+						.add(
+							egui::Label::new(
+								design::medium(ui, &profile.username, 13.5).color(theme.muted),
+							)
+							.selectable(false)
+							.sense(egui::Sense::click())
+							.extend(),
+						)
+						.on_hover_cursor(egui::CursorIcon::PointingHand)
+						.on_hover_text("Copy username");
+					if username.clicked() {
+						design::copy_text(ui.ctx(), profile.username.clone(), "Copied username");
+					}
+					if !profile.pronouns.is_empty() {
+						ui.add(
+							egui::Label::new(
+								design::medium(ui, format!("• {}", profile.pronouns), 13.5)
+									.color(theme.muted),
+							)
 							.selectable(false)
 							.extend(),
-					);
+						);
+					}
 					if let Some(clan) = &clan {
 						let resp =
 							profiles::clan_chip(ui, theme, &mut self.avatars, clan, state.demo);

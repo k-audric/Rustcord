@@ -1,4 +1,4 @@
-use crate::design::LazyHover;
+use crate::design::{self, LazyHover};
 use crate::markdown::{FormatCache, Formatted, discord_url};
 use client_core::State;
 use egui::RichText;
@@ -2383,8 +2383,11 @@ fn message_actions(
 			)
 			.clicked()
 			{
-				ui.ctx()
-					.copy_text(crate::i18n::message_text(message).into_owned());
+				design::copy_text(
+					ui.ctx(),
+					crate::i18n::message_text(message).into_owned(),
+					"Copied message",
+				);
 				ui.close();
 			}
 			if context_menu::action(
@@ -2541,7 +2544,7 @@ fn message_actions(
 				)
 				.clicked()
 			{
-				ui.ctx().copy_text(link.to_owned());
+				design::copy_text(ui.ctx(), link.to_owned(), "Copied message link");
 				ui.close();
 			}
 
@@ -2573,7 +2576,7 @@ fn message_actions(
 			)
 			.clicked()
 			{
-				ui.ctx().copy_text(message.id.to_string());
+				design::copy_text(ui.ctx(), message.id.to_string(), "Copied message ID");
 				ui.close();
 			}
 		});

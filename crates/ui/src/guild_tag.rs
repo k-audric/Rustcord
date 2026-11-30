@@ -392,7 +392,7 @@ fn paint_card(
 					.on_hover_cursor(egui::CursorIcon::PointingHand)
 					.clicked()
 				{
-					ui.ctx().copy_text(clan.guild.to_string());
+					design::copy_text(ui.ctx(), clan.guild.to_string(), "Copied server ID");
 					*close = true;
 				}
 			}

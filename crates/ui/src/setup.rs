@@ -156,7 +156,7 @@ impl MessagingUi {
 				});
 			});
 		design::apply_modal_transform(ctx, modal.response.layer_id, modal.response.rect, motion);
-		if step + 1 == STEPS.len()
+		if !egui::Popup::is_any_open(ctx)
 			&& ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 		{
 			finish = true;

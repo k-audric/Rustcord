@@ -46,12 +46,8 @@ impl ChannelBrowser {
 				let show_all = state.channel_list_opt_in(guild) != Some(true);
 				let mut toggled = show_all;
 				ui.add_enabled_ui(enabled, |ui| {
-					if crate::channel_menu::toggle_row(
-						ui,
-						"channel-browser-show-all-channels",
-						&mut toggled,
-					)
-					.changed()
+					if design::switch(ui, "channel-browser-show-all-channels", None, &mut toggled)
+						.changed()
 					{
 						change = Some(Change::ShowAll(toggled));
 					}

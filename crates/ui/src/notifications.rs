@@ -405,11 +405,13 @@ impl MessagingUi {
 					egui::WidgetInfo::selected(egui::Role::Button, true, home, label.clone())
 				});
 				design::rail_name(&response, &label);
-				response.context_menu(|ui| {
-					design::fade_popout(ui);
-					ui.set_width(232.0);
-					self.server_menu.all_read_item(ui, state);
-				});
+				crate::context_menu::style_popup(egui::Popup::context_menu(&response), ui.ctx())
+					.show(|ui| {
+						design::fade_popout(ui);
+						ui.set_width(232.0);
+						ui.spacing_mut().item_spacing.y = 2.0;
+						self.server_menu.all_read_item(ui, state);
+					});
 				if response
 					.on_hover_cursor(egui::CursorIcon::PointingHand)
 					.clicked()

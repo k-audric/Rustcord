@@ -2390,7 +2390,7 @@ impl MessagingUi {
 		let colors = design::palette(ui);
 		let input_id = ui.make_persistent_id("member-list-search-input");
 		let mut focused = ui.ctx().memory(|m| m.has_focus(input_id));
-		if focused && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+		if focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
 			self.member_list_search.text.clear();
 			ui.ctx().memory_mut(|m| m.surrender_focus(input_id));
 			focused = false;
@@ -3787,88 +3787,88 @@ impl MessagingUi {
 		if muted {
 			paint_mute_slash(ui, &bell);
 		}
-		egui::Popup::menu(&bell)
-			.id(bell.id.with(("channel-notif", c.id, state.generation)))
-			.frame(
-				egui::Frame::popup(ui.style())
-					.fill(colors.chat)
-					.inner_margin(6)
-					.corner_radius(8),
-			)
-			.show(|ui| {
-				use client_core::channel_actions::{Action, Mute};
-				design::fade_popout(ui);
-				ui.set_width(220.0);
-				ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
-				ui.spacing_mut().item_spacing.y = 1.0;
-				let mut chosen = None;
-				ui.add_enabled_ui(available, |ui| {
-					if muted
-						&& ui
-							.add_sized(
-								[ui.available_width(), 28.0],
-								egui::Button::new(crate::i18n::translate(
-									"channel-menu-context-unmute-channel",
-								))
-								.frame_when_inactive(false)
-								.corner_radius(6),
+		crate::context_menu::style_popup(
+			egui::Popup::menu(&bell).id(bell.id.with(("channel-notif", c.id, state.generation))),
+			ui.ctx(),
+		)
+		.show(|ui| {
+			use client_core::channel_actions::{Action, Mute};
+			design::fade_popout(ui);
+			ui.set_width(220.0);
+			ui.spacing_mut().item_spacing.y = 2.0;
+			let mut chosen = None;
+			ui.add_enabled_ui(available, |ui| {
+				if muted
+					&& crate::context_menu::action(
+						ui,
+						crate::context_menu::Leading::Icon(icons::Icon::Bell),
+						"channel-menu-context-unmute-channel",
+						false,
+					)
+					.clicked()
+				{
+					chosen = Some(Action::Mute(Mute::Unmute));
+				}
+				crate::context_menu::submenu_with_options(
+					ui,
+					crate::context_menu::Leading::Icon(icons::Icon::Bell),
+					"channel-menu-context-mute-channel",
+					None,
+					egui::PopupCloseBehavior::CloseOnClick,
+					|ui| {
+						ui.set_width(210.0);
+						for (label, seconds) in [
+							("channel-menu-report-capacity-for-15-minutes", 900),
+							("channel-menu-report-capacity-for-1-hour", 3600),
+							("channel-menu-report-capacity-for-3-hours", 10800),
+							("channel-menu-report-capacity-for-8-hours", 28800),
+							("channel-menu-report-capacity-for-24-hours", 86400),
+						] {
+							if crate::context_menu::action(
+								ui,
+								crate::context_menu::Leading::None,
+								label,
+								false,
 							)
 							.clicked()
-					{
-						chosen = Some(Action::Mute(Mute::Unmute));
-					}
-					ui.menu_button(
-						crate::i18n::translate("channel-menu-context-mute-channel"),
-						|ui| {
-							for (label, seconds) in [
-								("channel-menu-report-capacity-for-15-minutes", 900),
-								("channel-menu-report-capacity-for-1-hour", 3600),
-								("channel-menu-report-capacity-for-3-hours", 10800),
-								("channel-menu-report-capacity-for-8-hours", 28800),
-								("channel-menu-report-capacity-for-24-hours", 86400),
-							] {
-								if ui.button(crate::i18n::translate_if_key(label)).clicked() {
-									chosen = Some(Action::Mute(Mute::For(seconds)));
-									ui.close();
-								}
-							}
-							if ui
-								.button(crate::i18n::translate(
-									"channel-menu-context-until-i-turn-it-back-on",
-								))
-								.clicked()
 							{
-								chosen = Some(Action::Mute(Mute::Forever));
+								chosen = Some(Action::Mute(Mute::For(seconds)));
 								ui.close();
 							}
-						},
-					);
-					ui.separator();
-					let level = state.channel_notification_level(c.id);
-					for (value, label) in [
-						(0, "channel-menu-report-capacity-all-messages"),
-						(1, "channel-menu-report-capacity-only-mentions"),
-						(2, "channel-menu-report-capacity-nothing"),
-						(3, "channel-menu-report-capacity-use-server-default"),
-					] {
-						if ui
-							.selectable_label(
-								level == Some(value),
-								crate::i18n::translate_if_key(label),
-							)
-							.clicked()
-						{
-							chosen = Some(Action::Notifications(value));
 						}
+						if crate::context_menu::action(
+							ui,
+							crate::context_menu::Leading::None,
+							"channel-menu-context-until-i-turn-it-back-on",
+							false,
+						)
+						.clicked()
+						{
+							chosen = Some(Action::Mute(Mute::Forever));
+							ui.close();
+						}
+					},
+				);
+				crate::context_menu::separator(ui);
+				let level = state.channel_notification_level(c.id);
+				for (value, label) in [
+					(0, "channel-menu-report-capacity-all-messages"),
+					(1, "channel-menu-report-capacity-only-mentions"),
+					(2, "channel-menu-report-capacity-nothing"),
+					(3, "channel-menu-report-capacity-use-server-default"),
+				] {
+					if crate::context_menu::radio(ui, label, None, level == Some(value)).clicked() {
+						chosen = Some(Action::Notifications(value));
 					}
-				});
-				if let Some(action) = chosen {
-					if let Some(command) = state.request_channel_action(c.id, action) {
-						commands.push(command);
-					}
-					ui.close();
 				}
 			});
+			if let Some(action) = chosen {
+				if let Some(command) = state.request_channel_action(c.id, action) {
+					commands.push(command);
+				}
+				ui.close();
+			}
+		});
 	}
 
 	fn channel_header(
@@ -4423,9 +4423,7 @@ impl MessagingUi {
 							close = true;
 						}
 						if dialog::action(ui, "Copy topic", dialog::Action::Outline).clicked() {
-							ui.ctx().copy_text(topic.to_owned());
-							self.toasts
-								.push(design::Level::Info, "Channel topic copied.");
+							design::copy_text(ui.ctx(), topic.to_owned(), "Copied channel topic");
 						}
 					});
 				});
@@ -4835,7 +4833,7 @@ impl MessagingUi {
 							.on_hover_cursor(egui::CursorIcon::PointingHand)
 							.clicked() && let Some((_, _, text)) = &self.editing
 					{
-						ui.ctx().copy_text(text.clone());
+						design::copy_text(ui.ctx(), text.clone(), "Copied edit text");
 					}
 					ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
 						ui.add(
@@ -5358,30 +5356,45 @@ impl MessagingUi {
                         self.extensions.composer_menu(ui, state);
                     }
                     if let Some(attach) = attach {
-                        egui::Popup::menu(&attach)
-                            .id(attach_popup_id)
-                            .show(|ui| {
-                                design::fade_popout(ui);
-                                ui.set_min_width(200.0);
-                                ui.spacing_mut().button_padding = egui::vec2(8.0, 6.0);
-                                // Discord-style rows: the glyph follows the row's text colour, so it dims when disabled.
-                                let item = |icon: icons::Icon, key: &str| {
-                                    egui::Button::new((
-                                        egui::Atom::paint(egui::Vec2::splat(18.0), move |ui, args| {
-                                            icons::paint(ui.painter(), icon, args.rect, args.fallback_text_color);
-                                        }),
-                                        crate::i18n::translate(key),
-                                    ))
-                                };
-                                if ui.add_enabled(can_attach, item(icons::Icon::File, "lib-ime-updates-text-attach-files")).clicked() {
-                                    self.attach_requested = true;
-                                    ui.close();
-                                }
-                                if ui.add_enabled(can_create_poll, item(icons::Icon::ChartBar, "lib-ime-updates-text-create-a-poll")).clicked() {
-                                    self.poll_creator.open(state, channel);
-                                    ui.close();
-                                }
-                            });
+                        crate::context_menu::style_popup(
+                            egui::Popup::menu(&attach).id(attach_popup_id),
+                            ui.ctx(),
+                        )
+                        .show(|ui| {
+                            design::fade_popout(ui);
+                            ui.set_width(204.0);
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            if ui
+                                .add_enabled_ui(can_attach, |ui| {
+                                    crate::context_menu::action(
+                                        ui,
+                                        crate::context_menu::Leading::Icon(icons::Icon::File),
+                                        "lib-ime-updates-text-attach-files",
+                                        false,
+                                    )
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                self.attach_requested = true;
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled_ui(can_create_poll, |ui| {
+                                    crate::context_menu::action(
+                                        ui,
+                                        crate::context_menu::Leading::Icon(icons::Icon::ChartBar),
+                                        "lib-ime-updates-text-create-a-poll",
+                                        false,
+                                    )
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                self.poll_creator.open(state, channel);
+                                ui.close();
+                            }
+                        });
                     }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -5566,8 +5579,12 @@ impl MessagingUi {
                         let composer_escape = keyboard_enabled
                             && !self.ime_active
                             && !ime_this_frame
+                            && !self.mention_menu.claims_tab()
+                            && !egui::Popup::is_any_open(ctx)
                             && ctx.memory(|m| {
-                                m.has_focus(composer_id) || m.had_focus_last_frame(composer_id)
+                                m.top_modal_layer().is_none()
+                                    && (m.has_focus(composer_id)
+                                        || m.had_focus_last_frame(composer_id))
                             });
                         cancel_edit |= editing_here
                             && composer_escape
@@ -6872,9 +6889,9 @@ impl MessagingUi {
 		let colors = crate::design::palette(ui);
 		let background = crate::design::window_palette(ui);
 		if !settings_open
-			&& !self.switcher.is_open()
-			&& !self.command_palette.is_open()
 			&& !self.ime_active
+			&& !self.switcher.is_composing()
+			&& !self.command_palette.is_composing()
 			&& ctx.input(|input| {
 				input.focused
 					&& !input
@@ -6888,13 +6905,23 @@ impl MessagingUi {
 					egui::Key::P,
 				)
 			}) {
-				self.command_palette.open(&ctx);
+				if self.command_palette.is_open() {
+					self.command_palette.dismiss(&ctx, true);
+				} else {
+					self.switcher.dismiss(&ctx, false);
+					self.command_palette.open(&ctx);
+				}
 			} else if ctx.input_mut(|input| {
 				self.keybinds
 					.chords(model::KeybindAction::SwitchConversation)
 					.any(|chord| crate::keybinds::pressed(input, chord))
 			}) {
-				self.switcher.open(&ctx);
+				if self.switcher.is_open() {
+					self.switcher.dismiss(&ctx, true);
+				} else {
+					self.command_palette.dismiss(&ctx, false);
+					self.switcher.open(&ctx);
+				}
 			}
 		}
 		if !settings_open
@@ -7098,7 +7125,7 @@ impl MessagingUi {
 		let layered = design::layered_sections(ui);
 		let navigation = egui::Panel::left("navigation")
 			.resizable(true)
-			.show_separator_line(!design::has_window_background(ui))
+			.show_separator_line(!layered)
 			.default_size(rail + f32::from(self.reading_preferences.sidebar_width).min(sidebar_max))
 			.size_range(rail + 190.0..=rail + sidebar_max)
 			.frame(
@@ -7377,7 +7404,7 @@ impl MessagingUi {
 			}
 			egui::Panel::right("search-pane")
 				.resizable(false)
-				.show_separator_line(!design::has_window_background(ui) && search_opacity > 0.05)
+				.show_separator_line(!layered && search_opacity > 0.05)
 				.exact_size(search_width)
 				.frame(
 					egui::Frame::new()
@@ -7488,9 +7515,7 @@ impl MessagingUi {
 				if can_draw_people {
 					egui::Panel::right("people-pane")
 						.resizable(false)
-						.show_separator_line(
-							!design::has_window_background(ui) && people_opacity > 0.05,
-						)
+						.show_separator_line(!layered && people_opacity > 0.05)
 						.exact_size(people_width)
 						.frame(
 							egui::Frame::new()
@@ -7527,9 +7552,7 @@ impl MessagingUi {
 			} else if can_draw_people {
 				egui::Panel::right("people-pane")
 					.resizable(false)
-					.show_separator_line(
-						!design::has_window_background(ui) && people_opacity > 0.05,
-					)
+					.show_separator_line(!layered && people_opacity > 0.05)
 					.exact_size(people_width)
 					.frame(
 						egui::Frame::new()
@@ -7568,6 +7591,7 @@ impl MessagingUi {
 		if threads_width > 0.0 {
 			egui::Panel::right("threads-drawer")
 				.resizable(false)
+				.show_separator_line(false)
 				.exact_size(threads_width)
 				.frame(
 					egui::Frame::new()
@@ -7579,13 +7603,17 @@ impl MessagingUi {
 							)
 							.gamma_multiply(threads_opacity),
 						)
-						.stroke(egui::Stroke::new(
-							1.0,
-							design::hairline_color(design::effective_dark(
-								ctx.theme() == egui::Theme::Dark,
-							))
-							.gamma_multiply(threads_opacity),
-						))
+						.stroke(if layered {
+							egui::Stroke::NONE
+						} else {
+							egui::Stroke::new(
+								1.0,
+								design::hairline_color(design::effective_dark(
+									ctx.theme() == egui::Theme::Dark,
+								))
+								.gamma_multiply(threads_opacity),
+							)
+						})
 						.inner_margin(egui::Margin::symmetric(14, 12)),
 				)
 				.show(ui, |ui| {
@@ -7724,6 +7752,7 @@ impl MessagingUi {
 						egui::Panel::left("voice-stage")
 							.exact_size(ui.available_width() - chat_width)
 							.resizable(false)
+							.show_separator_line(!layered)
 							.frame(egui::Frame::NONE)
 							.show(ui, |ui| {
 								self.voice_channel(ui, state, channel, &mut commands);
@@ -8715,6 +8744,9 @@ impl MessagingUi {
 		self.scroll.clear_if_unbound(&ctx);
 		self.scroll.paint(&ctx);
 		self.handle_zoom_shortcuts(&ctx);
+		if let Some(msg) = design::take_copy_feedback(&ctx) {
+			self.toasts.push_hud("copied", msg);
+		}
 		// Clear the title bar and channel header so a notice never sits on the chrome.
 		self.toasts
 			.show(&ctx, if self.shows_title_bar() { 96.0 } else { 60.0 });

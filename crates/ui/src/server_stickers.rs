@@ -380,13 +380,23 @@ impl StickersUi {
 													"server-stickers-show-sticker-actions",
 												),
 											);
-											egui::Popup::menu(&button).show(|ui| {
+											crate::context_menu::style_popup(
+												egui::Popup::menu(&button),
+												ui.ctx(),
+											)
+											.show(|ui| {
 												design::fade_popout(ui);
-												if ui
-													.button(crate::i18n::translate(
-														"server-stickers-show-edit",
-													))
-													.clicked()
+												ui.set_width(180.0);
+												ui.spacing_mut().item_spacing.y = 2.0;
+												if crate::context_menu::action(
+													ui,
+													crate::context_menu::Leading::Icon(
+														icons::Icon::Pencil,
+													),
+													"server-stickers-show-edit",
+													false,
+												)
+												.clicked()
 												{
 													self.dialog = Some(Dialog::Edit {
 														id: row.sticker.id,
@@ -399,14 +409,15 @@ impl StickersUi {
 													});
 													ui.close();
 												}
-												if ui
-													.button(
-														RichText::new(crate::i18n::translate(
-															"server-stickers-show-delete-sticker",
-														))
-														.color(design::palette(ui).danger),
-													)
-													.clicked()
+												if crate::context_menu::action(
+													ui,
+													crate::context_menu::Leading::Icon(
+														icons::Icon::Trash,
+													),
+													"server-stickers-show-delete-sticker",
+													true,
+												)
+												.clicked()
 												{
 													self.dialog = Some(Dialog::Delete {
 														id: row.sticker.id,

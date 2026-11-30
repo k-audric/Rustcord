@@ -499,6 +499,16 @@ impl CommandPalette {
 		self.open
 	}
 
+	pub(super) fn is_composing(&self) -> bool {
+		self.composing
+	}
+
+	pub(super) fn dismiss(&mut self, ctx: &egui::Context, restore: bool) {
+		if self.open {
+			self.close(ctx, restore);
+		}
+	}
+
 	pub(super) fn open(&mut self, ctx: &egui::Context) {
 		if self.open {
 			return;
@@ -755,7 +765,7 @@ impl CommandPalette {
 				}
 				ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
 					ui.add_enabled_ui(!blocked, |ui| {
-						if design::secondary_button(ui, "Close").clicked() {
+						if design::button(ui, "Close", design::ButtonKind::Outline).clicked() {
 							cancel = true;
 						}
 					});

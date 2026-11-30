@@ -362,23 +362,30 @@ pub(crate) fn activity_card(
 						20.0,
 						&crate::i18n::translate("profiles-activity-card-activity-options"),
 					);
-					egui::Popup::menu(&more).show(|ui| {
-						crate::design::fade_popout(ui);
-						if ui
-							.button(crate::i18n::translate(
+					crate::context_menu::style_popup(egui::Popup::menu(&more), ui.ctx()).show(
+						|ui| {
+							crate::design::fade_popout(ui);
+							ui.set_width(196.0);
+							if crate::context_menu::action(
+								ui,
+								crate::context_menu::Leading::Icon(Icon::Copy),
 								"profiles-activity-card-copy-activity",
-							))
+								false,
+							)
 							.clicked()
-						{
-							let mut text = activity_summary(activity);
-							for line in [&activity.details, &activity.state].into_iter().flatten() {
-								text.push('\n');
-								text.push_str(line);
+							{
+								let mut text = activity_summary(activity);
+								for line in
+									[&activity.details, &activity.state].into_iter().flatten()
+								{
+									text.push('\n');
+									text.push_str(line);
+								}
+								design::copy_text(ui.ctx(), text, "Copied activity");
+								ui.close();
 							}
-							ui.copy_text(text);
-							ui.close();
-						}
-					});
+						},
+					);
 				});
 			});
 			ui.add_space(4.0);
@@ -1090,15 +1097,20 @@ pub(crate) fn known_username(state: &State, user: Id) -> Option<String> {
 pub(crate) fn copy_username_button(ui: &mut egui::Ui, state: &State, user: &User) {
 	let username = known_username(state, user.id);
 	if ui
-		.add_enabled(
-			username.is_some(),
-			egui::Button::new(crate::i18n::translate("profiles-copy-username")),
-		)
+		.add_enabled_ui(username.is_some(), |ui| {
+			crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(Icon::Copy),
+				"profiles-copy-username",
+				false,
+			)
+		})
+		.inner
 		.on_disabled_hover_text(crate::i18n::translate("profiles-username-unavailable"))
 		.clicked()
 		&& let Some(username) = username
 	{
-		ui.ctx().copy_text(username);
+		design::copy_text(ui.ctx(), username, "Copied username");
 		ui.close();
 	}
 }
@@ -1116,10 +1128,18 @@ pub(crate) fn ignore_button(
 		"profiles-ignore"
 	};
 	let clicked = ui
-		.add_enabled(
+		.add_enabled_ui(
 			enabled && ignored.is_some() && state.user_blocked(user.id) == Some(false),
-			egui::Button::new(crate::i18n::translate(label)),
+			|ui| {
+				crate::context_menu::action(
+					ui,
+					crate::context_menu::Leading::Icon(Icon::EyeSlash),
+					label,
+					false,
+				)
+			},
 		)
+		.inner
 		.on_hover_text(crate::i18n::translate("profiles-ignore-hint"))
 		.clicked();
 	if !clicked {
@@ -1133,16 +1153,16 @@ pub(crate) fn ignore_button(
 }
 /// Opens Discord's support form in the browser and copies the user ID it asks for.
 pub(crate) fn report_button(ui: &mut egui::Ui, user: &User) {
-	let colors = design::palette(ui);
-	if ui
-		.button(
-			RichText::new(crate::i18n::translate("profiles-report-user-profile"))
-				.color(colors.danger),
-		)
-		.on_hover_text(crate::i18n::translate("profiles-report-hint"))
-		.clicked()
+	if crate::context_menu::action(
+		ui,
+		crate::context_menu::Leading::Icon(Icon::ShieldWarning),
+		"profiles-report-user-profile",
+		true,
+	)
+	.on_hover_text(crate::i18n::translate("profiles-report-hint"))
+	.clicked()
 	{
-		ui.ctx().copy_text(user.id.to_string());
+		design::copy_text(ui.ctx(), user.id.to_string(), "Copied user ID");
 		ui.ctx().open_url(egui::OpenUrl::new_tab(REPORT_URL));
 		ui.close();
 	}
@@ -1319,25 +1339,32 @@ fn more_menu(
 	dm_channel: Option<Id>,
 	full: &mut bool,
 ) -> Option<Action> {
-	let colors = design::palette(ui);
 	let mut action = None;
-	ui.set_min_width(200.0);
-	ui.spacing_mut().button_padding = vec2(8.0, 6.0);
+	ui.set_width(216.0);
+	ui.spacing_mut().item_spacing.y = 2.0;
 	let own_profile = state.user.as_ref().is_some_and(|own| own.id == user.id);
 	// The footer owns message composition, so the menu does not repeat it.
 	if user.webhook
-		&& ui
-			.button(crate::i18n::translate("profiles-more-menu-copy-webhook-id"))
-			.clicked()
+		&& crate::context_menu::action(
+			ui,
+			crate::context_menu::Leading::IdBadge,
+			"profiles-more-menu-copy-webhook-id",
+			false,
+		)
+		.clicked()
 	{
-		ui.ctx().copy_text(user.id.to_string());
+		design::copy_text(ui.ctx(), user.id.to_string(), "Copied webhook ID");
 		ui.close();
 	}
 	if !user.webhook {
 		if !*full
-			&& ui
-				.button(crate::i18n::translate("profiles-view-full-profile"))
-				.clicked()
+			&& crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(Icon::Profile),
+				"profiles-view-full-profile",
+				false,
+			)
+			.clicked()
 		{
 			*full = true;
 			ui.close();
@@ -1349,28 +1376,36 @@ fn more_menu(
 	}
 	let enabled = actions_enabled(state);
 	let friend = state.friends().any(|friend| friend.id == user.id);
-	ui.separator();
+	crate::context_menu::separator(ui);
 	if ui
-		.add_enabled(
-			enabled,
-			egui::Button::new(crate::i18n::translate("profiles-more-menu-add-note")),
-		)
+		.add_enabled_ui(enabled, |ui| {
+			crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(Icon::Pencil),
+				"profiles-more-menu-add-note",
+				false,
+			)
+		})
+		.inner
 		.clicked()
 	{
 		action = Some(Action::Menu(crate::user_menu::Action::Note(user.clone())));
 		ui.close();
 	}
 	if ui
-		.add_enabled(
-			enabled && friend,
-			egui::Button::new(crate::i18n::translate_if_key(
-				&(if state.friend_nickname(user.id).is_some() {
-					crate::i18n::translate("profiles-more-menu-edit-friend-nickname")
+		.add_enabled_ui(enabled && friend, |ui| {
+			crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(Icon::Pencil),
+				if state.friend_nickname(user.id).is_some() {
+					"profiles-more-menu-edit-friend-nickname"
 				} else {
-					crate::i18n::translate("profiles-more-menu-add-friend-nickname")
-				}),
-			)),
-		)
+					"profiles-more-menu-add-friend-nickname"
+				},
+				false,
+			)
+		})
+		.inner
 		.on_disabled_hover_text(crate::i18n::translate(
 			"profiles-more-menu-private-nicknames-are-available-for-confirmed-friends",
 		))
@@ -1381,20 +1416,23 @@ fn more_menu(
 		)));
 		ui.close();
 	}
-	ui.separator();
+	crate::context_menu::separator(ui);
 	if let Some(channel) = dm_channel {
 		let muted = state.dm_muted(channel) == Some(true);
 		if ui
-			.add_enabled(
-				enabled,
-				egui::Button::new(crate::i18n::translate_if_key(
-					&(if muted {
-						crate::i18n::translate("profiles-more-menu-unmute")
+			.add_enabled_ui(enabled, |ui| {
+				crate::context_menu::action(
+					ui,
+					crate::context_menu::Leading::Icon(Icon::Bell),
+					if muted {
+						"profiles-more-menu-unmute"
 					} else {
-						crate::i18n::translate("profiles-more-menu-mute")
-					}),
-				)),
-			)
+						"profiles-more-menu-mute"
+					},
+					false,
+				)
+			})
+			.inner
 			.on_hover_text(crate::i18n::translate(
 				"profiles-more-menu-mute-this-direct-message-s-notifications-until-you-unmute-it",
 			))
@@ -1407,44 +1445,54 @@ fn more_menu(
 			ui.close();
 		}
 	} else {
-		ui.add_enabled(
-			false,
-			egui::Button::new(crate::i18n::translate("profiles-more-menu-mute")),
-		)
+		ui.add_enabled_ui(false, |ui| {
+			crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(Icon::Bell),
+				"profiles-more-menu-mute",
+				false,
+			)
+		})
+		.inner
 		.on_disabled_hover_text(crate::i18n::translate(
 			"profiles-more-menu-no-open-direct-message-with-this-user",
 		));
 	}
 	if friend
 		&& ui
-			.add_enabled(
-				enabled,
-				egui::Button::new(crate::i18n::translate("profiles-more-menu-remove-friend")),
-			)
+			.add_enabled_ui(enabled, |ui| {
+				crate::context_menu::action(
+					ui,
+					crate::context_menu::Leading::Icon(Icon::People),
+					"profiles-more-menu-remove-friend",
+					false,
+				)
+			})
+			.inner
 			.clicked()
 	{
 		action = Some(Action::RemoveFriend);
 		ui.close();
 	}
-	ui.separator();
+	crate::context_menu::separator(ui);
 	if let Some(ignore) = ignore_button(ui, state, user, enabled) {
 		action = Some(Action::Menu(ignore));
 	}
 	let blocked = state.user_blocked(user.id) == Some(true);
 	if ui
-		.add_enabled(
-			enabled,
-			egui::Button::new(
-				RichText::new(crate::i18n::translate_if_key(
-					&(if blocked {
-						crate::i18n::translate("profiles-more-menu-unblock")
-					} else {
-						crate::i18n::translate("profiles-more-menu-block")
-					}),
-				))
-				.color(colors.danger),
-			),
-		)
+		.add_enabled_ui(enabled, |ui| {
+			crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(Icon::ShieldWarning),
+				if blocked {
+					"profiles-more-menu-unblock"
+				} else {
+					"profiles-more-menu-block"
+				},
+				true,
+			)
+		})
+		.inner
 		.clicked()
 	{
 		action = Some(Action::Menu(crate::user_menu::Action::Block {
@@ -4244,35 +4292,6 @@ fn biography(
 	linked.open_user().cloned()
 }
 
-/// Shows the popout beside `anchor`; returns an action when the card wants to change or close.
-#[allow(clippy::too_many_arguments)]
-#[allow(dead_code)]
-#[cfg(test)]
-pub fn show(
-	ui: &mut egui::Ui,
-	user: &User,
-	view: Option<&ProfileView>,
-	state: &State,
-	avatars: &mut Avatars,
-	opening: &mut Option<String>,
-	formatted: &mut FormatCache,
-	confirm_links: bool,
-	anchor: Pos2,
-) -> Option<Action> {
-	show_with_session(
-		ui,
-		user,
-		view,
-		state,
-		avatars,
-		opening,
-		formatted,
-		confirm_links,
-		anchor,
-		&mut ProfileSession::default(),
-	)
-}
-
 /// Shows a card with one session-scoped footer draft and explicit biography expansion state.
 #[allow(clippy::too_many_arguments)]
 pub fn show_with_session(
@@ -4588,7 +4607,11 @@ fn card_view(
 				|ui| {
 					ui.spacing_mut().item_spacing.x = 8.0;
 					let more = header_circle(ui, Icon::More, "profiles-show-more", true);
-					egui::Popup::menu(&more).id(menu_id).show(|ui| {
+					crate::context_menu::style_popup(
+						egui::Popup::menu(&more).id(menu_id),
+						ui.ctx(),
+					)
+					.show(|ui| {
 						crate::design::fade_popout(ui);
 						if let Some(picked) = more_menu(ui, state, user, dm_channel, &mut expand) {
 							action = Some(picked);
@@ -5127,7 +5150,11 @@ fn card_view(
 									}
 									let more =
 										square_action(ui, &theme, Icon::More, "profiles-show-more");
-									egui::Popup::menu(&more).id(menu_id).show(|ui| {
+									crate::context_menu::style_popup(
+										egui::Popup::menu(&more).id(menu_id),
+										ui.ctx(),
+									)
+									.show(|ui| {
 										crate::design::fade_popout(ui);
 										if let Some(picked) =
 											more_menu(ui, state, user, dm_channel, &mut expand)
@@ -5676,7 +5703,7 @@ fn card_view(
 							)
 							.clicked()
 					{
-						ui.ctx().copy_text(user.id.to_string());
+						design::copy_text(ui.ctx(), user.id.to_string(), "Copied webhook ID");
 					}
 					if state.demo {
 						ui.label(

@@ -304,7 +304,7 @@ impl IntegrationsUi {
 			self.copied = None;
 		} else if let Some(url) = state.take_webhook_url(guild, self.channel) {
 			self.copied = Some(url.webhook);
-			ui.ctx().copy_text(url.expose().to_owned());
+			design::copy_text(ui.ctx(), url.expose().to_owned(), "Copied webhook URL");
 		}
 		if let Some(webhook) = self.copy_requested.take()
 			&& let Some(channel) = state

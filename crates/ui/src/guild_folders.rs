@@ -655,11 +655,14 @@ impl MessagingUi {
 							response.on_hover_cursor(egui::CursorIcon::PointingHand)
 						}
 					};
-					response.context_menu(|ui| {
+					crate::context_menu::style_popup(
+						egui::Popup::context_menu(&response),
+						ui.ctx(),
+					)
+					.show(|ui| {
 						design::fade_popout(ui);
 						if let Item::Server(id) = item {
 							ui.set_width(236.0);
-							ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
 							ui.spacing_mut().item_spacing.y = 2.0;
 							crate::extensions_ui::context_menu_items(
 								ui,
@@ -669,33 +672,32 @@ impl MessagingUi {
 							);
 							self.server_menu.rail_read_item(ui, state, id);
 							if let Some(channel) = state.invite_channel(id) {
-								ui.separator();
+								crate::context_menu::separator(ui);
 								if self.server_menu.rail_invite_item(ui, state, id, channel) {
 									self.guild = Some(id);
 								}
 							}
-							ui.separator();
+							crate::context_menu::separator(ui);
 							self.server_menu.rail_mute_items(ui, state, id);
 							if self.server_menu.rail_notifications_menu(ui, state, id) {
 								self.guild = Some(id);
 							}
 							self.server_menu.rail_hide_muted_item(ui, state, id);
 							self.server_menu.rail_show_all_item(ui, state, id);
-							ui.separator();
+							crate::context_menu::separator(ui);
 							if self.server_menu.rail_settings_item(ui, state, id) {
 								self.guild = Some(id);
 							}
 							self.server_menu.rail_privacy_item(ui, state, id);
 							self.server_menu.rail_edit_profile_item(ui, state, id);
-							ui.separator();
-							crate::server_menu::submenu_row(
+							crate::context_menu::separator(ui);
+							crate::context_menu::submenu_with_options(
 								ui,
+								crate::context_menu::Leading::None,
 								"Move to...",
 								None,
 								egui::PopupCloseBehavior::CloseOnClick,
 								|ui| {
-									ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
-									ui.spacing_mut().item_spacing.y = 2.0;
 									ui.set_width(210.0);
 									ui.add_enabled_ui(enabled, |ui| {
 										if let Some(settings) = &state.guild_folders {
@@ -716,10 +718,11 @@ impl MessagingUi {
 													.as_deref()
 													.filter(|n| !n.is_empty())
 													.unwrap_or("Server folder");
-												if crate::server_menu::plain_row(
+												if crate::context_menu::action(
 													ui,
+													crate::context_menu::Leading::None,
 													&format!("Move to {name}"),
-													colors.text,
+													false,
 												)
 												.clicked()
 												{
@@ -732,10 +735,11 @@ impl MessagingUi {
 												}
 											}
 											if in_folder
-												&& crate::server_menu::plain_row(
+												&& crate::context_menu::action(
 													ui,
+													crate::context_menu::Leading::None,
 													"guild-folders-server-folders-move-outside-folders",
-													colors.text,
+													false,
 												)
 												.clicked()
 											{
@@ -743,19 +747,17 @@ impl MessagingUi {
 												ui.close();
 											}
 											if any_folder || in_folder {
-												ui.separator();
+												crate::context_menu::separator(ui);
 											}
 										}
 										if state.guilds.iter().any(|g| g.id != id) {
-											crate::server_menu::submenu_row(
+											crate::context_menu::submenu_with_options(
 												ui,
+												crate::context_menu::Leading::None,
 												"guild-folders-server-folders-group-with-server",
 												None,
 												egui::PopupCloseBehavior::CloseOnClick,
 												|ui| {
-													ui.spacing_mut().button_padding =
-														egui::vec2(10.0, 5.0);
-													ui.spacing_mut().item_spacing.y = 2.0;
 													ui.set_width(200.0);
 													egui::ScrollArea::vertical()
 														.max_height(320.0)
@@ -765,10 +767,11 @@ impl MessagingUi {
 																.iter()
 																.filter(|g| g.id != id)
 															{
-																if crate::server_menu::plain_row(
+																if crate::context_menu::action(
 																	ui,
+																	crate::context_menu::Leading::None,
 																	&guild.name,
-																	colors.text,
+																	false,
 																)
 																.clicked()
 																{
@@ -783,15 +786,18 @@ impl MessagingUi {
 														});
 												},
 											);
-											ui.separator();
+											crate::context_menu::separator(ui);
 										}
 									});
 									if ui
 										.add_enabled_ui(!state.folders_pending, |ui| {
-											crate::server_menu::plain_row(
+											crate::context_menu::action(
 												ui,
+												crate::context_menu::Leading::Icon(
+													crate::icons::Icon::Reload,
+												),
 												"guild-folders-server-folders-refresh-folders-from-discord",
-												colors.text,
+												false,
 											)
 										})
 										.inner
@@ -803,16 +809,17 @@ impl MessagingUi {
 								},
 							);
 							if state.leave_server_reason(id).is_none() {
-								ui.separator();
+								crate::context_menu::separator(ui);
 								if self.server_menu.rail_leave_item(ui, state, id) {
 									self.guild = Some(id);
 								}
 							}
-							ui.separator();
+							crate::context_menu::separator(ui);
 							self.server_menu.rail_copy_info_menu(ui, state, id);
 						}
 						if let Item::Folder(id) = item {
 							ui.set_width(232.0);
+							ui.spacing_mut().item_spacing.y = 2.0;
 							let guilds = state
 								.guild_folders
 								.as_ref()
@@ -821,25 +828,32 @@ impl MessagingUi {
 								})
 								.map_or(&[][..], |folder| folder.guild_ids.as_slice());
 							self.server_menu.folder_read_item(ui, state, guilds);
-							ui.separator();
+							crate::context_menu::separator(ui);
 							if ui
-								.add_enabled(
-									!state.folders_pending,
-									egui::Button::new(crate::i18n::translate(
+								.add_enabled_ui(!state.folders_pending, |ui| {
+									crate::context_menu::action(
+										ui,
+										crate::context_menu::Leading::Icon(
+											crate::icons::Icon::Reload,
+										),
 										"guild-folders-server-folders-refresh-folders-from-discord",
-									)),
-								)
+										false,
+									)
+								})
+								.inner
 								.clicked()
 							{
 								refresh = true;
 								ui.close();
 							}
 							ui.add_enabled_ui(enabled, |ui| {
-								if ui
-									.button(crate::i18n::translate(
-										"guild-folders-server-folders-folder-name-and-color",
-									))
-									.clicked()
+								if crate::context_menu::action(
+									ui,
+									crate::context_menu::Leading::Icon(crate::icons::Icon::Pencil),
+									"guild-folders-server-folders-folder-name-and-color",
+									false,
+								)
+								.clicked()
 								{
 									let f = state
 										.guild_folders
@@ -857,11 +871,13 @@ impl MessagingUi {
 									));
 									ui.close();
 								}
-								if ui
-									.button(crate::i18n::translate(
-										"guild-folders-server-folders-ungroup-servers",
-									))
-									.clicked()
+								if crate::context_menu::action(
+									ui,
+									crate::context_menu::Leading::None,
+									"guild-folders-server-folders-ungroup-servers",
+									false,
+								)
+								.clicked()
 								{
 									change = Some(Edit::Dissolve(id));
 									ui.close();

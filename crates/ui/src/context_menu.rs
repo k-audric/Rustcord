@@ -24,13 +24,16 @@ pub(crate) fn style_popup<'a>(popup: egui::Popup<'a>, ctx: &egui::Context) -> eg
 	popup.style(|_: &mut egui::Style| {}).frame(frame(ctx))
 }
 
-pub(crate) fn submenu_config(ctx: &egui::Context) -> egui::containers::menu::MenuConfig {
+fn submenu_config_with_close(
+	ctx: &egui::Context,
+	close_behavior: egui::PopupCloseBehavior,
+) -> egui::containers::menu::MenuConfig {
 	let colors = design::palette_for(ctx);
 	let dark = design::effective_dark(ctx.theme() == egui::Theme::Dark);
 	let fill = colors.raised;
 	let stroke = egui::Stroke::new(1.0, design::hairline_color(dark));
 	egui::containers::menu::MenuConfig::new()
-		.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+		.close_behavior(close_behavior)
 		.style(move |style: &mut egui::Style| {
 			egui::containers::menu::menu_style(style);
 			style.visuals.window_fill = fill;
@@ -58,6 +61,16 @@ pub(crate) fn scroll_body(ui: &mut egui::Ui, width: f32, add_contents: impl FnOn
 	} else {
 		add_contents(ui);
 	}
+}
+
+pub(crate) fn section_header(ui: &mut egui::Ui, title: &str) {
+	let title = crate::i18n::translate_if_key(title);
+	let colors = design::palette(ui);
+	ui.add_space(2.0);
+	ui.horizontal(|ui| {
+		ui.add_space(8.0);
+		ui.label(design::semibold(ui, title, 12.0).color(colors.muted));
+	});
 }
 
 pub(crate) fn separator(ui: &mut egui::Ui) {
@@ -106,6 +119,7 @@ pub(crate) fn row(
 	trailing_width: f32,
 	paint_trailing: impl FnOnce(&egui::Ui, egui::Rect, &design::Palette),
 ) -> egui::Response {
+	let subtitle = subtitle.map(crate::i18n::translate_if_key);
 	let colors = design::palette(ui);
 	let enabled = ui.is_enabled();
 	let height = if subtitle.is_some() {
@@ -115,12 +129,30 @@ pub(crate) fn row(
 	};
 	let width = ui.available_width().max(120.0);
 	let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
-	let hot = enabled && (response.hovered() || response.has_focus());
-	if hot {
-		let fill = if danger {
-			colors.danger.gamma_multiply(0.18)
+	let pressed = enabled && response.is_pointer_button_down_on();
+	let hovered = enabled && (response.hovered() || response.has_focus());
+	let hot = enabled && (hovered || pressed);
+	let hover_t = ui.ctx().animate_bool_with_time(
+		response.id.with("menu-row-hover"),
+		hovered && !pressed,
+		if hovered && !pressed {
+			0.0
 		} else {
-			colors.hover
+			ui.style().animation_time
+		},
+	);
+	if pressed {
+		let fill = if danger {
+			colors.danger.gamma_multiply(0.28)
+		} else {
+			colors.selected
+		};
+		ui.painter().rect_filled(rect, 6.0, fill);
+	} else if hover_t > 0.01 {
+		let fill = if danger {
+			colors.danger.gamma_multiply(0.18 * hover_t)
+		} else {
+			colors.hover.gamma_multiply(hover_t)
 		};
 		ui.painter().rect_filled(rect, 6.0, fill);
 	}
@@ -201,7 +233,7 @@ pub(crate) fn row(
 			colors.muted.gamma_multiply(0.5)
 		};
 		let mut sub_job = egui::text::LayoutJob::simple_singleline(
-			sub.to_owned(),
+			sub,
 			egui::FontId::proportional(11.5),
 			sub_color,
 		);
@@ -257,22 +289,33 @@ pub(crate) fn action_with_subtitle(
 	} else {
 		colors.text_strong
 	};
+	let label = crate::i18n::translate_if_key(label);
 	let response = row(
 		ui,
 		leading,
-		label,
+		&label,
 		subtitle,
 		color,
 		danger,
 		0.0,
 		|_, _, _| {},
 	);
-	response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+	response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
 	response
 }
 
 pub(crate) fn checkbox(
 	ui: &mut egui::Ui,
+	label: &str,
+	checked: bool,
+	danger: bool,
+) -> egui::Response {
+	checkbox_with_leading(ui, Leading::None, label, checked, danger)
+}
+
+pub(crate) fn checkbox_with_leading(
+	ui: &mut egui::Ui,
+	leading: Leading,
 	label: &str,
 	checked: bool,
 	danger: bool,
@@ -283,10 +326,11 @@ pub(crate) fn checkbox(
 	} else {
 		colors.text_strong
 	};
+	let label = crate::i18n::translate_if_key(label);
 	let response = row(
 		ui,
-		Leading::None,
-		label,
+		leading,
+		&label,
 		None,
 		color,
 		danger,
@@ -294,7 +338,41 @@ pub(crate) fn checkbox(
 		|ui, rect, c| paint_checkbox_box(ui, rect, c, checked),
 	);
 	response.widget_info(|| {
-		egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), checked, label)
+		egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), checked, &label)
+	});
+	response
+}
+
+pub(crate) fn radio(
+	ui: &mut egui::Ui,
+	label: &str,
+	subtitle: Option<&str>,
+	selected: bool,
+) -> egui::Response {
+	let colors = design::palette(ui);
+	let label = crate::i18n::translate_if_key(label);
+	let response = row(
+		ui,
+		Leading::None,
+		&label,
+		subtitle,
+		colors.text_strong,
+		false,
+		18.0,
+		|ui, rect, c| {
+			let center = rect.center();
+			let radius = rect.width() * 0.5;
+			if selected {
+				ui.painter().circle_filled(center, radius, c.accent);
+				ui.painter().circle_filled(center, 3.5, c.accent_text);
+			} else {
+				ui.painter()
+					.circle_stroke(center, radius - 0.75, egui::Stroke::new(1.5, c.muted));
+			}
+		},
+	);
+	response.widget_info(|| {
+		egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, &label)
 	});
 	response
 }
@@ -305,12 +383,31 @@ pub(crate) fn submenu(
 	label: &str,
 	add_contents: impl FnOnce(&mut egui::Ui),
 ) {
-	let colors = design::palette(ui);
-	let response = row(
+	submenu_with_options(
 		ui,
 		leading,
 		label,
 		None,
+		egui::PopupCloseBehavior::CloseOnClickOutside,
+		add_contents,
+	);
+}
+
+pub(crate) fn submenu_with_options(
+	ui: &mut egui::Ui,
+	leading: Leading,
+	label: &str,
+	subtitle: Option<&str>,
+	close_behavior: egui::PopupCloseBehavior,
+	add_contents: impl FnOnce(&mut egui::Ui),
+) {
+	let colors = design::palette(ui);
+	let label = crate::i18n::translate_if_key(label);
+	let response = row(
+		ui,
+		leading,
+		&label,
+		subtitle,
 		colors.text_strong,
 		false,
 		14.0,
@@ -323,17 +420,17 @@ pub(crate) fn submenu(
 			);
 		},
 	);
-	response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+	response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
 	if egui::containers::menu::is_in_menu(ui) {
 		egui::containers::menu::SubMenu::new()
-			.config(submenu_config(ui.ctx()))
+			.config(submenu_config_with_close(ui.ctx(), close_behavior))
 			.show(ui, &response, |ui| {
 				ui.spacing_mut().item_spacing.y = 2.0;
 				add_contents(ui);
 			});
 	} else {
 		style_popup(egui::Popup::menu(&response), ui.ctx())
-			.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+			.close_behavior(close_behavior)
 			.show(|ui| {
 				ui.spacing_mut().item_spacing.y = 2.0;
 				add_contents(ui);

@@ -1211,6 +1211,7 @@ impl Picker {
 		gif_trigger: Option<&egui::Response>,
 	) -> Option<Pick> {
 		if ui.is_enabled()
+			&& !egui::Popup::is_any_open(ui.ctx())
 			&& ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 		{
 			self.open = false;

@@ -25,9 +25,30 @@ pub(super) struct Switcher {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
 	Text,
+	Forum,
 	Voice,
 	Direct,
 	Group,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QueryFilter {
+	Text,
+	Voice,
+	Direct,
+}
+
+fn parse_query_filter(query: &str) -> (Option<QueryFilter>, &str) {
+	let trimmed = query.trim_start();
+	if let Some(rest) = trimmed.strip_prefix('#') {
+		(Some(QueryFilter::Text), rest)
+	} else if let Some(rest) = trimmed.strip_prefix('@') {
+		(Some(QueryFilter::Direct), rest)
+	} else if let Some(rest) = trimmed.strip_prefix('!') {
+		(Some(QueryFilter::Voice), rest)
+	} else {
+		(None, query)
+	}
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -55,15 +76,16 @@ impl Candidate {
 	fn label(&self) -> String {
 		let kind = match self.kind {
 			Kind::Text => "#",
+			Kind::Forum => "Forum",
 			Kind::Voice => "switcher-kind-voice-roster",
 			Kind::Direct | Kind::Group => "",
 		};
-		format!(
-			"{} {} · {}",
-			crate::i18n::translate_if_key(kind),
-			self.name,
-			self.scope
-		)
+		let prefix = crate::i18n::translate_if_key(kind);
+		if prefix.is_empty() {
+			format!("{} · {}", self.name, self.scope)
+		} else {
+			format!("{prefix} {} · {}", self.name, self.scope)
+		}
 	}
 }
 
@@ -268,14 +290,24 @@ fn voice_participant_count(state: &State, channel: Id) -> usize {
 
 fn candidates_with_recent(state: &State, query: &str, recent: &VecDeque<Id>) -> Vec<Candidate> {
 	let query = bounded(query).to_lowercase();
-	let words: Vec<_> = query.split_whitespace().collect();
+	let (filter, search_text) = parse_query_filter(&query);
+	let words: Vec<_> = search_text.split_whitespace().collect();
 	// One reused buffer instead of a lowercase copy of every label per keystroke.
 	let mut label = String::new();
 	let mut matched = vec![0u32; words.len()];
 	let mut found: Vec<(u32, &Channel)> = state
 		.channels
 		.iter()
-		.filter(|c| (c.supports_text() || matches!(c.kind, 2 | 13)) && state.can_view(c.id))
+		.filter(|c| {
+			client_core::navigable(c)
+				&& state.can_view(c.id)
+				&& match filter {
+					None => true,
+					Some(QueryFilter::Text) => c.guild.is_some() && !matches!(c.kind, 2 | 13),
+					Some(QueryFilter::Voice) => matches!(c.kind, 2 | 13),
+					Some(QueryFilter::Direct) => c.guild.is_none(),
+				}
+		})
 		.filter_map(|c| {
 			channel_match_score(state, c, &words, &mut label, &mut matched).map(|score| (score, c))
 		})
@@ -324,6 +356,8 @@ fn candidates_with_recent(state: &State, query: &str, recent: &VecDeque<Id>) -> 
 			let stage = channel.kind == 13;
 			let kind = if matches!(channel.kind, 2 | 13) {
 				Kind::Voice
+			} else if matches!(channel.kind, 15 | 16) {
+				Kind::Forum
 			} else if channel.guild.is_some() {
 				Kind::Text
 			} else if channel.kind == 3 {
@@ -356,7 +390,7 @@ fn candidates_with_recent(state: &State, query: &str, recent: &VecDeque<Id>) -> 
 			}
 		})
 		.collect();
-	if choices.len() == RESULTS {
+	if choices.len() == RESULTS || !matches!(filter, None | Some(QueryFilter::Direct)) {
 		return choices;
 	}
 	// Only one-to-one DMs suppress friend rows; at most the retained 4,000 friend IDs.
@@ -563,13 +597,14 @@ fn result_row(
 				colors.accent_text,
 			);
 		}
-		Kind::Text | Kind::Voice => {
+		Kind::Text | Kind::Forum | Kind::Voice => {
 			let painter = ui.painter();
 			painter.rect_filled(icon_rect, 8, colors.raised);
-			let icon = if choice.kind == Kind::Voice {
-				icons::Icon::Speaker
-			} else {
-				icons::Icon::Hash
+			let icon = match choice.kind {
+				Kind::Voice if choice.stage => icons::Icon::Megaphone,
+				Kind::Voice => icons::Icon::Speaker,
+				Kind::Forum => icons::Icon::Forum,
+				_ => icons::Icon::Hash,
 			};
 			icons::paint(
 				painter,
@@ -696,6 +731,16 @@ impl Switcher {
 		self.open
 	}
 
+	pub(super) fn is_composing(&self) -> bool {
+		self.composing
+	}
+
+	pub(super) fn dismiss(&mut self, ctx: &egui::Context, restore: bool) {
+		if self.open {
+			self.close(ctx, restore);
+		}
+	}
+
 	pub(super) fn record_recent(&mut self, channel: Id) {
 		if self.recent.front().copied() == Some(channel) {
 			return;
@@ -809,7 +854,6 @@ impl Switcher {
 				(ctx.content_rect().width() - f32::from(margin) * 2.0 - 32.0).clamp(200.0, 560.0),
 			);
 			ui.spacing_mut().item_spacing.y = 8.0;
-			// Search field: raised pill with a leading glyph, like the header search box.
 			let mut changed = false;
 			let focus_t = ctx.animate_bool_with_time(
 				modal_id.with("query-focus-t"),
@@ -894,7 +938,8 @@ impl Switcher {
 				self.searched = Some((self.query.clone(), now));
 			}
 			let query_lower = bounded(&self.query).to_lowercase();
-			let query_words: Vec<_> = query_lower.split_whitespace().collect();
+			let (_, search_text) = parse_query_filter(&query_lower);
+			let query_words: Vec<_> = search_text.split_whitespace().collect();
 			let choices = &self.choices;
 			self.selected = self.selected.min(choices.len().saturating_sub(1));
 			if !choices.is_empty() {
@@ -983,7 +1028,6 @@ impl Switcher {
 				});
 			ui.add_space(6.0);
 			ui.spacing_mut().item_spacing.y = 8.0;
-			// Footer: key hints on the left, close on the right.
 			ui.horizontal(|ui| {
 				ui.spacing_mut().item_spacing.x = 4.0;
 				if !narrow {
@@ -1003,11 +1047,8 @@ impl Switcher {
 				}
 				ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
 					ui.add_enabled_ui(!blocked, |ui| {
-						if design::secondary_button(
-							ui,
-							&crate::i18n::translate("switcher-show-close"),
-						)
-						.clicked()
+						if design::button(ui, "switcher-show-close", design::ButtonKind::Outline)
+							.clicked()
 						{
 							cancel = true;
 						}
@@ -1308,5 +1349,50 @@ mod tests {
 		}
 		assert_eq!(switcher.recent.len(), RECENT_CAP);
 		assert_eq!(switcher.recent.front().copied(), Some(Id(25)));
+	}
+
+	#[test]
+	fn prefix_filters_forum_channels_and_dm_labels() {
+		let mut state = state();
+		let guild = state.guilds[0].id;
+		state.guilds[0].name = "Town Hall".into();
+		state.channels[16].guild = Some(guild);
+		state.channels[16].kind = 0;
+		state.channels[16].name = "announcements".into();
+		state.channels[17].guild = Some(guild);
+		state.channels[17].kind = 15;
+		state.channels[17].name = "help-forum".into();
+		state.channels[18].guild = Some(guild);
+		state.channels[18].kind = 2;
+		state.channels[18].name = "lounge".into();
+		state.channels[19].guild = Some(guild);
+		state.channels[19].kind = 13;
+		state.channels[19].name = "town-stage".into();
+		state
+			.permissions
+			.replace(test_support::permission_snapshot(&state))
+			.unwrap();
+
+		let text_only = candidates(&state, "#");
+		assert!(!text_only.is_empty());
+		assert!(
+			text_only
+				.iter()
+				.all(|c| matches!(c.kind, Kind::Text | Kind::Forum))
+		);
+		let forum = text_only
+			.iter()
+			.find(|c| c.target == Target::Channel(Id(18)))
+			.expect("forum channel included under #");
+		assert!(forum.kind == Kind::Forum);
+
+		let voice_only = candidates(&state, "!");
+		assert_eq!(voice_only.len(), 2);
+		assert!(voice_only.iter().all(|c| c.kind == Kind::Voice));
+
+		let direct_only = candidates(&state, "@");
+		assert!(!direct_only.is_empty());
+		assert!(direct_only.iter().all(|c| c.kind == Kind::Direct));
+		assert!(!direct_only[0].label().starts_with(char::is_whitespace));
 	}
 }

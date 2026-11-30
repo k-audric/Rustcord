@@ -235,6 +235,9 @@ fn capture(ui: &mut egui::Ui, bindings: &mut Keybinds, capturing: &mut Option<Ca
 			input
 				.events
 				.retain(|event| !matches!(event, Event::PointerButton { pressed: true, .. }));
+			if cancelled {
+				input.consume_key(Modifiers::NONE, Key::Escape);
+			}
 		});
 	}
 	if cancelled {
@@ -1211,6 +1214,36 @@ mod tests {
 			capturing,
 			Some(CaptureTarget::BuiltIn(KeybindAction::PushToTalk))
 		);
+		assert_eq!(bindings, Keybinds::default());
+	}
+
+	#[test]
+	fn escape_cancels_capture_and_consumes_key_on_same_frame() {
+		let mut bindings = Keybinds::default();
+		let mut capturing = Some(CaptureTarget::BuiltIn(KeybindAction::PushToTalk));
+		let escape = Event::Key {
+			key: Key::Escape,
+			physical_key: None,
+			pressed: true,
+			repeat: false,
+			modifiers: Modifiers::NONE,
+		};
+		let ctx = egui::Context::default();
+		let mut escape_remaining = true;
+		let mut output = ctx.run_ui(
+			egui::RawInput {
+				events: vec![escape],
+				..Default::default()
+			},
+			|ui| {
+				capture(ui, &mut bindings, &mut capturing);
+				escape_remaining =
+					ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+			},
+		);
+		output.textures_delta.clear();
+		assert_eq!(capturing, None);
+		assert!(!escape_remaining);
 		assert_eq!(bindings, Keybinds::default());
 	}
 }

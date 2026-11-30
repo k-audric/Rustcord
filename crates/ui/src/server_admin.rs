@@ -300,7 +300,6 @@ impl Admin {
 		avatars: &mut Avatars,
 		profile: &mut crate::profiles::ProfileSession,
 	) {
-		let colors = design::palette(ui);
 		if state.can_create_guild_emoji(guild) {
 			design::hint(
 				ui,
@@ -518,13 +517,21 @@ impl Admin {
 											"server-admin-emojis-emoji-actions",
 										),
 									);
-									egui::Popup::menu(&button).show(|ui| {
+									crate::context_menu::style_popup(
+										egui::Popup::menu(&button),
+										ui.ctx(),
+									)
+									.show(|ui| {
 										design::fade_popout(ui);
-										if ui
-											.button(crate::i18n::translate(
-												"server-admin-emojis-rename",
-											))
-											.clicked()
+										ui.set_width(176.0);
+										ui.spacing_mut().item_spacing.y = 2.0;
+										if crate::context_menu::action(
+											ui,
+											crate::context_menu::Leading::Icon(icons::Icon::Pencil),
+											"server-admin-emojis-rename",
+											false,
+										)
+										.clicked()
 										{
 											self.dialog = Some(Dialog::Rename {
 												id: row.emoji.id,
@@ -532,14 +539,13 @@ impl Admin {
 											});
 											ui.close();
 										}
-										if ui
-											.button(
-												RichText::new(crate::i18n::translate(
-													"server-admin-emojis-delete-emoji",
-												))
-												.color(colors.danger),
-											)
-											.clicked()
+										if crate::context_menu::action(
+											ui,
+											crate::context_menu::Leading::Icon(icons::Icon::Trash),
+											"server-admin-emojis-delete-emoji",
+											true,
+										)
+										.clicked()
 										{
 											self.dialog = Some(Dialog::Delete {
 												id: row.emoji.id,
@@ -814,7 +820,11 @@ impl Admin {
 									24.0,
 									&crate::i18n::translate("server-admin-members-member-actions"),
 								);
-								egui::Popup::menu(&button).show(|ui| {
+								crate::context_menu::style_popup(
+									egui::Popup::menu(&button),
+									ui.ctx(),
+								)
+								.show(|ui| {
 									design::fade_popout(ui);
 									self.member_menu(
 										ui,
@@ -964,14 +974,22 @@ impl Admin {
 						28.0,
 						&crate::i18n::translate("server-admin-member-card-member-actions"),
 					);
-					egui::Popup::menu(&button).show(|ui| {
-						design::fade_popout(ui);
-						self.member_menu(ui, state, guild, member, roles, profile, action)
-					});
+					crate::context_menu::style_popup(egui::Popup::menu(&button), ui.ctx()).show(
+						|ui| {
+							design::fade_popout(ui);
+							self.member_menu(ui, state, guild, member, roles, profile, action)
+						},
+					);
 				})
 				.response;
-			user_menu::popup(&row, row.id.with("member-menu"))
-				.show(|ui| self.member_menu(ui, state, guild, member, roles, profile, action));
+			crate::context_menu::style_popup(
+				user_menu::popup(&row, row.id.with("member-menu")),
+				ui.ctx(),
+			)
+			.show(|ui| {
+				design::fade_popout(ui);
+				self.member_menu(ui, state, guild, member, roles, profile, action)
+			});
 			ui.label(
 				RichText::new(format!(
 					"{} {}",
@@ -1040,11 +1058,15 @@ impl Admin {
 		profile: &mut crate::profiles::ProfileSession,
 		action: &mut Option<Action>,
 	) {
-		ui.set_width(190.0);
-		let colors = design::palette(ui);
-		if ui
-			.button(crate::i18n::translate("server-admin-member-menu-profile"))
-			.clicked()
+		ui.set_width(210.0);
+		ui.spacing_mut().item_spacing.y = 2.0;
+		if crate::context_menu::action(
+			ui,
+			crate::context_menu::Leading::Icon(icons::Icon::Profile),
+			"server-admin-member-menu-profile",
+			false,
+		)
+		.clicked()
 		{
 			profile.command_open(member.user.clone());
 			ui.close();
@@ -1055,20 +1077,26 @@ impl Admin {
 					.recipients
 					.iter()
 					.any(|user| user.id == member.user.id)
-		}) && ui
-			.button(crate::i18n::translate("server-admin-member-menu-message"))
-			.clicked()
+		}) && crate::context_menu::action(
+			ui,
+			crate::context_menu::Leading::Icon(icons::Icon::Forum),
+			"server-admin-member-menu-message",
+			false,
+		)
+		.clicked()
 		{
 			self.message = Some(dm.id);
 			ui.close();
 		}
-		ui.separator();
+		crate::context_menu::separator(ui);
 		if state.can_edit_guild_nickname(guild, member.user.id)
-			&& ui
-				.button(crate::i18n::translate(
-					"server-admin-member-menu-change-nickname",
-				))
-				.clicked()
+			&& crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(icons::Icon::Pencil),
+				"server-admin-member-menu-change-nickname",
+				false,
+			)
+			.clicked()
 		{
 			self.dialog = Some(Dialog::Nickname {
 				user: member.user.id,
@@ -1083,17 +1111,19 @@ impl Admin {
 		{
 			let blocked = state.user_blocked(member.user.id) == Some(true);
 			if ui
-				.add_enabled(
-					!state.user_action_pending(),
-					egui::Button::new(
-						RichText::new(crate::i18n::translate_if_key(if blocked {
+				.add_enabled_ui(!state.user_action_pending(), |ui| {
+					crate::context_menu::action(
+						ui,
+						crate::context_menu::Leading::Icon(icons::Icon::ShieldWarning),
+						if blocked {
 							"server-admin-member-menu-unblock"
 						} else {
 							"server-admin-member-menu-block"
-						}))
-						.color(colors.danger),
-					),
-				)
+						},
+						true,
+					)
+				})
+				.inner
 				.clicked()
 			{
 				self.user_action = Some(user_menu::Action::Block {
@@ -1107,25 +1137,30 @@ impl Admin {
 			.iter()
 			.any(|role| state.can_edit_member_role(guild, member.user.id, role.role.id))
 		{
-			ui.separator();
-			ui.menu_button(
-				crate::i18n::translate("server-admin-member-menu-roles"),
+			crate::context_menu::separator(ui);
+			crate::context_menu::submenu_with_options(
+				ui,
+				crate::context_menu::Leading::Icon(icons::Icon::People),
+				"server-admin-member-menu-roles",
+				None,
+				egui::PopupCloseBehavior::CloseOnClick,
 				|ui| {
+					ui.set_width(196.0);
 					for role in roles.iter().filter(|role| {
 						state.can_edit_member_role(guild, member.user.id, role.role.id)
 					}) {
-						let mut assigned = member.roles.contains(&role.role.id);
+						let assigned = member.roles.contains(&role.role.id);
 						if ui
-							.add_enabled(
-								!state.server_admin.pending,
-								egui::Checkbox::new(&mut assigned, &role.role.name),
-							)
-							.changed()
+							.add_enabled_ui(!state.server_admin.pending, |ui| {
+								crate::context_menu::checkbox(ui, &role.role.name, assigned, false)
+							})
+							.inner
+							.clicked()
 						{
 							*action = Some(Action::SetRole {
 								user: member.user.id,
 								role: role.role.id,
-								assigned,
+								assigned: !assigned,
 							});
 							ui.close();
 						}
@@ -1134,15 +1169,16 @@ impl Admin {
 			);
 		}
 		if state.can_timeout_guild_member(guild, member.user.id)
-			&& ui
-				.button(
-					RichText::new(crate::i18n::translate_args(
-						crate::moderation::Kind::Timeout.menu_key(),
-						&[("name", &member.user.name)],
-					))
-					.color(colors.danger),
-				)
-				.clicked()
+			&& crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(icons::Icon::ShieldWarning),
+				&crate::i18n::translate_args(
+					crate::moderation::Kind::Timeout.menu_key(),
+					&[("name", &member.user.name)],
+				),
+				true,
+			)
+			.clicked()
 		{
 			self.user_action = Some(user_menu::Action::Moderate {
 				guild,
@@ -1152,15 +1188,16 @@ impl Admin {
 			ui.close();
 		}
 		if state.can_kick_guild_member(guild, member.user.id)
-			&& ui
-				.button(
-					RichText::new(crate::i18n::translate_args(
-						crate::moderation::Kind::Kick.menu_key(),
-						&[("name", &member.user.name)],
-					))
-					.color(colors.danger),
-				)
-				.clicked()
+			&& crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(icons::Icon::ArrowRight),
+				&crate::i18n::translate_args(
+					crate::moderation::Kind::Kick.menu_key(),
+					&[("name", &member.user.name)],
+				),
+				true,
+			)
+			.clicked()
 		{
 			self.user_action = Some(user_menu::Action::Moderate {
 				guild,
@@ -1170,15 +1207,16 @@ impl Admin {
 			ui.close();
 		}
 		if state.can_ban_guild_member(guild, member.user.id)
-			&& ui
-				.button(
-					RichText::new(crate::i18n::translate_args(
-						crate::moderation::Kind::Ban.menu_key(),
-						&[("name", &member.user.name)],
-					))
-					.color(colors.danger),
-				)
-				.clicked()
+			&& crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(icons::Icon::Trash),
+				&crate::i18n::translate_args(
+					crate::moderation::Kind::Ban.menu_key(),
+					&[("name", &member.user.name)],
+				),
+				true,
+			)
+			.clicked()
 		{
 			self.user_action = Some(user_menu::Action::Moderate {
 				guild,
@@ -1187,14 +1225,16 @@ impl Admin {
 			});
 			ui.close();
 		}
-		ui.separator();
-		if ui
-			.button(crate::i18n::translate(
-				"server-admin-member-menu-copy-user-id",
-			))
-			.clicked()
+		crate::context_menu::separator(ui);
+		if crate::context_menu::action(
+			ui,
+			crate::context_menu::Leading::IdBadge,
+			"server-admin-member-menu-copy-user-id",
+			false,
+		)
+		.clicked()
 		{
-			ui.ctx().copy_text(member.user.id.to_string());
+			design::copy_text(ui.ctx(), member.user.id.to_string(), "Copied user ID");
 			ui.close();
 		}
 	}

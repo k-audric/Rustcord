@@ -1,5 +1,5 @@
 //! Right-click menu for editable text: cut, copy, paste and select all, like Discord's.
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use egui::text::{CCursor, CCursorRange};
 
 fn refocus_id(id: egui::Id) -> egui::Id {
@@ -45,71 +45,77 @@ pub(crate) fn show(
 	}
 	let mut paste = false;
 	let mut changed = false;
-	response.context_menu(|ui| {
-		crate::design::fade_popout(ui);
-		let ctx = ui.ctx().clone();
-		let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
-		let selected = state
-			.cursor
-			.char_range()
-			.map(|range| {
-				let [start, end] = range.sorted_cursors();
-				byte(text, start.index.0)..byte(text, end.index.0)
-			})
-			.filter(|range| !range.is_empty());
-		// The glyph follows the row's text colour, so it dims when disabled.
-		let item = |ui: &mut egui::Ui, icon: Icon, key: &str, enabled: bool| {
-			let button = egui::Button::new((
-				egui::Atom::paint(egui::Vec2::splat(16.0), move |ui, args| {
-					icons::paint(ui.painter(), icon, args.rect, args.fallback_text_color);
-				}),
-				crate::i18n::translate(key),
-			));
-			ui.add_enabled(enabled, button).clicked()
-		};
-		let refocus = |ui: &mut egui::Ui| {
-			ctx.memory_mut(|memory| memory.request_focus(id));
-			ctx.data_mut(|data| data.insert_temp(refocus_id(id), true));
-			ui.close();
-		};
-		if item(ui, Icon::Cut, "text-menu-cut", selected.is_some())
-			&& let Some(range) = selected.clone()
-		{
-			ctx.copy_text(text[range.clone()].to_owned());
-			let start = text[..range.start].chars().count();
-			text.replace_range(range, "");
-			changed = true;
-			state
+	crate::context_menu::style_popup(egui::Popup::context_menu(response), &response.ctx).show(
+		|ui| {
+			crate::design::fade_popout(ui);
+			ui.set_width(184.0);
+			ui.spacing_mut().item_spacing.y = 2.0;
+			let ctx = ui.ctx().clone();
+			let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+			let selected = state
 				.cursor
-				.set_char_range(Some(CCursorRange::one(CCursor::new(start))));
-			state.clone().store(&ctx, id);
-			refocus(ui);
-		}
-		if item(ui, Icon::Copy, "text-menu-copy", selected.is_some())
-			&& let Some(range) = selected.clone()
-		{
-			ctx.copy_text(text[range].to_owned());
-			ui.close();
-		}
-		if item(ui, Icon::Paste, "text-menu-paste", paste_enabled) {
-			paste = true;
-			refocus(ui);
-		}
-		ui.separator();
-		if item(
-			ui,
-			Icon::SelectAll,
-			"text-menu-select-all",
-			!text.is_empty(),
-		) {
-			state.cursor.set_char_range(Some(CCursorRange::two(
-				CCursor::new(0),
-				CCursor::end_of_str(text),
-			)));
-			state.clone().store(&ctx, id);
-			refocus(ui);
-		}
-	});
+				.char_range()
+				.map(|range| {
+					let [start, end] = range.sorted_cursors();
+					byte(text, start.index.0)..byte(text, end.index.0)
+				})
+				.filter(|range| !range.is_empty());
+			let item = |ui: &mut egui::Ui, icon: Icon, key: &str, enabled: bool| {
+				ui.add_enabled_ui(enabled, |ui| {
+					crate::context_menu::action(
+						ui,
+						crate::context_menu::Leading::Icon(icon),
+						key,
+						false,
+					)
+				})
+				.inner
+				.clicked()
+			};
+			let refocus = |ui: &mut egui::Ui| {
+				ctx.memory_mut(|memory| memory.request_focus(id));
+				ctx.data_mut(|data| data.insert_temp(refocus_id(id), true));
+				ui.close();
+			};
+			if item(ui, Icon::Cut, "text-menu-cut", selected.is_some())
+				&& let Some(range) = selected.clone()
+			{
+				crate::design::copy_text(&ctx, text[range.clone()].to_owned(), "Cut to clipboard");
+				let start = text[..range.start].chars().count();
+				text.replace_range(range, "");
+				changed = true;
+				state
+					.cursor
+					.set_char_range(Some(CCursorRange::one(CCursor::new(start))));
+				state.clone().store(&ctx, id);
+				refocus(ui);
+			}
+			if item(ui, Icon::Copy, "text-menu-copy", selected.is_some())
+				&& let Some(range) = selected.clone()
+			{
+				crate::design::copy_text(&ctx, text[range].to_owned(), "Copied text");
+				ui.close();
+			}
+			if item(ui, Icon::Paste, "text-menu-paste", paste_enabled) {
+				paste = true;
+				refocus(ui);
+			}
+			crate::context_menu::separator(ui);
+			if item(
+				ui,
+				Icon::SelectAll,
+				"text-menu-select-all",
+				!text.is_empty(),
+			) {
+				state.cursor.set_char_range(Some(CCursorRange::two(
+					CCursor::new(0),
+					CCursor::end_of_str(text),
+				)));
+				state.clone().store(&ctx, id);
+				refocus(ui);
+			}
+		},
+	);
 	if changed {
 		response.mark_changed();
 	}
