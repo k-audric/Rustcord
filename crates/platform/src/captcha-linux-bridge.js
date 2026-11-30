@@ -22,6 +22,7 @@
       if (!active() || delivered || typeof value !== "string" || value.length > 8270 || !value.startsWith(capability) || !/^[\x21-\x7e]+$/.test(value)) return;
       delivered = true;
       pending = value;
+      window.webkit?.messageHandlers?.rustcordCaptcha?.postMessage(true);
     }}),
     writable: false,
     configurable: false,

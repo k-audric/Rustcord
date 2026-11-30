@@ -1130,14 +1130,13 @@ impl Desktop {
 			} else {
 				Duration::from_secs(1)
 			});
-			if view.expired() {
-				failed = Some("Verification expired. Start the check again.");
-			} else {
-				match view.poll() {
-					Some(Ok(answer)) => solution = Some(answer),
-					Some(Err(error)) => failed = Some(error),
-					None => {}
+			match view.poll() {
+				Some(Ok(answer)) => solution = Some(answer),
+				Some(Err(error)) => failed = Some(error),
+				None if view.expired() => {
+					failed = Some("Verification expired. Start the check again.");
 				}
+				None => {}
 			}
 		}
 		if solution.is_none() && failed.is_none() && !cancel {

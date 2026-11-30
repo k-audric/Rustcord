@@ -285,7 +285,8 @@ impl LoginView {
 		let notify = wake.clone();
 		window.connect_close_request(move |_| {
 			if let Some(state) = weak_state.upgrade() {
-				state.close();
+				state.closed.set(true);
+				state.pending.set(false);
 			}
 			close_cancel.cancel();
 			if let Some(view) = weak_view.upgrade() {
@@ -299,8 +300,11 @@ impl LoginView {
 		let notify = wake.clone();
 		view.connect_web_process_terminated(move |_, _| {
 			if let Some(state) = weak_state.upgrade() {
-				state.crashed.set(true);
-				state.close();
+				if !state.closed.get() && !state.delivered.get() {
+					state.crashed.set(true);
+				}
+				state.closed.set(true);
+				state.pending.set(false);
 			}
 			notify();
 		});
@@ -322,7 +326,7 @@ impl LoginView {
 	}
 
 	pub fn token(&self) -> Option<SessionSecret> {
-		if !self.state.active() {
+		if self.state.opened.elapsed() > LIFETIME {
 			self.state.close();
 			return None;
 		}
@@ -331,6 +335,7 @@ impl LoginView {
 
 	pub fn expired(&self) -> bool {
 		!self.state.active()
+			&& (self.state.opened.elapsed() > LIFETIME || self.state.token.borrow().is_none())
 	}
 
 	/// The WebKit web process ended on its own (crash or kill) rather than by timeout or close.
