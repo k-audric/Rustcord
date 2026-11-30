@@ -10,10 +10,12 @@ use webkit6::{gio, glib, prelude::*};
 
 const LIFETIME: Duration = Duration::from_secs(300);
 const QUERY_INTERVAL: Duration = Duration::from_millis(100);
+const HANDLER: &str = "rustcordCaptcha";
 
 struct Handoff {
 	opened: Instant,
 	closed: Cell<bool>,
+	pending: Cell<bool>,
 	querying: Cell<bool>,
 	delivered: Cell<bool>,
 	last_query: Cell<Instant>,
@@ -35,11 +37,13 @@ impl Handoff {
 		};
 		self.result.replace(Some(result));
 		self.delivered.set(true);
+		self.pending.set(false);
 		true
 	}
 
 	fn close(&self) {
 		self.closed.set(true);
+		self.pending.set(false);
 		self.result.borrow_mut().take();
 	}
 }
@@ -79,6 +83,7 @@ impl CaptchaView {
 		let state = Rc::new(Handoff {
 			opened,
 			closed: Cell::new(false),
+			pending: Cell::new(false),
 			querying: Cell::new(false),
 			delivered: Cell::new(false),
 			last_query: Cell::new(opened),
@@ -126,6 +131,26 @@ impl CaptchaView {
 			.user_content_manager(&manager)
 			.settings(&settings)
 			.build();
+		let weak_state = Rc::downgrade(&state);
+		let weak_view = view.downgrade();
+		let notify = wake.clone();
+		manager.connect_script_message_received(Some(HANDLER), move |_, value| {
+			let (Some(state), Some(view)) = (weak_state.upgrade(), weak_view.upgrade()) else {
+				return;
+			};
+			if state.active()
+				&& !state.delivered.get()
+				&& value.is_boolean()
+				&& value.to_boolean()
+				&& view.uri().is_some_and(|uri| uri == PAGE)
+				&& !state.pending.replace(true)
+			{
+				notify();
+			}
+		});
+		if !manager.register_script_message_handler(HANDLER, None) {
+			return Err("Linux verification bridge unavailable.");
+		}
 		view.connect_decide_policy(|_, decision, kind| {
 			let allowed = match kind {
 				webkit6::PolicyDecisionType::NavigationAction => decision
@@ -207,7 +232,8 @@ impl CaptchaView {
 		let notify = wake.clone();
 		window.connect_close_request(move |_| {
 			if let Some(state) = weak_state.upgrade() {
-				state.close();
+				state.closed.set(true);
+				state.pending.set(false);
 			}
 			close_cancel.cancel();
 			if let Some(view) = weak_view.upgrade() {
@@ -221,7 +247,8 @@ impl CaptchaView {
 		let notify = wake.clone();
 		view.connect_web_process_terminated(move |_, _| {
 			if let Some(state) = weak_state.upgrade() {
-				state.close();
+				state.closed.set(true);
+				state.pending.set(false);
 			}
 			notify();
 		});
@@ -243,15 +270,22 @@ impl CaptchaView {
 
 	pub fn poll(&self) -> Option<Result<Solution, &'static str>> {
 		self.pump();
-		if !self.state.active() {
+		if self.state.opened.elapsed() > LIFETIME {
 			self.state.close();
 			return None;
 		}
-		self.state.result.borrow_mut().take()
+		if let Some(result) = self.state.result.borrow_mut().take() {
+			return Some(result);
+		}
+		if !self.state.active() {
+			self.state.close();
+		}
+		None
 	}
 
 	pub fn expired(&self) -> bool {
 		!self.state.active()
+			&& (self.state.opened.elapsed() > LIFETIME || self.state.result.borrow().is_none())
 	}
 
 	pub fn set_bounds(&self, _x: i32, _y: i32, _width: u32, _height: u32) {}
@@ -267,14 +301,16 @@ impl CaptchaView {
 		}
 		// winit owns the blocking loop, so GTK's nonblocking pump must flush GDK itself.
 		self.display.flush();
+		let pending = self.state.pending.get();
 		if !self.state.active()
 			|| self.state.delivered.get()
 			|| self.state.querying.get()
-			|| self.state.last_query.get().elapsed() < QUERY_INTERVAL
+			|| (!pending && self.state.last_query.get().elapsed() < QUERY_INTERVAL)
 			|| !self.view.uri().is_some_and(|uri| uri == PAGE)
 		{
 			return;
 		}
+		self.state.pending.set(false);
 		self.state.querying.set(true);
 		self.state.last_query.set(Instant::now());
 		let weak_state = Rc::downgrade(&self.state);
@@ -313,6 +349,8 @@ impl Drop for CaptchaView {
 	fn drop(&mut self) {
 		self.state.close();
 		self.cancel.cancel();
+		self.manager
+			.unregister_script_message_handler(HANDLER, None);
 		self.manager.remove_all_scripts();
 		self.view.stop_loading();
 		self.view.terminate_web_process();
@@ -335,6 +373,7 @@ mod tests {
 		let state = Handoff {
 			opened: Instant::now(),
 			closed: Cell::new(false),
+			pending: Cell::new(false),
 			querying: Cell::new(false),
 			delivered: Cell::new(false),
 			last_query: Cell::new(Instant::now()),

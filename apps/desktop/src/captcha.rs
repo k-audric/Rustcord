@@ -83,11 +83,10 @@ impl Captcha {
 		} else {
 			Duration::from_secs(1)
 		});
-		let result = if view.expired() {
-			Some(Err("Verification expired. Start the check again."))
-		} else {
-			view.poll()
-		};
+		let result = view.poll().or_else(|| {
+			view.expired()
+				.then_some(Err("Verification expired. Start the check again."))
+		});
 		if let Some(result) = result {
 			self.close();
 			panel.active = false;

@@ -58,3 +58,53 @@ assert.equal(page({href: "https://discord.com/"}).calls.length, 0);
 console.log("Offline CAPTCHA callback checks passed.");
 
 assert.equal(page({href: "https://discord.com/channels/@me/other"}).calls.length, 0);
+
+{
+  const cap = "a".repeat(64) + ":";
+  const bridge = fs.readFileSync(__dirname + "/captcha-linux-bridge.js", "utf8")
+    .replace("__RUSTCORD_CAPTCHA_CAPABILITY__", cap);
+  function linuxBridge({ href = "https://discord.com/channels/@me", subframe = false } = {}) {
+    const wakes = [];
+    let now = 0;
+    const context = {
+      location: { href },
+      Date: { now: () => now },
+      webkit: { messageHandlers: { rustcordCaptcha: { postMessage: value => wakes.push(value) } } },
+    };
+    context.window = context;
+    context.top = subframe ? {} : context;
+    vm.runInNewContext(bridge, context);
+    return {
+      context,
+      wakes,
+      expire: () => { now = 300001; },
+      take: () => context["__rustcord_captcha_take_" + cap.slice(0, -1)](),
+    };
+  }
+  const live = linuxBridge();
+  for (const bad of [null, "wrong:verified:x", cap + "x".repeat(8271), cap + "bad\nvalue"]) {
+    live.context.ipc.postMessage(bad);
+  }
+  assert.equal(live.wakes.length, 0);
+  assert.equal(live.take(), null);
+  live.context.ipc.postMessage(cap + "verified:synthetic-passcode");
+  live.context.ipc.postMessage(cap + "verified:duplicate");
+  assert.deepEqual(live.wakes, [true]);
+  assert.equal(live.take(), cap + "verified:synthetic-passcode");
+  assert.equal(live.take(), null);
+  for (const blocked of [{ subframe: true }, { href: "https://discord.com/" }]) {
+    const ctx = linuxBridge(blocked);
+    assert.equal(ctx.context.ipc, undefined);
+    assert.equal(ctx.context["__rustcord_captcha_take_" + cap.slice(0, -1)], undefined);
+  }
+  const timedOut = linuxBridge();
+  timedOut.context.ipc.postMessage(cap + "verified:expired");
+  timedOut.expire();
+  assert.equal(timedOut.take(), null);
+  const navigated = linuxBridge();
+  navigated.context.ipc.postMessage(cap + "verified:navigated");
+  navigated.context.location.href = "https://evil.test/";
+  assert.equal(navigated.take(), null);
+  navigated.context.ipc.postMessage(cap + "verified:after-nav");
+  assert.deepEqual(navigated.wakes, [true]);
+}
