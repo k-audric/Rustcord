@@ -24,16 +24,19 @@ QR/CAPTCHA loop remain unverified. Popups, downloads, file choosers, other permi
 requests, HTTP-auth, notifications and printing are denied; embedded challenge
 availability remains unverified.
 
-WebKit6 script-message callbacks lack trusted sender-frame metadata. The callback accepts
-only a boolean wake signal. A protected main-frame closure retains one ASCII candidate of at
-most 2113 bytes (65-byte capability plus 2048-byte token). A native main-frame query checks
-origin and result bounds before creating a Rust string; Rust checks URI, capability, lifetime
-and SessionSecret validation again. Linux WebKit also checks the temporary webview's bounded,
-same-origin Discord API requests for an Authorization header, without logging its value.
-Queries are at least 100 ms apart, with one cancellable evaluation and one secret slot. A child
-frame can only request a query of the main frame. The Linux login and verification webviews
-disable HTML media and Web Audio: a machine without a GStreamer audio sink otherwise crashes
-the web process right after login, which surfaces as a distinct "stopped unexpectedly" status.
+WebKit6 script-message callbacks lack trusted sender-frame metadata. Both the Linux login
+(`rustcordLogin`) and verification (`rustcordCaptcha`) callbacks accept only a boolean wake
+signal. A protected main-frame closure retains one ASCII candidate (at most 2113 bytes for
+login: 65-byte capability plus 2048-byte token; at most 8270 bytes for verification). A native
+main-frame query checks origin and result bounds before creating a Rust string; Rust checks
+URI, capability, lifetime and secret/solution validation again. Linux WebKit also checks the
+temporary login webview's bounded, same-origin Discord API requests for an Authorization
+header, without logging its value. Periodic queries are at least 100 ms apart (with
+verification waking immediately on its boolean signal), with one cancellable evaluation and
+one result slot. A child frame can only request a query of the main frame. The Linux login and
+verification webviews disable HTML media and Web Audio: a machine without a GStreamer audio
+sink otherwise crashes the web process right after login; unexpected termination before close
+or delivery surfaces as a distinct "closed unexpectedly" status.
 The Linux login webview retains a WebKit/Safari identity. Earlier claims that an
 engine/user-agent mismatch necessarily causes challenge rejection or restrictions
 were unverified.
@@ -82,8 +85,10 @@ media) get no emulation; the updater and external uploads send a `Rustcord/x.y` 
 Root Store bundled with wreq, not the operating system trust store, so a TLS-inspecting proxy
 whose root is installed only in the OS is rejected.
 
-Close/drop invalidates pending results, clears the secret/scripts/handler, cancels evaluation,
-stops loading, terminates the ephemeral web process and destroys the GTK window. GLib pumping
+Window close stops loading, cancels in-flight evaluation and terminates the ephemeral web
+process while leaving an already-captured token or verification result drainable within its
+lifetime; drop or expiry clears the stored secret/result, removes scripts and handlers, and
+destroys the GTK window. GLib pumping
 checks a 2-ms deadline between at most 16 callbacks; one native callback may exceed that time.
 The login and verification views retain their GDK display while the window is live,
 so flushing does not look up a display through a window already destroyed by a close event.
