@@ -367,6 +367,7 @@ struct Rejoin {
 #[derive(Default)]
 pub struct Voice {
 	camera_test: Option<CameraTest>,
+	retiring_camera_test: Option<discord_voice::camera::Camera>,
 	mic_preview: Option<MicPreview>,
 	screen: crate::screen::Screen,
 	watch: crate::watch::Watch,
@@ -391,7 +392,14 @@ pub struct Voice {
 }
 impl Voice {
 	pub fn stop(&mut self) {
-		self.camera_test = None;
+		self.retire_camera_test();
+		if self
+			.retiring_camera_test
+			.as_ref()
+			.is_some_and(discord_voice::camera::Camera::stopped)
+		{
+			self.retiring_camera_test = None;
+		}
 		self.mic_preview = None;
 		// Logout stops polling; the next poll (or `MessagingUi::clear`) drops the borrowed
 		// ids before a frame paints, and disposal waits for the current frame.
@@ -429,11 +437,24 @@ impl Voice {
 			});
 		}
 	}
+	fn retire_camera_test(&mut self) {
+		if let Some(preview) = self.camera_test.take() {
+			preview.camera.stop();
+			self.retiring_camera_test = Some(preview.camera);
+		}
+	}
 	fn reap(&mut self) {
 		if self.camera_preview.is_none()
 			&& self.camera.as_ref().is_some_and(|camera| camera.stopped())
 		{
 			self.camera = None;
+		}
+		if self
+			.retiring_camera_test
+			.as_ref()
+			.is_some_and(discord_voice::camera::Camera::stopped)
+		{
+			self.retiring_camera_test = None;
 		}
 		if self
 			.retiring
@@ -444,7 +465,7 @@ impl Voice {
 		}
 	}
 	pub fn begin(&mut self, state: &State, ring: bool) -> Result<(), &'static str> {
-		self.camera_test = None;
+		self.retire_camera_test();
 		self.mic_preview = None;
 		self.reap();
 		if self.retiring.is_some() {
@@ -1306,7 +1327,7 @@ impl Voice {
 			let devices_ready = live.audio.is_ready();
 			ui.voice_microphone_unavailable = live.audio.microphone_unavailable();
 			ui.voice_suppression_fell_back |= live.audio.suppression_fell_back();
-			if ui.voice_settings_open() {
+			if ui.voice_settings_open() || ui.voice_input_meter_visible {
 				ui.voice_preview_level = Some(live.audio.preview_level_db());
 				ctx.request_repaint_after(Duration::from_millis(50));
 			}
@@ -1615,15 +1636,24 @@ impl Voice {
 	}
 
 	fn poll_camera_test(&mut self, state: &State, ui: &mut ui::MessagingUi, ctx: &egui::Context) {
+		self.reap();
+		let call_camera_active =
+			state.voice.active.as_ref().is_some_and(|call| call.camera) || self.camera.is_some();
 		let in_call = state.voice.active.is_some() || self.pending.is_some() || self.live.is_some();
-		ui.camera_test_available =
-			!state.demo && ui.voice_available && discord_voice::camera::SUPPORTED && !in_call;
-		ui.camera_test_blocked = if in_call {
+		let modal = ui.camera_preview_modal_open;
+		ui.camera_test_available = !state.demo
+			&& ui.voice_available
+			&& discord_voice::camera::SUPPORTED
+			&& !call_camera_active
+			&& (modal || !in_call);
+		ui.camera_test_blocked = if call_camera_active {
+			"Your camera is already on in this call."
+		} else if in_call && !modal {
 			"The preview is off during a call. Turn on your camera in the call to see it here."
 		} else {
 			""
 		};
-		if !ui.camera_test_available || !ui.voice_settings_open() {
+		if !ui.camera_test_available || (!ui.voice_settings_open() && !modal) {
 			ui.camera_test_requested = false;
 			ui.camera_test_status = "";
 		}
@@ -1631,6 +1661,14 @@ impl Voice {
 			if preview.device != ui.voice_camera_device
 				|| preview.camera.frame_rate() != ui.voice_camera_rate
 			{
+				self.retire_camera_test();
+				ui.camera_test_texture = None;
+				if modal {
+					ui.camera_test_requested = true;
+					ui.camera_test_status = "Switching camera…";
+					ctx.request_repaint_after(Duration::from_millis(30));
+					return;
+				}
 				ui.camera_test_requested = false;
 				ui.camera_test_status = "";
 				ui.toasts.push(
@@ -1638,17 +1676,27 @@ impl Voice {
 					"Camera settings changed. Click Preview camera to use them.",
 				);
 			} else if let Some(error) = preview.camera.error() {
+				self.retire_camera_test();
 				ui.camera_test_requested = false;
-				ui.camera_test_status = "";
-				ui.toasts.push(ui::design::Level::Error, error);
+				if modal {
+					ui.camera_test_status = error;
+				} else {
+					ui.camera_test_status = "";
+					ui.toasts.push(ui::design::Level::Error, error);
+				}
 			}
 		}
 		if !ui.camera_test_requested {
-			self.camera_test = None;
+			self.retire_camera_test();
 			ui.camera_test_texture = None;
 			return;
 		}
 		if self.camera_test.is_none() {
+			if self.retiring_camera_test.is_some() || self.camera.is_some() {
+				ui.camera_test_status = "Opening camera…";
+				ctx.request_repaint_after(Duration::from_millis(30));
+				return;
+			}
 			let picture = Arc::new(std::sync::Mutex::new(None));
 			let frames = picture.clone();
 			let wake = ctx.clone();
@@ -1677,8 +1725,12 @@ impl Voice {
 				}
 				Err(error) => {
 					ui.camera_test_requested = false;
-					ui.camera_test_status = "";
-					ui.toasts.push(ui::design::Level::Error, error);
+					if modal {
+						ui.camera_test_status = error;
+					} else {
+						ui.camera_test_status = "";
+						ui.toasts.push(ui::design::Level::Error, error);
+					}
 					return;
 				}
 			}
@@ -1763,7 +1815,14 @@ impl Voice {
 				.live
 				.as_ref()
 				.is_some_and(|live| live.camera_negotiated);
+		self.reap();
 		let requested = state.voice.active.as_ref().is_some_and(|call| call.camera);
+		if requested && self.camera_test.is_some() {
+			self.retire_camera_test();
+			ui.camera_test_requested = false;
+			ui.camera_test_texture = None;
+			ui.camera_test_status = "";
+		}
 		if requested && self.camera.is_some() && self.camera_device != ui.voice_camera_device {
 			self.stop_camera();
 			ui.voice_camera_preview = None;
@@ -1804,12 +1863,12 @@ impl Voice {
 			return None;
 		}
 		if self.camera_preview.is_none() {
-			if self.camera.is_some() {
-				if self
+			if self.camera.is_some() || self.retiring_camera_test.is_some() {
+				let deadline = *self
 					.camera_restart_deadline
-					.is_some_and(|deadline| Instant::now() < deadline)
-				{
-					ctx.request_repaint_after(Duration::from_millis(50));
+					.get_or_insert_with(|| Instant::now() + Duration::from_secs(5));
+				if Instant::now() < deadline {
+					ctx.request_repaint_after(Duration::from_millis(30));
 					return None;
 				}
 				self.camera_restart_deadline = None;
@@ -2160,6 +2219,17 @@ pub fn debug_mic_preview_check() {
 	view.camera_test_requested = true;
 	camera_host.poll_camera_test(&state, &mut view, &ctx);
 	assert!(!view.camera_test_requested && camera_host.camera_test.is_none());
+	state.start_call(Id(22), false).unwrap();
+	view.voice_available = true;
+	view.camera_preview_modal_open = true;
+	camera_host.poll_camera_test(&state, &mut view, &ctx);
+	assert_eq!(view.camera_test_available, discord_voice::camera::SUPPORTED);
+	assert!(view.camera_test_blocked.is_empty());
+	state.voice.active.as_mut().unwrap().camera = true;
+	camera_host.poll_camera_test(&state, &mut view, &ctx);
+	assert!(!view.camera_test_available);
+	view.camera_preview_modal_open = false;
+	state.voice.active = None;
 	state.demo = true;
 	view.preview_settings("voice");
 	let legacy: local_store::AppPreferences =

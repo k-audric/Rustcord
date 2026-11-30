@@ -76,6 +76,9 @@ impl Settings {
 				!= model::voice_settings::NoiseSuppression::Off,
 			voice_processing: Some(ui.voice_processing),
 			voice_push_to_talk: ui.voice_push_to_talk,
+			voice_always_preview_video: ui.voice_always_preview_video,
+			voice_hide_own_camera_confirmed: ui.voice_hide_own_camera_confirmed,
+			voice_show_new_message_previews: ui.voice_show_new_message_previews,
 			voice_muted: ui.voice_muted,
 			voice_deafened: ui.voice_deafened,
 			voice_input: ui.voice_input.clone(),
@@ -136,6 +139,9 @@ impl Settings {
 			model::voice_settings::VoiceProcessing::from_legacy(value.voice_noise_suppression)
 		});
 		ui.voice_push_to_talk = value.voice_push_to_talk;
+		ui.voice_always_preview_video = value.voice_always_preview_video;
+		ui.voice_hide_own_camera_confirmed = value.voice_hide_own_camera_confirmed;
+		ui.voice_show_new_message_previews = value.voice_show_new_message_previews;
 		ui.voice_muted = value.voice_muted;
 		ui.voice_deafened = value.voice_deafened;
 		ui.voice_input.clone_from(&value.voice_input);
@@ -671,6 +677,7 @@ mod tests {
 		ui.preload_on_hover = defaults.preload_on_hover;
 		ui.auto_idle = defaults.auto_idle;
 		ui.custom_title_bar = defaults.custom_title_bar;
+		ui.voice_show_new_message_previews = defaults.voice_show_new_message_previews;
 		ui.setup_pending = !defaults.setup_done;
 		settings.observe(&ui);
 		assert!(
@@ -749,6 +756,9 @@ mod tests {
 		let current: AppPreferences = serde_json::from_str("{}").unwrap();
 		assert!(!current.voice_noise_suppression);
 		assert!(current.voice_processing.is_none());
+		assert!(!current.voice_always_preview_video);
+		assert!(!current.voice_hide_own_camera_confirmed);
+		assert!(current.voice_show_new_message_previews);
 		let settings = Settings {
 			current,
 			..Default::default()

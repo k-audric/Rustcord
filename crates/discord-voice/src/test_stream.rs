@@ -134,11 +134,13 @@ async fn exchange(rekey_timeout: bool) {
 		audio_epoch: epoch.clone(),
 	};
 	let sender_url = url.clone();
+	let (updates_tx, updates_rx) = tokio::sync::mpsc::channel(1);
 	let mut sender = tokio::spawn(async move {
 		run_stream_inner(
 			credentials(1),
 			Identity::generate(),
 			Some(video),
+			Some(updates_rx),
 			None,
 			None,
 			|_| Ok(()),
@@ -165,6 +167,7 @@ async fn exchange(rekey_timeout: bool) {
 		run_stream_inner(
 			credentials(2),
 			Identity::generate(),
+			None,
 			None,
 			Some(sink),
 			Some(playback_tx),
@@ -451,6 +454,69 @@ async fn exchange(rekey_timeout: bool) {
 		assert!(!ready.load(Ordering::Acquire));
 		return;
 	}
+	drop(frames_tx);
+	drop(audio_tx);
+	timeout(Duration::from_secs(2), async {
+		loop {
+			let msg = message(&mut send_ws).await;
+			if let Message::Text(text) = msg {
+				let value: Value = serde_json::from_str(&text).unwrap();
+				if value["op"] == 5 {
+					assert_eq!(value["d"]["speaking"], 0);
+					assert_eq!(value["d"]["ssrc"], 41);
+					break;
+				} else if value["op"] == 3 {
+					event(&mut send_ws, json!({"op":6,"d":{"t":value["d"]["t"]}})).await;
+				}
+			}
+		}
+	})
+	.await
+	.expect("closing capture worker must silence soundshare");
+	assert!(!ready.load(Ordering::Acquire));
+	let next_ready = Arc::new(AtomicBool::new(false));
+	let (_next_frames_tx, next_frames) = tokio::sync::mpsc::channel(3);
+	let next_video = Video {
+		settings: Settings {
+			source: SourceId::Display(2),
+			width: 1280,
+			height: 720,
+			fps: 60,
+			cursor: true,
+			audio: false,
+		},
+		frames: next_frames,
+		ready: next_ready.clone(),
+		keyframe: Arc::new(AtomicBool::new(false)),
+		bitrate: Arc::new(std::sync::atomic::AtomicU32::new(4_000_000)),
+		audio: None,
+		audio_epoch: Arc::new(AtomicU64::new(0)),
+	};
+	updates_tx.send(next_video).await.unwrap();
+	timeout(Duration::from_secs(2), async {
+		loop {
+			let msg = message(&mut send_ws).await;
+			if let Message::Text(text) = msg {
+				let value: Value = serde_json::from_str(&text).unwrap();
+				match value["op"].as_u64() {
+					Some(3) => {
+						event(&mut send_ws, json!({"op":6,"d":{"t":value["d"]["t"]}})).await;
+					}
+					Some(5) => panic!("disabled stream audio must not announce soundshare"),
+					Some(12) => {
+						assert_eq!(value["d"]["streams"][0]["max_framerate"], 60);
+						assert_eq!(value["d"]["streams"][0]["max_resolution"]["width"], 1280);
+						assert_eq!(value["d"]["streams"][0]["max_resolution"]["height"], 720);
+						break;
+					}
+					_ => {}
+				}
+			}
+		}
+	})
+	.await
+	.expect("live stream hot-swap must re-announce updated stream settings");
+	assert!(next_ready.load(Ordering::Acquire));
 	send_ws.close(None).await.unwrap();
 	view_ws.close(None).await.unwrap();
 	assert_eq!(

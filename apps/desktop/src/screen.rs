@@ -58,11 +58,40 @@ enum Notice {
 	Status(&'static str),
 	Failed(&'static str),
 }
+enum Capture {
+	Active(Worker),
+	Replacing {
+		retiring: mpsc::Receiver<Result<(), Cow<'static, str>>>,
+		next: Settings,
+	},
+}
 struct Live {
 	context: Context,
-	worker: Worker,
+	capture: Capture,
+	updates: tokio::sync::mpsc::Sender<discord_voice::screen::Video>,
+	settings: Settings,
 	task: JoinHandle<()>,
 	events: watch::Receiver<Option<Notice>>,
+}
+impl Live {
+	fn active_worker(&self) -> Option<&Worker> {
+		match &self.capture {
+			Capture::Active(worker) => Some(worker),
+			Capture::Replacing { .. } => None,
+		}
+	}
+	fn active_worker_mut(&mut self) -> Option<&mut Worker> {
+		match &mut self.capture {
+			Capture::Active(worker) => Some(worker),
+			Capture::Replacing { .. } => None,
+		}
+	}
+	fn target_settings(&self) -> Settings {
+		match &self.capture {
+			Capture::Active(_) => self.settings,
+			Capture::Replacing { next, .. } => *next,
+		}
+	}
 }
 struct Closing {
 	context: Context,
@@ -114,7 +143,10 @@ impl Screen {
 	fn retire_live(&mut self) {
 		if let Some(live) = self.live.take() {
 			live.task.abort();
-			self.retiring = Some(live.worker.shutdown());
+			self.retiring = Some(match live.capture {
+				Capture::Active(worker) => worker.shutdown(),
+				Capture::Replacing { retiring, .. } => retiring,
+			});
 		}
 	}
 
@@ -135,6 +167,10 @@ impl Screen {
 
 	/// Stops sharing because something went wrong, and says so once.
 	fn fail(&mut self, message: impl Into<Cow<'static, str>>) {
+		self.fail_with(self.context(), message);
+	}
+
+	fn fail_with(&mut self, context: Option<Context>, message: impl Into<Cow<'static, str>>) {
 		let message = message.into();
 		// The share dialog already shows this reason; the log keeps it for a report too. The
 		// log takes fixed text only, so a reason built at run time is recorded by a label.
@@ -149,7 +185,10 @@ impl Screen {
 			&[("reason", diagnostics::Value::Text(reason))],
 		);
 		self.toast = Some((ui::design::Level::Error, message.clone()));
-		self.request_stop(message);
+		match context {
+			Some(context) => self.close(context, message),
+			None => self.status = message,
+		}
 	}
 
 	/// Starts closing the share, or only records the reason when no call owns it.
@@ -288,6 +327,7 @@ impl Screen {
 			ui.screen.preview = None;
 			ui.screen.preview_paused = false;
 			ui.screen.capture_status = None;
+			ui.screen.sync_live(None);
 			return None;
 		}
 		ui.screen.supported = discord_voice::screen::supported();
@@ -540,6 +580,39 @@ impl Screen {
 						self.toast = Some((ui::design::Level::Error, self.status.clone()));
 					}
 				}
+				ui::screen::Request::Update(settings) => {
+					let requested = ui.screen.context;
+					let valid = settings
+						.valid()
+						.then_some(())
+						.and(call.as_ref())
+						.zip(self.live.as_ref())
+						.is_some_and(|(call, live)| {
+							requested == Some((call.generation, call.channel, call.request))
+								&& live.context.generation == call.generation
+								&& live.context.channel == call.channel
+								&& live.context.request == call.request
+								&& state.can_stream(call.channel)
+						});
+					if !valid {
+						self.status = "Screen sharing requires the current connected call".into();
+						self.toast = Some((ui::design::Level::Error, self.status.clone()));
+					} else if let Some(mut live) = self.live.take() {
+						live.capture = match live.capture {
+							Capture::Active(worker) => Capture::Replacing {
+								retiring: worker.shutdown(),
+								next: settings,
+							},
+							Capture::Replacing { retiring, .. } => Capture::Replacing {
+								retiring,
+								next: settings,
+							},
+						};
+						self.live = Some(live);
+						self.status = "Updating screen share…".into();
+						ctx.request_repaint();
+					}
+				}
 				ui::screen::Request::Stop => {
 					// Discord cues the end of this device's own share, like its start.
 					let cue = model::notification_preferences::Sound::ScreenShareOff;
@@ -571,6 +644,47 @@ impl Screen {
 			self.finish_start(runtime, ctx);
 		}
 
+		if matches!(
+			self.live.as_ref().map(|live| &live.capture),
+			Some(Capture::Replacing { .. })
+		) && let Some(mut live) = self.live.take()
+		{
+			match live.capture {
+				Capture::Replacing { retiring, next } => {
+					if matches!(retiring.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+						live.capture = Capture::Replacing { retiring, next };
+						self.live = Some(live);
+						ctx.request_repaint_after(Duration::from_millis(16));
+					} else {
+						let wake = ctx.clone();
+						match Worker::start(next, move || wake.request_repaint()) {
+							Ok((worker, video)) => {
+								if live.updates.try_send(video).is_ok() {
+									live.capture = Capture::Active(worker);
+									live.settings = next;
+									self.live = Some(live);
+								} else {
+									self.retiring = Some(worker.shutdown());
+									live.task.abort();
+									let context = live.context;
+									self.fail_with(Some(context), "Screen-share connection ended");
+								}
+							}
+							Err(error) => {
+								live.task.abort();
+								let context = live.context;
+								self.fail_with(Some(context), error);
+							}
+						}
+					}
+				}
+				Capture::Active(worker) => {
+					live.capture = Capture::Active(worker);
+					self.live = Some(live);
+				}
+			}
+		}
+
 		let mut failure: Option<Cow<'static, str>> = None;
 		if let Some(live) = &mut self.live {
 			match *live.events.borrow_and_update() {
@@ -578,8 +692,10 @@ impl Screen {
 				Some(Notice::Failed(error)) => failure = Some(error.into()),
 				None => {}
 			}
-			if failure.is_none() {
-				failure = live.worker.result().map(|result| {
+			if failure.is_none()
+				&& let Some(worker) = live.active_worker_mut()
+			{
+				failure = worker.result().map(|result| {
 					result
 						.err()
 						.unwrap_or(Cow::Borrowed("Screen capture stopped"))
@@ -592,17 +708,19 @@ impl Screen {
 		if let Some(error) = failure {
 			self.fail(error);
 		}
-		ui.screen.sharing = self
+		let active_captured = self
 			.live
 			.as_ref()
-			.is_some_and(|live| live.worker.captured());
+			.and_then(Live::active_worker)
+			.is_some_and(Worker::captured);
+		ui.screen.sharing = active_captured
+			|| (self.share_cued
+				&& self
+					.live
+					.as_ref()
+					.is_some_and(|live| matches!(live.capture, Capture::Replacing { .. })));
 		// The worker is live while the Linux system picker is still open.
-		if self
-			.live
-			.as_ref()
-			.is_some_and(|live| live.worker.captured())
-			&& !self.share_cued
-		{
+		if active_captured && !self.share_cued {
 			self.share_cued = true;
 			let cue = model::notification_preferences::Sound::ScreenShareOn;
 			if ui.notification_options.allows(cue) {
@@ -617,22 +735,27 @@ impl Screen {
 			let on_channel = state.selected == Some(live.context.channel);
 			let shown = on_channel
 				&& ctx.input(|input| input.focused && !input.viewport().minimized.unwrap_or(false));
-			live.worker.set_preview_visible(shown);
-			ui.screen.preview_paused = !shown;
-			if !shown {
-				// The pause message covers the tile. Keeping the texture stops the tile from
-				// unmounting, and the worker republishes its retained frame when preview returns.
-				let _ = live.worker.take_preview();
-			} else if let Some(frame) = live.worker.take_preview() {
-				let image = egui::ColorImage::from_rgba_unmultiplied(
-					[frame.width() as usize, frame.height() as usize],
-					frame.as_raw(),
-				);
-				if let Some(texture) = &mut ui.screen.preview {
-					texture.set(image, egui::TextureOptions::LINEAR);
-				} else {
-					ui.screen.preview =
-						Some(ctx.load_texture("local-screen", image, egui::TextureOptions::LINEAR));
+			if let Some(worker) = live.active_worker() {
+				worker.set_preview_visible(shown);
+				ui.screen.preview_paused = !shown;
+				if !shown {
+					// The pause message covers the tile. Keeping the texture stops the tile from
+					// unmounting, and the worker republishes its retained frame when preview returns.
+					let _ = worker.take_preview();
+				} else if let Some(frame) = worker.take_preview() {
+					let image = egui::ColorImage::from_rgba_unmultiplied(
+						[frame.width() as usize, frame.height() as usize],
+						frame.as_raw(),
+					);
+					if let Some(texture) = &mut ui.screen.preview {
+						texture.set(image, egui::TextureOptions::LINEAR);
+					} else {
+						ui.screen.preview = Some(ctx.load_texture(
+							"local-screen",
+							image,
+							egui::TextureOptions::LINEAR,
+						));
+					}
 				}
 			}
 		} else {
@@ -669,11 +792,14 @@ impl Screen {
 		if let Some((level, message)) = self.toast.take() {
 			ui.toasts.push(level, message);
 		}
+		ui.screen
+			.sync_live(self.live.as_ref().map(Live::target_settings));
 		ui.screen.status = self.status.clone();
 		ui.screen.capture_status = self
 			.live
 			.as_ref()
-			.and_then(|live| live.worker.capture_status());
+			.and_then(Live::active_worker)
+			.and_then(Worker::capture_status);
 		self.command.take()
 	}
 	fn finish_start(&mut self, runtime: &Runtime, ctx: &egui::Context) {
@@ -707,30 +833,32 @@ impl Screen {
 		};
 		let wake = ctx.clone();
 		let (worker, video) = Worker::start(pending.settings, move || wake.request_repaint())?;
+		let (updates_tx, updates_rx) = tokio::sync::mpsc::channel(1);
 		let (send, events) = watch::channel(None);
 		let wake = ctx.clone();
 		let identity = pending.identity;
 		let task = runtime.spawn(async move {
 			let (status_send, status_wake) = (send.clone(), wake.clone());
-			let result = discord_voice::run_stream(credentials, identity, video, move |event| {
-				let status = match event {
-					Status::Connecting => "Connecting screen-share transport…",
-					Status::Discovering => "Checking screen-share network…",
-					Status::TransportReady | Status::Securing => "Securing screen video…",
-					Status::WaitingForPeer => "Screen preview · waiting for others",
-					Status::Ready { .. } => "Sharing your screen",
-					Status::RemoteAudio
-					| Status::Speaking(_)
-					| Status::CameraAvailable(_)
-					| Status::Latency(_) => {
-						return Ok(());
-					}
-				};
-				status_send.send_replace(Some(Notice::Status(status)));
-				status_wake.request_repaint();
-				Ok(())
-			})
-			.await;
+			let result =
+				discord_voice::run_stream(credentials, identity, video, updates_rx, move |event| {
+					let status = match event {
+						Status::Connecting => "Connecting screen-share transport…",
+						Status::Discovering => "Checking screen-share network…",
+						Status::TransportReady | Status::Securing => "Securing screen video…",
+						Status::WaitingForPeer => "Screen preview · waiting for others",
+						Status::Ready { .. } => "Sharing your screen",
+						Status::RemoteAudio
+						| Status::Speaking(_)
+						| Status::CameraAvailable(_)
+						| Status::Latency(_) => {
+							return Ok(());
+						}
+					};
+					status_send.send_replace(Some(Notice::Status(status)));
+					status_wake.request_repaint();
+					Ok(())
+				})
+				.await;
 			match result {
 				Ok(()) => note("stream_transport_stopped", "ok"),
 				Err(error) => {
@@ -743,7 +871,9 @@ impl Screen {
 		self.status = "Connecting screen-share transport…".into();
 		self.live = Some(Live {
 			context: pending.context,
-			worker,
+			capture: Capture::Active(worker),
+			updates: updates_tx,
+			settings: pending.settings,
 			task,
 			events,
 		});
@@ -987,5 +1117,101 @@ mod tests {
 		screen.stop();
 		assert!(screen.viewers.is_none());
 		assert!(!screen.viewer_cue);
+	}
+
+	#[test]
+	fn update_request_requires_matching_live_call_and_updates_replacing_target() {
+		let runtime = tokio::runtime::Builder::new_current_thread()
+			.enable_all()
+			.build()
+			.unwrap();
+		let ctx = egui::Context::default();
+		let mut state = test_support::demo_state();
+		state.demo = false;
+		let channel = Id(22);
+		let mut role = state.permissions.guilds[&Id(10)].roles.as_ref().unwrap()[0].clone();
+		role.bits |= model::permissions::STREAM;
+		state.apply(client_core::Envelope {
+			generation: state.generation,
+			event: Event::Permissions(client_core::permissions::Event::Role {
+				guild: Id(10),
+				role,
+			}),
+		});
+		state.start_call(channel, false).unwrap();
+		let active = state.voice.active.as_mut().unwrap();
+		active.phase = voice::Phase::Connected;
+		let request = active.request;
+		let mut ui = ui::MessagingUi::default();
+		let context = Context {
+			generation: state.generation,
+			channel,
+			request,
+			stream_request: 8,
+		};
+		let identity = Identity::generate();
+		let make_call = || Call {
+			generation: state.generation,
+			channel,
+			request,
+			user: Id(1),
+			peer: Some(Id(2)),
+			session: "synthetic-session",
+			identity: identity.clone(),
+		};
+		let initial = Settings {
+			source: screen::SourceId::Display(1),
+			width: 1280,
+			height: 720,
+			fps: 30,
+			cursor: true,
+			audio: false,
+		};
+		let next = Settings {
+			width: 1920,
+			height: 1080,
+			fps: 60,
+			audio: true,
+			..initial
+		};
+
+		let mut screen = Screen::default();
+		ui.screen.context = Some((state.generation, channel, request));
+		ui.screen.request = Some(ui::screen::Request::Update(next));
+		assert!(
+			screen
+				.poll(&runtime, &state, &mut ui, &ctx, Some(make_call()))
+				.is_none()
+		);
+		assert!(screen.status.contains("current connected call"));
+
+		let (_done_tx, retiring) = mpsc::sync_channel(1);
+		let (updates_tx, _updates_rx) = tokio::sync::mpsc::channel(1);
+		let (_status_tx, events) = watch::channel(None);
+		let task = runtime.spawn(std::future::pending());
+		screen.live = Some(Live {
+			context,
+			capture: Capture::Replacing {
+				retiring,
+				next: initial,
+			},
+			updates: updates_tx,
+			settings: initial,
+			task,
+			events,
+		});
+		ui.screen.request = Some(ui::screen::Request::Update(next));
+		assert!(
+			screen
+				.poll(&runtime, &state, &mut ui, &ctx, Some(make_call()))
+				.is_none()
+		);
+		assert!(screen.live.is_some());
+		let synced = ui.screen.active_settings.unwrap();
+		assert_eq!(
+			(synced.width, synced.height, synced.fps, synced.audio),
+			(1920, 1080, 60, true)
+		);
+		screen.stop();
 	}
 }

@@ -292,6 +292,9 @@ fn configure(
 		config
 			.GetNumberOfCapabilities(&mut count, &mut size)
 			.map_err(|_| INVALID)?;
+		if count == 0 {
+			return Err("This camera is inactive or reported no video modes");
+		}
 		if !(1..=256).contains(&count) || !(1..=4096).contains(&size) {
 			return Err(INVALID);
 		}

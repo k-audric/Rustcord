@@ -1048,6 +1048,19 @@ struct StreamAudio {
 	last_tick: Instant,
 }
 impl StreamAudio {
+	fn new() -> Result<Self, &'static str> {
+		let mut encoder = Encoder::new(48_000, Channels::Stereo, Application::Audio)
+			.map_err(|_| "Stream audio encoder initialization failed")?;
+		encoder
+			.set_bitrate(Bitrate::Bits(128_000))
+			.map_err(|_| "Stream audio bitrate configuration failed")?;
+		Ok(Self {
+			encoder,
+			pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
+			speaking: false,
+			last_tick: Instant::now(),
+		})
+	}
 	fn clear(&mut self) {
 		self.pending.clear();
 		self.speaking = false;
@@ -1358,6 +1371,7 @@ pub async fn run_stream(
 	credentials: VoiceConnection,
 	identity: Arc<Identity>,
 	video: crate::screen::Video,
+	updates: tokio::sync::mpsc::Receiver<crate::screen::Video>,
 	emit: impl Fn(Status) -> Result<(), ()> + Send + 'static,
 ) -> Result<(), &'static str> {
 	let url = endpoint(&credentials.endpoint)?;
@@ -1366,6 +1380,7 @@ pub async fn run_stream(
 			credentials,
 			identity,
 			Some(video),
+			Some(updates),
 			None,
 			None,
 			emit,
@@ -1390,6 +1405,7 @@ pub async fn watch_stream(
 			credentials,
 			identity,
 			None,
+			None,
 			Some(sink),
 			audio,
 			emit,
@@ -1404,6 +1420,7 @@ async fn run_stream_inner(
 	credentials: VoiceConnection,
 	identity: Arc<Identity>,
 	mut video: Option<crate::screen::Video>,
+	mut updates: Option<tokio::sync::mpsc::Receiver<crate::screen::Video>>,
 	sink: Option<VideoSink>,
 	audio: Option<SyncSender<crate::PlaybackFrame>>,
 	emit: impl Fn(Status) -> Result<(), ()>,
@@ -1440,19 +1457,7 @@ async fn run_stream_inner(
 	let mut receive_tick = Instant::now();
 	// Shared system audio: 20 ms stereo Opus frames on the stream's own audio SSRC.
 	let mut share_audio = match video.as_ref().and_then(|video| video.audio.as_ref()) {
-		Some(_) => {
-			let mut encoder = Encoder::new(48_000, Channels::Stereo, Application::Audio)
-				.map_err(|_| "Stream audio encoder initialization failed")?;
-			encoder
-				.set_bitrate(Bitrate::Bits(128_000))
-				.map_err(|_| "Stream audio bitrate configuration failed")?;
-			Some(StreamAudio {
-				encoder,
-				pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
-				speaking: false,
-				last_tick: Instant::now(),
-			})
-		}
+		Some(_) => Some(StreamAudio::new()?),
 		None => None,
 	};
 	// Audio has its own RTP sequence space; the video SSRC keeps `sequence`.
@@ -1468,9 +1473,10 @@ async fn run_stream_inner(
 		.checked_sub(1)
 		.filter(|id| *id != 0)
 		.ok_or("Unsupported Discord stream media-session identifier")?;
-	let _ready = video
+	let mut _ready = video
 		.as_ref()
 		.map(|video| StreamReady::new(video.ready.clone()));
+	let mut frames_open = video.is_some();
 	emit(Status::Connecting).map_err(|_| "Stream interface closed")?;
 	let config = WebSocketConfig::default()
 		.max_message_size(Some(MAX_SIGNAL))
@@ -1651,7 +1657,7 @@ async fn run_stream_inner(
 				if secure && let Some(video)=&video && let Some(target)=rate.tick(now) {
 					video.bitrate.store(target,Ordering::Release);
 				}
-				if secure && !announced {
+				if secure && !announced && (frames_open || video.is_none()) {
 					invalidate_stream(&mut video, &mut share_audio);
 					if let Some(video)=&video {
 						if let Some(event)=soundshare_announcement(&mut share_audio,audio_ssrc) {json_send(&mut ws,event).await?;}
@@ -1783,8 +1789,49 @@ async fn run_stream_inner(
 				audio_timestamp=audio_timestamp.wrapping_add(960);
 				metrics.poll(false,0,false,0);
 			},
-			frame=async {match video.as_mut() {Some(video)=>video.frames.recv().await,None=>std::future::pending().await}}, if outgoing.is_empty()=>{
-				let Some(frame)=frame else {return Ok(());};
+			update = async { match updates.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await } } => {
+				let Some(next_video) = update else {
+					updates = None;
+					if video.is_some() && !frames_open {
+						return Ok(());
+					}
+					continue;
+				};
+				let was_speaking = share_audio.as_ref().is_some_and(|audio| audio.speaking);
+				if was_speaking && next_video.audio.is_none() && audio_ssrc != 0 {
+					json_send(&mut ws, json!({"op":5,"d":{"speaking":0,"delay":0,"ssrc":audio_ssrc}})).await?;
+				}
+				share_audio = match next_video.audio.as_ref() {
+					Some(_) => Some(StreamAudio::new()?),
+					None => None,
+				};
+				_ready = Some(StreamReady::new(next_video.ready.clone()));
+				rate = crate::video::Rate::new(next_video.settings.bit_rate(), Instant::now());
+				outgoing.clear();
+				history.clear();
+				outgoing_keyframe = false;
+				awaiting_keyframe = true;
+				announced = false;
+				frames_open = true;
+				video = Some(next_video);
+				invalidate_stream(&mut video, &mut share_audio);
+			},
+			frame=async {match video.as_mut() {Some(video)=>video.frames.recv().await,None=>std::future::pending().await}}, if outgoing.is_empty() && frames_open=>{
+				let Some(frame)=frame else {
+					frames_open = false;
+					if updates.is_none() {
+						return Ok(());
+					}
+					if share_audio.as_ref().is_some_and(|audio| audio.speaking) && audio_ssrc != 0 {
+						json_send(&mut ws, json!({"op":5,"d":{"speaking":0,"delay":0,"ssrc":audio_ssrc}})).await?;
+					}
+					invalidate_stream(&mut video, &mut share_audio);
+					outgoing.clear();
+					history.clear();
+					outgoing_keyframe = false;
+					awaiting_keyframe = true;
+					continue;
+				};
 				if frame.data.len()>2*1024*1024 {return Err("Encoded stream frame exceeds the sharing limit");}
 				let secure=announced&&dave.ready&&dave.session.is_ready()&&!dave.transitioning()&&encryption.is_some()&&!discovering&&video.as_ref().is_some_and(|video|video.ready.load(Ordering::Acquire));
 				if !secure {awaiting_keyframe=true;invalidate_stream(&mut video, &mut share_audio);continue;}

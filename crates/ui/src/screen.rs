@@ -9,8 +9,10 @@ use client_core::{
 use model::Id;
 use std::borrow::Cow;
 
+#[derive(Clone, Copy, Debug)]
 pub enum Request {
 	Start(Settings),
+	Update(Settings),
 	Stop,
 }
 
@@ -41,6 +43,8 @@ pub struct ScreenUi {
 	pub busy: bool,
 	/// Capture has produced a frame for this device's live share.
 	pub sharing: bool,
+	pub active_settings: Option<Settings>,
+	pub changing: bool,
 	pub viewer_count: u16,
 	pub viewers: Vec<Id>,
 	/// Kept apart from the dialog so later picker changes do not relabel a running share.
@@ -57,6 +61,7 @@ pub struct ScreenUi {
 	resolution: Resolution,
 	/// Selection the current resolution was chosen for. `None` until sources arrive.
 	quality_for: Option<SourceId>,
+	source_geometry: Option<(SourceId, u32, u32, u32)>,
 	fps: u32,
 	cursor: bool,
 	audio: bool,
@@ -75,6 +80,8 @@ impl Default for ScreenUi {
 			request: None,
 			busy: false,
 			sharing: false,
+			active_settings: None,
+			changing: false,
 			viewer_count: 0,
 			viewers: Vec::new(),
 			started: None,
@@ -86,6 +93,7 @@ impl Default for ScreenUi {
 			preview_paused: false,
 			resolution: Resolution::Source,
 			quality_for: None,
+			source_geometry: None,
 			fps: 30,
 			cursor: true,
 			audio: cfg!(target_os = "macos"),
@@ -156,6 +164,7 @@ impl ScreenUi {
 			return;
 		}
 		self.context = Some((state.generation, call.channel, call.request));
+		self.changing = false;
 		self.open = true;
 		self.selected = None;
 		self.quality_for = None;
@@ -164,6 +173,31 @@ impl ScreenUi {
 		self.filter.clear();
 		self.sources.clear();
 		self.thumbnails.clear();
+		self.prepare_sources(state, None);
+	}
+
+	pub(crate) fn open_change(&mut self, state: &State) {
+		let (Some(call), Some(active)) = (&state.voice.active, self.active_settings) else {
+			return;
+		};
+		self.context = Some((state.generation, call.channel, call.request));
+		self.changing = true;
+		self.open = true;
+		self.selected = Some(active.source);
+		self.resolution = self.active_resolution().unwrap_or(self.resolution);
+		self.quality_for = Some(active.source);
+		self.fps = active.fps;
+		self.cursor = active.cursor;
+		self.audio = active.audio;
+		self.tab = SourceTab::All;
+		self.tab_touched = false;
+		self.filter.clear();
+		self.sources.clear();
+		self.thumbnails.clear();
+		self.prepare_sources(state, Some(active.source));
+	}
+
+	fn prepare_sources(&mut self, state: &State, keep_selected: Option<SourceId>) {
 		if state.demo {
 			self.sources = if cfg!(target_os = "macos") {
 				vec![Source {
@@ -191,12 +225,99 @@ impl ScreenUi {
 					},
 				]
 			};
-			self.selected = self.sources.first().map(|source| source.id);
+			self.selected = keep_selected
+				.filter(|id| self.sources.iter().any(|source| source.id == *id))
+				.or_else(|| self.sources.first().map(|source| source.id));
 			self.status = "Offline preview · no screen is captured".into();
 		} else {
 			self.refresh_requested = true;
 			self.status = "Looking for screens and windows…".into();
 		}
+	}
+
+	pub fn sync_live(&mut self, settings: Option<Settings>) {
+		self.active_settings = settings;
+		if let Some(settings) = settings {
+			if let Some(started) = &mut self.started {
+				started.height = settings.height;
+				started.fps = settings.fps;
+			}
+		} else {
+			self.source_geometry = None;
+			self.changing = false;
+		}
+	}
+
+	pub(crate) fn active_source_geometry(&self) -> (u32, u32, u32) {
+		let Some(active) = self.active_settings else {
+			return (0, 0, 0);
+		};
+		if let Some((id, width, height, refresh_hz)) = self.source_geometry
+			&& id == active.source
+		{
+			return (width, height, refresh_hz);
+		}
+		if let Some(source) = self
+			.sources
+			.iter()
+			.find(|source| source.id == active.source)
+		{
+			return (source.width, source.height, source.refresh_hz);
+		}
+		(active.width, active.height, active.fps.max(60))
+	}
+
+	pub(crate) fn active_resolution(&self) -> Option<Resolution> {
+		let active = self.active_settings?;
+		let (width, height, _) = self.active_source_geometry();
+		let after_pick = active.source.sized_after_pick();
+		if picture(self.resolution, width, height, after_pick)
+			== Some((active.width, active.height))
+		{
+			return Some(self.resolution);
+		}
+		offered_resolutions(width, height, after_pick)
+			.find(|&res| {
+				picture(res, width, height, after_pick) == Some((active.width, active.height))
+			})
+			.or_else(|| {
+				offered_resolutions(width, height, after_pick).find(|&res| match res {
+					Resolution::Preset { height, .. } => height == active.height,
+					Resolution::Source => false,
+				})
+			})
+			.or(Some(Resolution::Source))
+	}
+
+	pub(crate) fn request_live_update(
+		&mut self,
+		resolution: Option<Resolution>,
+		fps: Option<u32>,
+		audio: Option<bool>,
+	) {
+		let Some(active) = self.active_settings else {
+			return;
+		};
+		let res = resolution.unwrap_or_else(|| self.active_resolution().unwrap_or(self.resolution));
+		let (src_w, src_h, _) = self.active_source_geometry();
+		let (width, height) = picture(res, src_w, src_h, active.source.sized_after_pick())
+			.unwrap_or((active.width, active.height));
+		let next = Settings {
+			source: active.source,
+			width,
+			height,
+			fps: fps.unwrap_or(active.fps),
+			cursor: active.cursor,
+			audio: audio.unwrap_or(active.audio),
+		};
+		if !next.valid() {
+			return;
+		}
+		self.resolution = res;
+		self.fps = next.fps;
+		self.audio = next.audio;
+		self.sync_live(Some(next));
+		self.request = Some(Request::Update(next));
 	}
 	fn selected_source(&self) -> Option<&Source> {
 		self.sources
@@ -277,6 +398,9 @@ impl ScreenUi {
 			self.request = None;
 			self.refresh_requested = false;
 			self.sharing = false;
+			self.active_settings = None;
+			self.source_geometry = None;
+			self.changing = false;
 			self.started = None;
 		}
 		if !self.open {
@@ -304,18 +428,20 @@ impl ScreenUi {
 			d.footer(|ui| {
 				share_allowed = !state.demo
 					&& self.supported
-					&& !self.busy && self.settings().is_some()
+					&& (!self.busy || self.changing)
+					&& self.settings().is_some()
 					&& state.voice.active.as_ref().is_some_and(|call| {
 						matches!(call.phase, Phase::Connected | Phase::Waiting)
 							&& state.can_stream(call.channel)
 					});
 				ui.add_enabled_ui(share_allowed, |ui| {
-					share = crate::dialog::action(
-						ui,
-						"screen-show-share-screen",
-						crate::dialog::Action::Primary,
-					)
-					.clicked();
+					let action_label = if self.changing {
+						"Switch Stream"
+					} else {
+						"screen-show-share-screen"
+					};
+					share = crate::dialog::action(ui, action_label, crate::dialog::Action::Primary)
+						.clicked();
 				});
 				cancel |=
 					crate::dialog::action(ui, "screen-show-cancel", crate::dialog::Action::Neutral)
@@ -328,16 +454,25 @@ impl ScreenUi {
 			&& !cancel
 			&& let Some(settings) = self.settings()
 		{
+			self.source_geometry = self
+				.selected_source()
+				.map(|source| (source.id, source.width, source.height, source.refresh_hz));
 			self.started = self.selected_source().map(|source| LiveShare {
 				title: (!matches!(source.id, SourceId::SystemPicker | SourceId::Portal))
 					.then(|| source.name.clone()),
 				height: settings.height,
 				fps: settings.fps,
 			});
-			self.request = Some(Request::Start(settings));
+			self.active_settings = Some(settings);
+			self.request = Some(if self.changing {
+				Request::Update(settings)
+			} else {
+				Request::Start(settings)
+			});
 		}
 		if cancel || share {
 			self.open = false;
+			self.changing = false;
 			self.thumbnails.clear();
 		}
 	}
@@ -1472,5 +1607,73 @@ mod tests {
 		};
 		let settings = picker.settings().unwrap();
 		assert_eq!((settings.width, settings.height), (2560, 1440));
+	}
+
+	#[test]
+	fn open_change_and_request_live_update_preserve_source_and_sync_started() {
+		let mut state = test_support::demo_state();
+		state.demo = false;
+		state.start_call(Id(22), false).unwrap();
+		let initial = Settings {
+			source: SourceId::Display(1),
+			width: 1280,
+			height: 720,
+			fps: 30,
+			cursor: true,
+			audio: false,
+		};
+		let mut ui = ScreenUi {
+			busy: true,
+			sharing: true,
+			source_geometry: Some((SourceId::Display(1), 2560, 1440, 165)),
+			started: Some(LiveShare {
+				title: Some("Display 1".into()),
+				height: 720,
+				fps: 30,
+			}),
+			..Default::default()
+		};
+		ui.sync_live(Some(initial));
+
+		ui.open_change(&state);
+		assert!(ui.changing && ui.open);
+		assert_eq!(ui.fps, 30);
+		assert!(!ui.audio);
+		assert_eq!(
+			ui.active_resolution(),
+			Some(Resolution::Preset {
+				width: 1280,
+				height: 720
+			})
+		);
+
+		ui.request_live_update(
+			Some(Resolution::Preset {
+				width: 1920,
+				height: 1080,
+			}),
+			Some(60),
+			Some(true),
+		);
+		let Some(Request::Update(updated)) = ui.request else {
+			panic!("expected Request::Update");
+		};
+		assert_eq!(
+			(
+				updated.source,
+				updated.width,
+				updated.height,
+				updated.fps,
+				updated.audio
+			),
+			(SourceId::Display(1), 1920, 1080, 60, true)
+		);
+		assert_eq!(
+			ui.started.as_ref().map(|s| (s.height, s.fps)),
+			Some((1080, 60))
+		);
+
+		ui.sync_live(None);
+		assert!(ui.active_settings.is_none() && !ui.changing);
 	}
 }

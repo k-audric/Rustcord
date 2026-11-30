@@ -571,6 +571,16 @@ pub struct MessagingUi {
 	voice_chrome_hidden: f32,
 	/// Session-only visibility of the selected guild voice channel's chat.
 	pub voice_chat_open: bool,
+	pub voice_always_preview_video: bool,
+	pub voice_hide_own_camera_confirmed: bool,
+	pub voice_show_new_message_previews: bool,
+	pub camera_preview_modal_open: bool,
+	pub voice_hide_own_camera: bool,
+	pub voice_hide_non_video_participants: bool,
+	pub voice_input_meter_visible: bool,
+	voice_hide_own_camera_dialog: bool,
+	voice_hide_own_camera_dont_ask: bool,
+	voice_message_previews: voice::MessagePreviews,
 	/// Tile click to start (`Some(user)`) or stop (`None`) watching, applied by the stage.
 	watch_request: Option<Option<Id>>,
 	ring_request: Option<(Id, u64, Id, bool)>,
@@ -1566,6 +1576,9 @@ impl MessagingUi {
 			// Device-level chat filters belong to the device, not to the account being cleared.
 			hide_blocked_messages: self.hide_blocked_messages,
 			hide_ignored_messages: self.hide_ignored_messages,
+			voice_always_preview_video: self.voice_always_preview_video,
+			voice_hide_own_camera_confirmed: self.voice_hide_own_camera_confirmed,
+			voice_show_new_message_previews: self.voice_show_new_message_previews,
 			startup_enabled: self.startup_enabled,
 			startup_minimized: self.startup_minimized,
 			startup_available: self.startup_available,
@@ -6619,6 +6632,7 @@ impl MessagingUi {
 	/// Draws one frame of the signed-in client and returns the commands it produced for the
 	/// service layer.
 	pub fn show(&mut self, ui: &mut egui::Ui, state: &mut State) -> Vec<Command> {
+		self.voice_input_meter_visible = false;
 		design::set_windows_window_controls(ui.ctx(), self.windows_window_controls);
 		if design::reduced_motion(ui.ctx()) != self.reduced_motion {
 			design::set_reduced_motion(ui.ctx(), self.reduced_motion);
@@ -8230,6 +8244,8 @@ impl MessagingUi {
 			.show(&ctx, state, &mut self.avatars, &mut commands);
 		self.attachment_viewer(&ctx, state);
 		self.screen.show(&ctx, state);
+		self.show_camera_preview_modal(&ctx, state, &mut commands);
+		self.show_hide_own_camera_dialog(&ctx);
 		if let Some(id) = self.timeline.channel_reference_load.take()
 			&& state.channel(id).is_none()
 			&& state.channel_reference_name(id).is_none()
