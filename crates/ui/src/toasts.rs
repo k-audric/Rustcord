@@ -210,6 +210,19 @@ impl Toasts {
 					frame.show(ui, |ui| {
 						ui.horizontal(|ui| {
 							if hud {
+								if toast.tag == Some("copied") {
+									ui.spacing_mut().item_spacing.x = 6.0;
+									let (icon_rect, _) = ui.allocate_exact_size(
+										egui::Vec2::splat(14.0),
+										egui::Sense::hover(),
+									);
+									icons::paint(
+										ui.painter(),
+										icons::Icon::Check,
+										icon_rect,
+										colors.positive,
+									);
+								}
 								let text = ui.painter().layout_no_wrap(
 									toast.text.clone(),
 									egui::FontId::new(13.5, design::medium_family(ui.ctx())),

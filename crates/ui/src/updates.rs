@@ -293,7 +293,7 @@ impl MessagingUi {
 	/// Copies formatted diagnostics to clipboard and sets a temporary feedback countdown.
 	pub fn copy_diagnostic_info(&mut self, ctx: &egui::Context) {
 		let info = self.diagnostic_info(ctx);
-		ctx.copy_text(info);
+		design::copy_text(ctx, info, "Copied diagnostics");
 		self.updates.copied_diagnostics = Some(ctx.input(|i| i.time) + 2.5);
 		ctx.request_repaint_after(std::time::Duration::from_secs(3));
 	}

@@ -567,19 +567,27 @@ pub(crate) fn show_menu(ctx: &egui::Context) {
 	if !Popup::is_id_open(ctx, id) && (!requested || Popup::is_any_open(ctx)) {
 		return;
 	}
-	Popup::new(
-		id,
-		ctx.clone(),
-		PopupAnchor::PointerFixed,
-		LayerId::new(Order::Foreground, id),
+	crate::context_menu::style_popup(
+		Popup::new(
+			id,
+			ctx.clone(),
+			PopupAnchor::PointerFixed,
+			LayerId::new(Order::Foreground, id),
+		)
+		.open_memory(requested.then_some(egui::SetOpenCommand::Bool(true)))
+		.kind(egui::PopupKind::Menu),
+		ctx,
 	)
-	.open_memory(requested.then_some(egui::SetOpenCommand::Bool(true)))
-	.kind(egui::PopupKind::Menu)
 	.show(|ui| {
 		crate::design::fade_popout(ui);
-		if ui
-			.button(crate::i18n::translate("select-on-end-pass-copy"))
-			.clicked()
+		ui.set_width(148.0);
+		if crate::context_menu::action(
+			ui,
+			crate::context_menu::Leading::Icon(crate::icons::Icon::Copy),
+			"select-on-end-pass-copy",
+			false,
+		)
+		.clicked()
 		{
 			request_copy(ui.ctx());
 			ui.close();

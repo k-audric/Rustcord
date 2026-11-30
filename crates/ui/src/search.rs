@@ -1160,47 +1160,55 @@ impl SearchUi {
 					ui.spacing_mut().item_spacing.x = 8.0;
 					let settings_label = crate::i18n::translate("search-pane-settings");
 					let settings = chip(ui, Chip::icon(icons::Icon::Gear, &settings_label));
-					egui::Popup::menu(&settings).show(|ui| {
-						design::fade_popout(ui);
-						ui.set_min_width(240.0);
-						design::switch(
-							ui,
-							"search-pane-hide-matching-text-highlight",
-							None,
-							&mut self.hide_highlight,
-						);
-					});
+					crate::context_menu::style_popup(egui::Popup::menu(&settings), ui.ctx()).show(
+						|ui| {
+							design::fade_popout(ui);
+							ui.set_min_width(240.0);
+							design::switch(
+								ui,
+								"search-pane-hide-matching-text-highlight",
+								None,
+								&mut self.hide_highlight,
+							);
+						},
+					);
 					let sort_label = crate::i18n::translate("search-pane-sort");
 					let sort = chip(ui, Chip::new(icons::Icon::SortArrows, &sort_label));
-					egui::Popup::menu(&sort).show(|ui| {
-						design::fade_popout(ui);
-						ui.set_min_width(180.0);
-						// Discord sorts every match, so Oldest starts at the very first message and
-						// its last page holds the most recent one.
-						let mut oldest = state.search_oldest;
-						let newest_label = crate::i18n::translate("search-pane-newest-first");
-						if radio_row(ui, &newest_label, !oldest).clicked() {
-							oldest = false;
-							ui.close();
-						}
-						let oldest_label = crate::i18n::translate("search-pane-oldest-first");
-						if radio_row(ui, &oldest_label, oldest).clicked() {
-							oldest = true;
-							ui.close();
-						}
-						if oldest != state.search_oldest {
-							state.search_oldest = oldest;
-							if let Some(query) = state
-								.search
-								.as_ref()
-								.filter(|view| !view.pins)
-								.map(|view| view.query.clone())
-								&& let Some(command) = state.request_search(query, None)
+					crate::context_menu::style_popup(egui::Popup::menu(&sort), ui.ctx()).show(
+						|ui| {
+							design::fade_popout(ui);
+							ui.set_width(180.0);
+							ui.spacing_mut().item_spacing.y = 2.0;
+							// Discord sorts every match, so Oldest starts at the very first message and
+							// its last page holds the most recent one.
+							let mut oldest = state.search_oldest;
+							let newest_label = crate::i18n::translate("search-pane-newest-first");
+							if crate::context_menu::radio(ui, &newest_label, None, !oldest)
+								.clicked()
 							{
-								commands.push(command);
+								oldest = false;
+								ui.close();
 							}
-						}
-					});
+							let oldest_label = crate::i18n::translate("search-pane-oldest-first");
+							if crate::context_menu::radio(ui, &oldest_label, None, oldest).clicked()
+							{
+								oldest = true;
+								ui.close();
+							}
+							if oldest != state.search_oldest {
+								state.search_oldest = oldest;
+								if let Some(query) = state
+									.search
+									.as_ref()
+									.filter(|view| !view.pins)
+									.map(|view| view.query.clone())
+									&& let Some(command) = state.request_search(query, None)
+								{
+									commands.push(command);
+								}
+							}
+						},
+					);
 					let label = if filter_count > 0 {
 						crate::i18n::translate_args(
 							"search-pane-filter-count",
@@ -1669,11 +1677,13 @@ impl SearchUi {
 		state: &State,
 		hit: &model::SearchHit,
 	) {
-		// Only a secondary click opens the menu; a primary click jumps to the message.
-		let popup = egui::Popup::menu(response)
-			.id(egui::Id::unique(("search-result-menu", hit.id)))
-			.at_pointer_fixed()
-			.open_memory(open.then_some(egui::SetOpenCommand::Bool(true)));
+		let popup = crate::context_menu::style_popup(
+			egui::Popup::menu(response)
+				.id(egui::Id::unique(("search-result-menu", hit.id)))
+				.at_pointer_fixed()
+				.open_memory(open.then_some(egui::SetOpenCommand::Bool(true))),
+			&response.ctx,
+		);
 		let text = self.previews.get(&hit.id).map_or_else(
 			|| hit.excerpt.clone(),
 			|message| crate::i18n::message_text(message).into_owned(),
@@ -1681,14 +1691,27 @@ impl SearchUi {
 		let readable = text != model::PREVIEW_LIMIT_NOTICE;
 		popup.show(|ui| {
 			design::fade_popout(ui);
-			ui.set_min_width(160.0);
+			ui.set_width(204.0);
+			ui.spacing_mut().item_spacing.y = 2.0;
 			if readable && !self.extension_actions.is_empty() {
 				let mut chosen = None;
-				ui.menu_button(
-					crate::i18n::translate("timeline-message-actions-extensions"),
+				crate::context_menu::submenu_with_options(
+					ui,
+					crate::context_menu::Leading::None,
+					"timeline-message-actions-extensions",
+					None,
+					egui::PopupCloseBehavior::CloseOnClick,
 					|ui| {
+						ui.set_width(184.0);
 						for action in self.extension_actions.iter() {
-							if ui.button(&action.label).clicked() {
+							if crate::context_menu::action(
+								ui,
+								crate::context_menu::Leading::None,
+								&action.label,
+								false,
+							)
+							.clicked()
+							{
 								chosen = Some(action.clone());
 								ui.close();
 							}
@@ -1706,45 +1729,57 @@ impl SearchUi {
 						},
 					));
 				}
-				hairline(ui);
+				crate::context_menu::separator(ui);
 			}
 			// The selection Copy is offered only for a selection made in this result's text.
 			if readable
 				&& crate::select::has_selection_in(ui.ctx(), response.rect)
-				&& ui
-					.button(crate::i18n::translate("timeline-message-actions-copy"))
-					.clicked()
+				&& crate::context_menu::action(
+					ui,
+					crate::context_menu::Leading::Icon(icons::Icon::Copy),
+					"timeline-message-actions-copy",
+					false,
+				)
+				.clicked()
 			{
 				crate::select::request_copy(ui.ctx());
 				ui.close();
 			}
 			if readable
-				&& ui
-					.button(crate::i18n::translate("message-menu-copy"))
-					.clicked()
+				&& crate::context_menu::action(
+					ui,
+					crate::context_menu::Leading::Icon(icons::Icon::Copy),
+					"message-menu-copy",
+					false,
+				)
+				.clicked()
 			{
-				ui.ctx().copy_text(text.clone());
+				design::copy_text(ui.ctx(), text.clone(), "Copied message");
 				ui.close();
 			}
 			if let Some(link) = state
 				.channel(hit.channel)
 				.and_then(|channel| crate::markdown::discord_url(channel, Some(hit.id)))
-				&& ui
-					.button(crate::i18n::translate(
-						"timeline-message-actions-copy-message-link",
-					))
-					.clicked()
-			{
-				ui.ctx().copy_text(link);
-				ui.close();
-			}
-			if ui
-				.button(crate::i18n::translate(
-					"timeline-message-actions-copy-message-id",
-				))
+				&& crate::context_menu::action(
+					ui,
+					crate::context_menu::Leading::Icon(icons::Icon::Link),
+					"timeline-message-actions-copy-message-link",
+					false,
+				)
 				.clicked()
 			{
-				ui.ctx().copy_text(hit.id.to_string());
+				design::copy_text(ui.ctx(), link, "Copied message link");
+				ui.close();
+			}
+			if crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::IdBadge,
+				"timeline-message-actions-copy-message-id",
+				false,
+			)
+			.clicked()
+			{
+				design::copy_text(ui.ctx(), hit.id.to_string(), "Copied message ID");
 				ui.close();
 			}
 		});
@@ -2188,69 +2223,6 @@ fn page_slots(current: u32, pages: u32, slots: usize) -> Vec<Option<u32>> {
 		out.extend([None, Some(pages - 1)]);
 	}
 	out
-}
-
-fn radio_row(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
-	let colors = design::palette(ui);
-	let enabled = ui.is_enabled();
-	let (rect, response) =
-		ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
-	let hot = enabled && (response.hovered() || response.has_focus());
-	if selected {
-		ui.painter().rect_filled(rect, 6, colors.selected);
-	} else if hot {
-		ui.painter().rect_filled(rect, 6, colors.hover);
-	}
-	if response.has_focus() {
-		ui.painter().rect_stroke(
-			rect.shrink(1.0),
-			6,
-			egui::Stroke::new(1.5, colors.accent),
-			egui::StrokeKind::Inside,
-		);
-	}
-	let font = egui::FontId::new(
-		13.0,
-		if selected {
-			design::semibold_family(ui.ctx())
-		} else {
-			egui::FontFamily::Proportional
-		},
-	);
-	let text_rect = egui::Rect::from_min_max(
-		rect.min + egui::vec2(10.0, 0.0),
-		egui::pos2(rect.right() - 28.0, rect.bottom()),
-	);
-	let mut job = egui::text::LayoutJob::simple_singleline(
-		label.to_owned(),
-		font,
-		if selected || hot {
-			colors.text_strong
-		} else {
-			colors.text
-		},
-	);
-	job.wrap = egui::text::TextWrapping::truncate_at_width(text_rect.width().max(16.0));
-	let galley = ui.painter().layout_job(job);
-	ui.painter().galley(
-		egui::pos2(text_rect.left(), rect.center().y - galley.size().y * 0.5),
-		galley,
-		colors.text,
-	);
-	if selected {
-		let check_rect = egui::Rect::from_center_size(
-			egui::pos2(rect.right() - 15.0, rect.center().y),
-			egui::Vec2::splat(14.0),
-		);
-		icons::paint(ui.painter(), icons::Icon::Check, check_rect, colors.accent);
-	}
-	response.widget_info(|| {
-		egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, selected, label)
-	});
-	if hot {
-		ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-	}
-	response
 }
 
 /// Round page number; the current page is filled with the accent like Discord's.

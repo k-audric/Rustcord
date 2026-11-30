@@ -1,5 +1,5 @@
 //! Forum post menus share the bounded channel action worker and local favorites.
-use crate::{channel_menu::row, design, dialog, shortcuts::ShortcutView, user_menu};
+use crate::{design, dialog, icons, shortcuts::ShortcutView, user_menu};
 use client_core::{
 	Command, State,
 	channel_actions::{Action, Mute},
@@ -49,25 +49,15 @@ impl PostMenu {
 		}
 		let id = response.id.with(("post-menu", state.generation));
 		let colors = design::palette_for(&response.ctx);
-		let shown = user_menu::popup(response, id)
-			.frame(
-				egui::Frame::popup(&response.ctx.style_of(response.ctx.theme()))
-					.fill(colors.raised)
-					.stroke(egui::Stroke::new(
-						1.0,
-						design::hairline_color(design::effective_dark(
-							response.ctx.theme() == egui::Theme::Dark,
-						)),
-					))
-					.inner_margin(8)
-					.corner_radius(10),
-			)
+		let shown = crate::context_menu::style_popup(user_menu::popup(response, id), &response.ctx)
 			.show(|ui| {
 				if self.opened != Some(id) {
 					self.opened = Some(id);
 					self.load = Some(post.id);
 				}
+				design::fade_popout(ui);
 				ui.set_width(232.0);
+				ui.spacing_mut().item_spacing.y = 2.0;
 				// Forum posts and text-channel threads share this menu; only the noun differs.
 				let noun = noun(state, post.id);
 				let available =
@@ -82,137 +72,182 @@ impl PostMenu {
 						guild_id: post.guild.map(|guild| guild.to_string()),
 					},
 				);
-				if row(
-					ui,
-					"post-menu-context-mark-as-read",
-					state.can_mark_channel_read(post.id),
-					false,
-				)
-				.clicked()
+				if ui
+					.add_enabled_ui(state.can_mark_channel_read(post.id), |ui| {
+						crate::context_menu::action(
+							ui,
+							crate::context_menu::Leading::Icon(icons::Icon::Check),
+							"post-menu-context-mark-as-read",
+							false,
+						)
+					})
+					.inner
+					.clicked()
 				{
 					intent = Some(Intent::Read);
 				}
-				ui.separator();
-				if row(
-					ui,
-					if view.contains(Shortcut::Favorite, post.id) {
-						"post-menu-context-remove-from-favorites"
-					} else {
-						"post-menu-context-add-to-favorites"
-					},
-					view.available() && state.channel(post.id).is_some(),
-					false,
-				)
-				.on_hover_text(crate::i18n::translate(
-					"post-menu-context-favorites-are-saved-on-this-device",
-				))
-				.clicked()
+				crate::context_menu::separator(ui);
+				if ui
+					.add_enabled_ui(view.available() && state.channel(post.id).is_some(), |ui| {
+						crate::context_menu::action(
+							ui,
+							crate::context_menu::Leading::Icon(icons::Icon::Pin),
+							if view.contains(Shortcut::Favorite, post.id) {
+								"post-menu-context-remove-from-favorites"
+							} else {
+								"post-menu-context-add-to-favorites"
+							},
+							false,
+						)
+					})
+					.inner
+					.on_hover_text(crate::i18n::translate(
+						"post-menu-context-favorites-are-saved-on-this-device",
+					))
+					.clicked()
 				{
 					self.shortcut_requested = Some(view.toggle(Shortcut::Favorite, post.id));
 					ui.close();
 				}
-				ui.separator();
+				crate::context_menu::separator(ui);
 				let followed = details.is_some_and(|d| d.followed);
-				if row(
-					ui,
-					&if followed {
-						noun_action(
-							noun,
-							"post-menu-context-unfollow-post",
-							"post-menu-context-unfollow-thread",
+				if ui
+					.add_enabled_ui(ready && details.is_some_and(|d| !d.archived), |ui| {
+						crate::context_menu::action(
+							ui,
+							crate::context_menu::Leading::Icon(icons::Icon::Bell),
+							&if followed {
+								noun_action(
+									noun,
+									"post-menu-context-unfollow-post",
+									"post-menu-context-unfollow-thread",
+								)
+							} else {
+								noun_action(
+									noun,
+									"post-menu-context-follow-post",
+									"post-menu-context-follow-thread",
+								)
+							},
+							false,
 						)
-					} else {
-						noun_action(
-							noun,
-							"post-menu-context-follow-post",
-							"post-menu-context-follow-thread",
-						)
-					},
-					ready && details.is_some_and(|d| !d.archived),
-					false,
-				)
-				.clicked()
+					})
+					.inner
+					.clicked()
 				{
 					intent = Some(Intent::Write(Box::new(Action::PostFollow(!followed))));
 				}
 				let archived = details.is_some_and(|d| d.archived);
 				let locked = details.is_some_and(|d| d.locked);
 				if state.can_edit_post(post.id)
-					&& row(
-						ui,
-						&if archived {
-							noun_action(
-								noun,
-								"post-menu-context-open-post",
-								"post-menu-context-open-thread",
-							)
-						} else {
-							noun_action(
-								noun,
-								"post-menu-context-close-post",
-								"post-menu-context-close-thread",
-							)
-						},
-						ready && (!archived || !locked || state.can_manage_post(post.id)),
-						false,
-					)
-					.clicked()
+					&& ui
+						.add_enabled_ui(
+							ready && (!archived || !locked || state.can_manage_post(post.id)),
+							|ui| {
+								crate::context_menu::action(
+									ui,
+									crate::context_menu::Leading::Icon(icons::Icon::Threads),
+									&if archived {
+										noun_action(
+											noun,
+											"post-menu-context-open-post",
+											"post-menu-context-open-thread",
+										)
+									} else {
+										noun_action(
+											noun,
+											"post-menu-context-close-post",
+											"post-menu-context-close-thread",
+										)
+									},
+									false,
+								)
+							},
+						)
+						.inner
+						.clicked()
 				{
 					intent = Some(Intent::Write(Box::new(Action::PostArchive(!archived))));
 				}
 				if state.can_manage_post(post.id)
-					&& row(
-						ui,
-						&if locked {
-							noun_action(
-								noun,
-								"post-menu-context-unlock-post",
-								"post-menu-context-unlock-thread",
+					&& ui
+						.add_enabled_ui(ready, |ui| {
+							crate::context_menu::action(
+								ui,
+								crate::context_menu::Leading::Icon(icons::Icon::Lock),
+								&if locked {
+									noun_action(
+										noun,
+										"post-menu-context-unlock-post",
+										"post-menu-context-unlock-thread",
+									)
+								} else {
+									noun_action(
+										noun,
+										"post-menu-context-lock-post",
+										"post-menu-context-lock-thread",
+									)
+								},
+								false,
 							)
-						} else {
-							noun_action(
-								noun,
-								"post-menu-context-lock-post",
-								"post-menu-context-lock-thread",
-							)
-						},
-						ready,
-						false,
-					)
-					.clicked()
+						})
+						.inner
+						.clicked()
 				{
 					intent = Some(Intent::Write(Box::new(Action::PostLock(!locked))));
 				}
 				if state.can_edit_post(post.id)
-					&& row(
-						ui,
-						&noun_action(
-							noun,
-							"post-menu-context-edit-post",
-							"post-menu-context-edit-thread",
-						),
-						ready,
-						false,
-					)
-					.clicked()
+					&& ui
+						.add_enabled_ui(ready, |ui| {
+							crate::context_menu::action(
+								ui,
+								crate::context_menu::Leading::Icon(icons::Icon::Gear),
+								&noun_action(
+									noun,
+									"post-menu-context-edit-post",
+									"post-menu-context-edit-thread",
+								),
+								false,
+							)
+						})
+						.inner
+						.clicked()
 				{
 					intent = Some(Intent::Edit);
 				}
-				if row(ui, "post-menu-context-copy-link", true, false).clicked() {
+				if crate::context_menu::action(
+					ui,
+					crate::context_menu::Leading::Icon(icons::Icon::Link),
+					"post-menu-context-copy-link",
+					false,
+				)
+				.clicked()
+				{
 					if let Some(guild) = post.guild {
-						ui.ctx()
-							.copy_text(format!("https://discord.com/channels/{guild}/{}", post.id));
+						design::copy_text(
+							ui.ctx(),
+							format!("https://discord.com/channels/{guild}/{}", post.id),
+							"Copied link",
+						);
 					}
 					ui.close();
 				}
-				ui.separator();
+				crate::context_menu::separator(ui);
 				ui.add_enabled_ui(ready && followed, |ui| {
 					let unmute = noun_action(
 						noun,
 						"post-menu-context-unmute-post",
 						"post-menu-context-unmute-thread",
 					);
-					if details.is_some_and(|d| d.muted) && row(ui, &unmute, true, false).clicked() {
+					if details.is_some_and(|d| d.muted)
+						&& crate::context_menu::action(
+							ui,
+							crate::context_menu::Leading::Icon(icons::Icon::Bell),
+							&unmute,
+							false,
+						)
+						.clicked()
+					{
 						intent = Some(Intent::Write(Box::new(Action::PostMute(Mute::Unmute))));
 					}
 					let mute = noun_action(
@@ -220,44 +255,65 @@ impl PostMenu {
 						"post-menu-context-mute-post",
 						"post-menu-context-mute-thread",
 					);
-					ui.menu_button(mute, |ui| {
-						for (label, mute) in [
-							(
-								"channel-menu-report-capacity-for-15-minutes",
-								Mute::For(900),
-							),
-							("channel-menu-report-capacity-for-1-hour", Mute::For(3600)),
-							("channel-menu-report-capacity-for-3-hours", Mute::For(10800)),
-							("channel-menu-report-capacity-for-8-hours", Mute::For(28800)),
-							(
-								"channel-menu-report-capacity-for-24-hours",
-								Mute::For(86400),
-							),
-							(
-								"channel-menu-context-until-i-turn-it-back-on",
-								Mute::Forever,
-							),
-						] {
-							if row(ui, label, true, false).clicked() {
-								intent = Some(Intent::Write(Box::new(Action::PostMute(mute))));
-							}
-						}
-					});
-					ui.menu_button(
-						crate::i18n::translate("post-menu-context-notification-settings"),
+					crate::context_menu::submenu_with_options(
+						ui,
+						crate::context_menu::Leading::Icon(icons::Icon::Bell),
+						&mute,
+						None,
+						egui::PopupCloseBehavior::CloseOnClick,
 						|ui| {
+							ui.set_width(210.0);
+							for (label, mute) in [
+								(
+									"channel-menu-report-capacity-for-15-minutes",
+									Mute::For(900),
+								),
+								("channel-menu-report-capacity-for-1-hour", Mute::For(3600)),
+								("channel-menu-report-capacity-for-3-hours", Mute::For(10800)),
+								("channel-menu-report-capacity-for-8-hours", Mute::For(28800)),
+								(
+									"channel-menu-report-capacity-for-24-hours",
+									Mute::For(86400),
+								),
+								(
+									"channel-menu-context-until-i-turn-it-back-on",
+									Mute::Forever,
+								),
+							] {
+								if crate::context_menu::action(
+									ui,
+									crate::context_menu::Leading::None,
+									label,
+									false,
+								)
+								.clicked()
+								{
+									intent = Some(Intent::Write(Box::new(Action::PostMute(mute))));
+								}
+							}
+						},
+					);
+					crate::context_menu::submenu_with_options(
+						ui,
+						crate::context_menu::Leading::Icon(icons::Icon::Sliders),
+						"post-menu-context-notification-settings",
+						None,
+						egui::PopupCloseBehavior::CloseOnClick,
+						|ui| {
+							ui.set_width(220.0);
 							for (level, label) in [
 								(0, "channel-menu-report-capacity-all-messages"),
 								(1, "channel-menu-report-capacity-only-mentions"),
 								(2, "channel-menu-report-capacity-nothing"),
 								(3, "profile-edit-form-use-default"),
 							] {
-								if ui
-									.selectable_label(
-										details.is_some_and(|d| d.level == level),
-										crate::i18n::translate_if_key(label),
-									)
-									.clicked()
+								if crate::context_menu::radio(
+									ui,
+									label,
+									None,
+									details.is_some_and(|d| d.level == level),
+								)
+								.clicked()
 								{
 									intent = Some(Intent::Write(Box::new(
 										Action::PostNotifications(level),
@@ -274,48 +330,63 @@ impl PostMenu {
 					"post-menu-context-follow-this-thread-to-change-its-notifications",
 				));
 				if state.can_manage_post(post.id) {
-					ui.separator();
+					crate::context_menu::separator(ui);
 					let pinned = details.is_some_and(|d| d.pinned);
-					if row(
-						ui,
-						&if pinned {
-							noun_action(
-								noun,
-								"post-menu-context-unpin-post",
-								"post-menu-context-unpin-thread",
+					if ui
+						.add_enabled_ui(ready, |ui| {
+							crate::context_menu::action(
+								ui,
+								crate::context_menu::Leading::Icon(icons::Icon::Pin),
+								&if pinned {
+									noun_action(
+										noun,
+										"post-menu-context-unpin-post",
+										"post-menu-context-unpin-thread",
+									)
+								} else {
+									noun_action(
+										noun,
+										"post-menu-context-pin-post",
+										"post-menu-context-pin-thread",
+									)
+								},
+								false,
 							)
-						} else {
-							noun_action(
-								noun,
-								"post-menu-context-pin-post",
-								"post-menu-context-pin-thread",
-							)
-						},
-						ready,
-						false,
-					)
-					.clicked()
+						})
+						.inner
+						.clicked()
 					{
 						intent = Some(Intent::Write(Box::new(Action::PostPin(!pinned))));
 					}
-					if row(
-						ui,
-						&noun_action(
-							noun,
-							"post-menu-context-delete-post",
-							"post-menu-context-delete-thread",
-						),
-						ready,
-						true,
-					)
-					.clicked()
+					if ui
+						.add_enabled_ui(ready, |ui| {
+							crate::context_menu::action(
+								ui,
+								crate::context_menu::Leading::Icon(icons::Icon::Trash),
+								&noun_action(
+									noun,
+									"post-menu-context-delete-post",
+									"post-menu-context-delete-thread",
+								),
+								true,
+							)
+						})
+						.inner
+						.clicked()
 					{
 						intent = Some(Intent::Delete);
 					}
 				}
-				ui.separator();
-				if row(ui, "post-menu-context-copy-thread-id", true, false).clicked() {
-					ui.ctx().copy_text(post.id.to_string());
+				crate::context_menu::separator(ui);
+				if crate::context_menu::action(
+					ui,
+					crate::context_menu::Leading::IdBadge,
+					"post-menu-context-copy-thread-id",
+					false,
+				)
+				.clicked()
+				{
+					design::copy_text(ui.ctx(), post.id.to_string(), "Copied thread ID");
 					ui.close();
 				}
 				if self.load.is_some() || state.channel_action_pending() {

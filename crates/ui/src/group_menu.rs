@@ -58,6 +58,7 @@ impl GroupMenu {
 		}
 		design::fade_popout(ui);
 		ui.set_width(224.0);
+		ui.spacing_mut().item_spacing.y = 2.0;
 		crate::extensions_ui::context_menu_items(
 			ui,
 			extensions::MenuTarget::Channel {
@@ -65,18 +66,14 @@ impl GroupMenu {
 				guild_id: None,
 			},
 		);
-		let colors = design::palette(ui);
 		let can_mark_read = state.can_mark_channel_read(channel.id);
 		if ui
 			.add_enabled_ui(can_mark_read, |ui| {
-				row(
+				crate::context_menu::action(
 					ui,
+					crate::context_menu::Leading::Icon(icons::Icon::Check),
 					"channel-menu-context-mark-as-read",
-					if can_mark_read {
-						colors.text
-					} else {
-						colors.muted
-					},
+					false,
 				)
 			})
 			.inner
@@ -85,21 +82,22 @@ impl GroupMenu {
 			self.mark_read = Some(channel.id);
 			ui.close();
 		}
-		ui.separator();
+		crate::context_menu::separator(ui);
 		let enabled = (state.demo || state.gateway_connected)
 			&& !state.group_action_pending()
 			&& !state.user_action_pending();
 		let pinned = view.contains(Shortcut::Pinned, channel.id);
 		if ui
 			.add_enabled_ui(view.available(), |ui| {
-				row(
+				crate::context_menu::action(
 					ui,
+					crate::context_menu::Leading::Icon(icons::Icon::Pin),
 					if pinned {
 						"group-menu-menu-unpin-dm"
 					} else {
 						"group-menu-menu-pin-dm"
 					},
-					colors.text,
+					false,
 				)
 			})
 			.inner
@@ -111,22 +109,30 @@ impl GroupMenu {
 			self.pin_requested = Some(view.toggle(Shortcut::Pinned, channel.id));
 			ui.close();
 		}
-		ui.separator();
+		crate::context_menu::separator(ui);
 		ui.add_enabled_ui(enabled, |ui| {
-			if row(ui, "group-menu-menu-edit-group", colors.text).clicked() {
+			if crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(icons::Icon::Pencil),
+				"group-menu-menu-edit-group",
+				false,
+			)
+			.clicked()
+			{
 				self.open(state, channel, true);
 				ui.close();
 			}
-			ui.separator();
+			crate::context_menu::separator(ui);
 			let muted = state.dm_muted(channel.id) == Some(true);
-			if row(
+			if crate::context_menu::action(
 				ui,
+				crate::context_menu::Leading::Icon(icons::Icon::Bell),
 				if muted {
 					"group-menu-menu-unmute-conversation"
 				} else {
 					"group-menu-menu-mute-conversation"
 				},
-				colors.text,
+				false,
 			)
 			.on_hover_text(crate::i18n::translate(
 				"group-menu-menu-mute-notifications-until-you-unmute-this-conversation",
@@ -136,8 +142,15 @@ impl GroupMenu {
 				self.mute = Some((channel.id, !muted));
 				ui.close();
 			}
-			ui.separator();
-			if row(ui, "group-menu-menu-leave-group", colors.danger).clicked() {
+			crate::context_menu::separator(ui);
+			if crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(icons::Icon::ArrowRight),
+				"group-menu-menu-leave-group",
+				true,
+			)
+			.clicked()
+			{
 				self.open(state, channel, false);
 				ui.close();
 			}
@@ -155,8 +168,11 @@ impl GroupMenu {
 		channel: &Channel,
 		view: ShortcutView<'_>,
 	) {
-		crate::user_menu::popup(response, response.id.with((state.generation, channel.id)))
-			.show(|ui| self.menu(ui, state, channel, view));
+		crate::context_menu::style_popup(
+			crate::user_menu::popup(response, response.id.with((state.generation, channel.id))),
+			&response.ctx,
+		)
+		.show(|ui| self.menu(ui, state, channel, view));
 	}
 	pub fn dropdown(
 		&mut self,
@@ -171,9 +187,11 @@ impl GroupMenu {
 			28.0,
 			&crate::i18n::translate("group-menu-dropdown-group-menu"),
 		);
-		egui::Popup::menu(&response)
-			.id(response.id.with((state.generation, channel.id)))
-			.show(|ui| self.menu(ui, state, channel, view));
+		crate::context_menu::style_popup(
+			egui::Popup::menu(&response).id(response.id.with((state.generation, channel.id))),
+			ui.ctx(),
+		)
+		.show(|ui| self.menu(ui, state, channel, view));
 	}
 	pub fn accept_icon(
 		&mut self,
@@ -455,16 +473,6 @@ impl MessagingUi {
 		self.group_menu.open(state, &channel, true);
 		Ok(())
 	}
-}
-fn row(ui: &mut egui::Ui, label: &str, color: egui::Color32) -> egui::Response {
-	let label = crate::i18n::translate_if_key(label);
-	ui.add_sized(
-		[ui.available_width(), 40.0],
-		egui::Button::new(())
-			.left_text(design::medium(ui, label, 14.0).color(color))
-			.frame_when_inactive(false)
-			.corner_radius(4),
-	)
 }
 
 #[cfg(test)]

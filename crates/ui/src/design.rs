@@ -1318,17 +1318,18 @@ pub fn apply(ctx: &egui::Context) {
 			egui::vec2(f32::from(button_padding[0]), f32::from(button_padding[1]));
 		style.spacing.interact_size.y = f32::from(metrics.control_height.unwrap_or(34));
 		style.spacing.window_margin = egui::Margin::same(14);
-		style.spacing.menu_margin = egui::Margin::same(8);
+		style.spacing.menu_margin = egui::Margin::symmetric(10, 6);
 		let mut scroll = egui::style::ScrollStyle::floating();
-		scroll.bar_width = 6.0;
-		scroll.floating_width = 3.0;
+		scroll.bar_width = 7.0;
+		scroll.floating_width = 4.0;
 		scroll.floating_allocated_width = 0.0;
+		scroll.handle_min_length = 28.0;
 		scroll.dormant_background_opacity = 0.0;
 		scroll.active_background_opacity = 0.0;
 		scroll.interact_background_opacity = 0.10;
 		scroll.dormant_handle_opacity = 0.0;
-		scroll.active_handle_opacity = 0.35;
-		scroll.interact_handle_opacity = 0.65;
+		scroll.active_handle_opacity = 0.42;
+		scroll.interact_handle_opacity = 0.78;
 		style.spacing.scroll = scroll;
 		style.visuals.panel_fill = p.chat;
 		style.visuals.text_options.font_hinting = false;
@@ -1414,6 +1415,17 @@ pub fn apply(ctx: &egui::Context) {
 }
 const WINDOWS_CONTROLS_KEY: &str = "rustcord-windows-window-controls";
 const REDUCED_MOTION_KEY: &str = "rustcord-reduced-motion";
+const COPY_FEEDBACK_KEY: &str = "rustcord-copy-feedback";
+
+pub fn copy_text(ctx: &egui::Context, text: impl Into<String>, feedback: impl Into<String>) {
+	ctx.copy_text(text.into());
+	let feedback = crate::i18n::translate_if_key(&feedback.into());
+	ctx.data_mut(|data| data.insert_temp(egui::Id::unique(COPY_FEEDBACK_KEY), feedback));
+}
+
+pub(crate) fn take_copy_feedback(ctx: &egui::Context) -> Option<String> {
+	ctx.data_mut(|data| data.remove_temp(egui::Id::unique(COPY_FEEDBACK_KEY)))
+}
 
 pub fn windows_window_controls(ctx: &egui::Context) -> bool {
 	ctx.data(|data| data.get_temp::<bool>(egui::Id::unique(WINDOWS_CONTROLS_KEY))) == Some(true)
@@ -1532,12 +1544,6 @@ pub fn apply_modal_transform(
 		* egui::emath::TSTransform::from_scaling(scale)
 		* egui::emath::TSTransform::from_translation(-center);
 	ctx.transform_layer_shapes_after_rounding(layer_id, transform);
-}
-
-/// Tolerates a 2-frame gap so frame-0 `request_discard` layout settling doesn't reset the fade.
-pub fn modal_entrance(ctx: &egui::Context, id: egui::Id) -> f32 {
-	let eased = entrance_progress(ctx, id.with("modal-entrance"), 0.115, 2);
-	egui::lerp(0.35..=1.0, eased)
 }
 
 pub fn fade_frame(mut frame: egui::Frame, alpha: f32) -> egui::Frame {
@@ -2103,7 +2109,6 @@ pub fn positive_icon_button(
 		contrast_text(p.positive),
 	)
 }
-/// Full-width neutral companion to [`primary_button`].
 /// Outlined companion to `primary_icon_button`, for the quieter of two full-width actions.
 pub fn secondary_icon_button(
 	ui: &mut egui::Ui,
@@ -2120,6 +2125,7 @@ pub fn secondary_icon_button(
 		p.text_strong,
 	)
 }
+/// Full-width neutral companion to [`primary_button`].
 pub fn secondary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
 	let p = palette(ui);
 	wide_button(
@@ -3036,12 +3042,90 @@ pub enum ButtonKind {
 /// Compact inline button. Sizes, radius, focus ring and disabled styling are identical
 /// everywhere: dialog footers, settings toolbars and page headers all use this.
 pub fn button(ui: &mut egui::Ui, label: &str, kind: ButtonKind) -> egui::Response {
-	sized_button(ui, label, kind, false)
-}
-
-/// [`button`] stretched to the available width, for a popout's closing action.
-pub fn full_width_button(ui: &mut egui::Ui, label: &str, kind: ButtonKind) -> egui::Response {
-	sized_button(ui, label, kind, true)
+	let label = crate::i18n::translate_if_key(label);
+	let p = palette(ui);
+	let (fill, stroke, text) = match kind {
+		ButtonKind::Primary => (p.accent, Stroke::NONE, p.accent_text),
+		ButtonKind::Danger => {
+			let fill = p.badge_fill();
+			(fill, Stroke::NONE, contrast_text(fill))
+		}
+		ButtonKind::Neutral => (Color32::TRANSPARENT, Stroke::NONE, p.text),
+		ButtonKind::Outline => (
+			Color32::TRANSPARENT,
+			Stroke::new(1.0, p.border),
+			p.text_strong,
+		),
+	};
+	let font = FontId::new(14.0, medium_family(ui.ctx()));
+	let galley = ui
+		.painter()
+		.layout_no_wrap(label.to_owned(), font, Color32::WHITE);
+	let width = (galley.size().x + 32.0).max(if kind == ButtonKind::Neutral {
+		72.0
+	} else {
+		92.0
+	});
+	let (rect, response) =
+		ui.allocate_exact_size(egui::vec2(width, BUTTON_HEIGHT), egui::Sense::click());
+	response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
+	let enabled = ui.is_enabled();
+	let hot = enabled && (response.hovered() || response.has_focus());
+	let hover_t = ui.ctx().animate_bool_with_time(
+		response.id.with("btn-hot"),
+		hot,
+		motion_time(ui, if hot { 0.06 } else { 0.11 }),
+	);
+	let fill = if !enabled {
+		fill.gamma_multiply(0.4)
+	} else if response.is_pointer_button_down_on() {
+		match kind {
+			ButtonKind::Neutral | ButtonKind::Outline => p.selected,
+			ButtonKind::Primary | ButtonKind::Danger => fill.gamma_multiply(0.84),
+		}
+	} else {
+		match kind {
+			ButtonKind::Neutral | ButtonKind::Outline => {
+				Color32::TRANSPARENT.lerp_to_gamma(p.hover, hover_t)
+			}
+			ButtonKind::Primary | ButtonKind::Danger => {
+				fill.lerp_to_gamma(fill.linear_multiply(1.12), hover_t)
+			}
+		}
+	};
+	let eff_dark = effective_dark(ui.visuals().dark_mode);
+	let stroke = match kind {
+		ButtonKind::Primary | ButtonKind::Danger if enabled && eff_dark => {
+			Stroke::new(1.0, Color32::from_white_alpha(26))
+		}
+		ButtonKind::Outline if enabled => Stroke::new(
+			1.0,
+			hairline_color(eff_dark).lerp_to_gamma(p.muted, hover_t * 0.5),
+		),
+		_ => stroke,
+	};
+	let text = if !enabled {
+		text.gamma_multiply(0.5)
+	} else if kind == ButtonKind::Neutral {
+		p.text.lerp_to_gamma(p.text_strong, hover_t)
+	} else {
+		text
+	};
+	if response.has_focus() {
+		paint_focus_ring(ui, rect, 10);
+	}
+	let painter = ui.painter();
+	painter.rect(rect, 8, fill, stroke, egui::StrokeKind::Inside);
+	painter.galley_with_override_text_color(
+		rect.center() - galley.size() * 0.5,
+		galley.clone(),
+		text,
+	);
+	if enabled {
+		response.on_hover_cursor(egui::CursorIcon::PointingHand)
+	} else {
+		response
+	}
 }
 
 pub fn outline_icon_button(
@@ -3115,97 +3199,6 @@ pub fn outline_icon_button(
 	response
 }
 
-fn sized_button(ui: &mut egui::Ui, label: &str, kind: ButtonKind, full: bool) -> egui::Response {
-	let label = crate::i18n::translate_if_key(label);
-	let p = palette(ui);
-	let (fill, stroke, text) = match kind {
-		ButtonKind::Primary => (p.accent, Stroke::NONE, p.accent_text),
-		ButtonKind::Danger => {
-			let fill = p.badge_fill();
-			(fill, Stroke::NONE, contrast_text(fill))
-		}
-		ButtonKind::Neutral => (Color32::TRANSPARENT, Stroke::NONE, p.text),
-		ButtonKind::Outline => (
-			Color32::TRANSPARENT,
-			Stroke::new(1.0, p.border),
-			p.text_strong,
-		),
-	};
-	let font = FontId::new(14.0, medium_family(ui.ctx()));
-	let galley = ui
-		.painter()
-		.layout_no_wrap(label.to_owned(), font, Color32::WHITE);
-	let width = if full {
-		ui.available_width()
-	} else {
-		(galley.size().x + 32.0).max(if kind == ButtonKind::Neutral {
-			72.0
-		} else {
-			92.0
-		})
-	};
-	let (rect, response) =
-		ui.allocate_exact_size(egui::vec2(width, BUTTON_HEIGHT), egui::Sense::click());
-	response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
-	let enabled = ui.is_enabled();
-	let hot = enabled && (response.hovered() || response.has_focus());
-	let hover_t = ui.ctx().animate_bool_with_time(
-		response.id.with("btn-hot"),
-		hot,
-		motion_time(ui, if hot { 0.06 } else { 0.11 }),
-	);
-	let fill = if !enabled {
-		fill.gamma_multiply(0.4)
-	} else if response.is_pointer_button_down_on() {
-		match kind {
-			ButtonKind::Neutral | ButtonKind::Outline => p.selected,
-			ButtonKind::Primary | ButtonKind::Danger => fill.gamma_multiply(0.84),
-		}
-	} else {
-		match kind {
-			ButtonKind::Neutral | ButtonKind::Outline => {
-				Color32::TRANSPARENT.lerp_to_gamma(p.hover, hover_t)
-			}
-			ButtonKind::Primary | ButtonKind::Danger => {
-				fill.lerp_to_gamma(fill.linear_multiply(1.12), hover_t)
-			}
-		}
-	};
-	let eff_dark = effective_dark(ui.visuals().dark_mode);
-	let stroke = match kind {
-		ButtonKind::Primary | ButtonKind::Danger if enabled && eff_dark => {
-			Stroke::new(1.0, Color32::from_white_alpha(26))
-		}
-		ButtonKind::Outline if enabled => Stroke::new(
-			1.0,
-			hairline_color(eff_dark).lerp_to_gamma(p.muted, hover_t * 0.5),
-		),
-		_ => stroke,
-	};
-	let text = if !enabled {
-		text.gamma_multiply(0.5)
-	} else if kind == ButtonKind::Neutral {
-		p.text.lerp_to_gamma(p.text_strong, hover_t)
-	} else {
-		text
-	};
-	if response.has_focus() {
-		paint_focus_ring(ui, rect, 10);
-	}
-	let painter = ui.painter();
-	painter.rect(rect, 8, fill, stroke, egui::StrokeKind::Inside);
-	painter.galley_with_override_text_color(
-		rect.center() - galley.size() * 0.5,
-		galley.clone(),
-		text,
-	);
-	if enabled {
-		response.on_hover_cursor(egui::CursorIcon::PointingHand)
-	} else {
-		response
-	}
-}
-
 /// Uppercase label above a form control.
 pub fn label(ui: &mut egui::Ui, text: &str) -> egui::Response {
 	let text = crate::i18n::translate_if_key(text);
@@ -3235,15 +3228,23 @@ pub fn input(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
 					.inner_margin(egui::Margin::symmetric(12, 10)),
 			),
 	);
+	let enabled = ui.is_enabled();
 	let focused_t = ui.ctx().animate_bool_with_time(
 		response.id.with("input-focus"),
-		response.has_focus(),
+		enabled && response.has_focus(),
 		ui.style().animation_time,
 	);
+	let hovered = enabled && !response.has_focus() && response.hovered();
+	let hover_t = ui.ctx().animate_bool_with_time(
+		response.id.with("input-hot"),
+		hovered,
+		motion_time(ui, if hovered { 0.06 } else { 0.11 }),
+	);
 	let rim = hairline_color(effective_dark(ui.visuals().dark_mode));
+	let hovered_rim = rim.lerp_to_gamma(colors.muted, hover_t * 0.55);
 	let stroke = Stroke::new(
 		egui::lerp(1.0..=1.5, focused_t),
-		rim.lerp_to_gamma(colors.accent, focused_t),
+		hovered_rim.lerp_to_gamma(colors.accent, focused_t),
 	);
 	ui.painter()
 		.rect_stroke(response.rect, 8, stroke, egui::StrokeKind::Inside);
@@ -3262,18 +3263,27 @@ pub fn search_input(
 	let height = BUTTON_HEIGHT;
 	let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
 	let focused_id = ui.scope_id().with(("search-input", &hint));
-	let had_focus = ui
-		.ctx()
-		.data(|d| d.get_temp::<bool>(focused_id).unwrap_or(false));
+	let enabled = ui.is_enabled();
+	let had_focus = enabled
+		&& ui
+			.ctx()
+			.data(|d| d.get_temp::<bool>(focused_id).unwrap_or(false));
 	let focused_t = ui.ctx().animate_bool_with_time(
 		focused_id.with("search-focus"),
 		had_focus,
 		ui.style().animation_time,
 	);
+	let hovered = enabled && !had_focus && ui.rect_contains_pointer(rect);
+	let hover_t = ui.ctx().animate_bool_with_time(
+		focused_id.with("search-hot"),
+		hovered,
+		motion_time(ui, if hovered { 0.06 } else { 0.11 }),
+	);
 	let rim = hairline_color(effective_dark(ui.visuals().dark_mode));
+	let hovered_rim = rim.lerp_to_gamma(colors.muted, hover_t * 0.55);
 	let stroke = Stroke::new(
 		egui::lerp(1.0..=1.5, focused_t),
-		rim.lerp_to_gamma(colors.accent, focused_t),
+		hovered_rim.lerp_to_gamma(colors.accent, focused_t),
 	);
 	ui.painter()
 		.rect(rect, 8, colors.base, stroke, egui::StrokeKind::Inside);
@@ -3364,9 +3374,14 @@ pub fn notice(ui: &mut egui::Ui, level: Level, text: &str) {
 			ui.set_width(ui.available_width());
 			ui.horizontal_top(|ui| {
 				ui.spacing_mut().item_spacing.x = 8.0;
-				let (rect, _) =
-					ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
-				crate::icons::paint(ui.painter(), icon, rect, tint);
+				let line_height = ui.fonts_mut(|f| f.row_height(&FontId::proportional(13.0)));
+				let (slot, _) = ui.allocate_exact_size(
+					egui::vec2(16.0, line_height.max(16.0)),
+					egui::Sense::hover(),
+				);
+				let icon_rect =
+					egui::Rect::from_center_size(slot.center(), egui::Vec2::splat(16.0));
+				crate::icons::paint(ui.painter(), icon, icon_rect, tint);
 				ui.add(
 					egui::Label::new(RichText::new(text).size(13.0).color(colors.text_strong))
 						.wrap(),
@@ -3380,14 +3395,6 @@ pub fn divider(ui: &mut egui::Ui) {
 	ui.add_space(24.0);
 	ui.separator();
 	ui.add_space(24.0);
-}
-
-/// Heading at the top of a settings page, matching the server and channel settings pages.
-pub fn page_title(ui: &mut egui::Ui, title: &str) {
-	let title = crate::i18n::translate_if_key(title);
-	let p = palette(ui);
-	ui.add(egui::Label::new(semibold(ui, title, 20.0).color(p.text_strong)).wrap());
-	ui.add_space(12.0);
 }
 
 /// Top of a settings page: title and supporting line on the left, optional `actions` laid out
@@ -3406,6 +3413,7 @@ pub fn page_header(
 	ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
 		ui.spacing_mut().item_spacing.x = 8.0;
 		actions(ui);
+		let actions_height = ui.min_rect().height();
 		let width = ui.available_width();
 		ui.allocate_ui_with_layout(
 			egui::vec2(width, 0.0),
@@ -3413,11 +3421,27 @@ pub fn page_header(
 			|ui| {
 				ui.set_width(width);
 				ui.spacing_mut().item_spacing.y = 4.0;
-				ui.add(egui::Label::new(semibold(ui, title, 20.0).color(p.text_strong)).wrap());
 				if let Some(subtitle) = subtitle {
+					ui.add(egui::Label::new(semibold(ui, title, 20.0).color(p.text_strong)).wrap());
 					ui.add(
 						egui::Label::new(RichText::new(subtitle).size(14.0).color(p.muted)).wrap(),
 					);
+				} else {
+					let font = FontId::new(20.0, semibold_family(ui.ctx()));
+					let galley = ui
+						.painter()
+						.layout(title.to_owned(), font, p.text_strong, width);
+					if galley.rows.len() <= 1 && actions_height > galley.size().y {
+						let slot = egui::Rect::from_min_size(
+							egui::Pos2::ZERO,
+							egui::vec2(width, actions_height),
+						);
+						let top_pad = centered_text_origin(slot, &galley).y.max(0.0);
+						if top_pad > 0.0 {
+							ui.add_space(top_pad);
+						}
+					}
+					ui.add(egui::Label::new(galley));
 				}
 			},
 		);
@@ -3811,8 +3835,18 @@ impl Select {
 					hovered_rim.lerp_to_gamma(p.accent, focus_t),
 				)
 			};
+			let fill = if !enabled {
+				p.base.gamma_multiply(0.6)
+			} else if response.is_pointer_button_down_on() {
+				p.selected
+			} else {
+				p.base.lerp_to_gamma(p.hover, hover_t * 0.45)
+			};
+			if response.has_focus() && !open {
+				paint_focus_ring(ui, rect, 10);
+			}
 			ui.painter()
-				.rect(rect, 8, p.base, stroke, egui::StrokeKind::Inside);
+				.rect(rect, 8, fill, stroke, egui::StrokeKind::Inside);
 			let ink = if ui.is_enabled() {
 				p.text_strong
 			} else {
@@ -3870,7 +3904,7 @@ impl Select {
 			.gap(6.0)
 			.frame(
 				egui::Frame::popup(ui.style())
-					.fill(p.base)
+					.fill(p.raised.to_opaque())
 					.stroke(hairline(ui))
 					.shadow(ui.style().visuals.popup_shadow)
 					.inner_margin(6)
@@ -5070,48 +5104,6 @@ mod sign_in_widget_tests {
 	}
 
 	#[test]
-	fn modal_entrance_tolerates_two_frame_settle_gap_and_respects_reduced_motion() {
-		let ctx = egui::Context::default();
-		let id = egui::Id::unique("modal-entrance-test");
-		let run_at = |time: f64, sample: bool| -> Option<f32> {
-			let mut out = None;
-			let output = ctx.run_ui(
-				egui::RawInput {
-					time: Some(time),
-					..Default::default()
-				},
-				|ui| {
-					if sample {
-						out = Some(modal_entrance(ui.ctx(), id));
-					}
-				},
-			);
-			output.drop_without_applying_deltas();
-			out
-		};
-		assert_eq!(run_at(0.0, true), Some(1.0));
-		run_at(0.3, false);
-		run_at(0.4, false);
-		run_at(0.5, false);
-		let m0 = run_at(1.0, true).unwrap();
-		assert!((m0 - 0.35).abs() < 0.001, "got {m0}");
-		run_at(1.02, false);
-		let m_mid = run_at(1.0575, true).unwrap();
-		assert!(m_mid > 0.7 && m_mid < 1.0, "got {m_mid}");
-		let m_done = run_at(1.12, true).unwrap();
-		assert!((m_done - 1.0).abs() < 0.001);
-		run_at(1.4, false);
-		run_at(1.5, false);
-		let m_reopened = run_at(2.0, true).unwrap();
-		assert!((m_reopened - 0.35).abs() < 0.001, "got {m_reopened}");
-		set_reduced_motion(&ctx, true);
-		run_at(2.1, false);
-		run_at(2.2, false);
-		run_at(2.3, false);
-		assert_eq!(run_at(2.4, true), Some(1.0));
-	}
-
-	#[test]
 	fn modal_motion_ramps_over_180ms_and_snaps_under_reduced_motion() {
 		let ctx = egui::Context::default();
 		let id = egui::Id::unique("modal-motion-test");
@@ -5175,5 +5167,20 @@ mod sign_in_widget_tests {
 		let dark_p = builtin_colors(false, Variant::Eclipse);
 		let dark_code = code_colors_for(Variant::Eclipse, false, dark_p);
 		assert!(contrast(dark_code.keyword, dark_p.raised) >= 4.5);
+	}
+
+	#[test]
+	fn copy_text_queues_clipboard_and_drains_feedback_once() {
+		let ctx = egui::Context::default();
+		let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+			copy_text(ui.ctx(), "copied-value", "Copied value");
+		});
+		let copied = output.platform_output.commands.iter().any(
+			|cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == "copied-value"),
+		);
+		output.drop_without_applying_deltas();
+		assert!(copied);
+		assert_eq!(take_copy_feedback(&ctx).as_deref(), Some("Copied value"));
+		assert_eq!(take_copy_feedback(&ctx), None);
 	}
 }

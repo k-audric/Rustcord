@@ -170,12 +170,18 @@ pub(crate) fn show(
 				});
 			});
 		});
-	response.context_menu(|ui| {
-		if ui
-			.button(crate::i18n::translate("emoji-details-show-copy-emoji"))
-			.clicked()
+	crate::context_menu::style_popup(egui::Popup::context_menu(response), ui.ctx()).show(|ui| {
+		design::fade_popout(ui);
+		ui.set_width(164.0);
+		if crate::context_menu::action(
+			ui,
+			crate::context_menu::Leading::Icon(crate::icons::Icon::Copy),
+			"emoji-details-show-copy-emoji",
+			false,
+		)
+		.clicked()
 		{
-			ui.ctx().copy_text(text.to_owned());
+			design::copy_text(ui.ctx(), text.to_owned(), "Copied emoji");
 			ui.close();
 		}
 	});

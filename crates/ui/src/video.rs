@@ -798,18 +798,22 @@ impl VideoUi {
 				self.command = Some(VideoCommand::Speed(next));
 			}
 			let mut speed_menu_open = false;
-			egui::Popup::context_menu(&speed_resp).show(|ui| {
-				crate::design::fade_popout(ui);
-				speed_menu_open = true;
-				for (value, label) in [(0.5, "0.5×"), (1.0, "1×"), (1.5, "1.5×"), (2.0, "2×")] {
-					let selected = (self.speed - value).abs() < 0.05;
-					if ui.selectable_label(selected, label).clicked() {
-						self.speed = value;
-						self.command = Some(VideoCommand::Speed(value));
-						ui.close();
+			crate::context_menu::style_popup(egui::Popup::context_menu(&speed_resp), ui.ctx())
+				.show(|ui| {
+					crate::design::fade_popout(ui);
+					ui.set_width(128.0);
+					ui.spacing_mut().item_spacing.y = 2.0;
+					speed_menu_open = true;
+					for (value, label) in [(0.5, "0.5×"), (1.0, "1×"), (1.5, "1.5×"), (2.0, "2×")]
+					{
+						let selected = (self.speed - value).abs() < 0.05;
+						if crate::context_menu::radio(ui, label, None, selected).clicked() {
+							self.speed = value;
+							self.command = Some(VideoCommand::Speed(value));
+							ui.close();
+						}
 					}
-				}
-			});
+				});
 			controls_focused |= speed_menu_open;
 			response |= speed_resp.on_hover_text("Playback speed (right-click for presets)");
 			let screen = round_button(

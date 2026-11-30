@@ -221,21 +221,30 @@ impl Cards {
 							.as_ref()
 							.is_some_and(|u| u.id == message.author.id)
 					{
-						ui.menu_button(icons::atom(Icon::More, 16.0, colors.muted), |ui| {
-							ui.label(translate("polls-card-end-confirm"));
-							if ui
-								.add_enabled(
-									enabled,
-									egui::Button::new(translate("polls-card-end-now")),
-								)
-								.clicked()
-							{
-								action = Some(Action::End);
-								ui.close();
-							}
-						})
-						.response
-						.on_hover_text(translate("polls-card-end-poll"));
+						let more =
+							icons::button(ui, Icon::More, 24.0, &translate("polls-card-end-poll"));
+						crate::context_menu::style_popup(egui::Popup::menu(&more), ui.ctx()).show(
+							|ui| {
+								design::fade_popout(ui);
+								ui.set_width(184.0);
+								crate::context_menu::section_header(ui, "polls-card-end-confirm");
+								if ui
+									.add_enabled_ui(enabled, |ui| {
+										crate::context_menu::action(
+											ui,
+											crate::context_menu::Leading::Icon(Icon::Trash),
+											"polls-card-end-now",
+											true,
+										)
+									})
+									.inner
+									.clicked()
+								{
+									action = Some(Action::End);
+									ui.close();
+								}
+							},
+						);
 					}
 				});
 				if let Some(error) = state.polls.error {

@@ -51,6 +51,7 @@ struct VoiceMessagePreview {
 pub(super) struct MessagePreviews {
 	channel: Option<Id>,
 	last_seen: Option<Id>,
+	seeded: bool,
 	items: Vec<VoiceMessagePreview>,
 }
 impl MessagePreviews {
@@ -59,6 +60,7 @@ impl MessagePreviews {
 		if state.selected != Some(channel) {
 			self.channel = None;
 			self.last_seen = None;
+			self.seeded = false;
 			self.items.clear();
 			return;
 		}
@@ -66,11 +68,22 @@ impl MessagePreviews {
 		if self.channel != Some(channel) {
 			self.channel = Some(channel);
 			self.last_seen = latest;
+			self.seeded = !state.history_pending;
 			self.items.clear();
 			return;
 		}
+		if state.history_pending && state.history_before.is_none() {
+			self.seeded = false;
+			self.last_seen = self.last_seen.max(latest);
+			return;
+		}
+		if !self.seeded {
+			self.last_seen = self.last_seen.max(latest);
+			self.seeded = true;
+			return;
+		}
 		if !enabled {
-			self.last_seen = latest;
+			self.last_seen = self.last_seen.max(latest);
 			self.items.clear();
 			return;
 		}
@@ -116,9 +129,7 @@ impl MessagePreviews {
 		if excess > 0 {
 			self.items.drain(..excess);
 		}
-		if let Some(id) = latest {
-			self.last_seen = Some(id);
-		}
+		self.last_seen = self.last_seen.max(latest);
 	}
 }
 
@@ -1402,7 +1413,11 @@ impl MessagingUi {
 			.as_ref()
 			.is_some_and(|call| call.channel == channel);
 		let stage = ui.available_rect_before_wrap();
-		ui.painter().rect_filled(stage, 0, STAGE_FILL);
+		let full = connected && self.voice_focus.is_some() && !self.voice_focus_participants;
+		let fill = stage_fill(ui, full);
+		if fill != egui::Color32::TRANSPARENT {
+			ui.painter().rect_filled(stage, 0, fill);
+		}
 		let (rect, _) = ui.allocate_exact_size(stage.size(), egui::Sense::hover());
 		let notices = self.stage_notices(state, channel, connected);
 		let bottom = CONTROL_HEIGHT + 2.0 * STAGE_MARGIN;
@@ -1412,7 +1427,6 @@ impl MessagingUi {
 		} else {
 			1.0
 		};
-		let full = connected && self.voice_focus.is_some() && !self.voice_focus_participants;
 		let body = if full {
 			rect
 		} else {
@@ -3130,9 +3144,9 @@ impl MessagingUi {
 				design::fade_popout(ui);
 				ui.set_width(212.0);
 				ui.spacing_mut().item_spacing.y = 2.0;
-				if voice_menu_action_row(
+				if crate::context_menu::action(
 					ui,
-					Some(crate::icons::Icon::StopScreenShare),
+					crate::context_menu::Leading::Icon(crate::icons::Icon::StopScreenShare),
 					"Stop Streaming",
 					true,
 				)
@@ -3149,9 +3163,9 @@ impl MessagingUi {
 							&& state.can_stream(call.channel)
 					});
 				ui.add_enabled_ui(can_update, |ui| {
-					if voice_menu_action_row(
+					if crate::context_menu::action(
 						ui,
-						Some(crate::icons::Icon::ScreenShare),
+						crate::context_menu::Leading::Icon(crate::icons::Icon::ScreenShare),
 						"Change Stream",
 						false,
 					)
@@ -3160,27 +3174,34 @@ impl MessagingUi {
 						self.screen.open_change(state);
 						ui.close();
 					}
-					let quality_row = voice_menu_submenu_row(ui, "Stream Quality", None);
-					egui::containers::menu::SubMenu::new()
-						.config(crate::context_menu::submenu_config(ui.ctx()))
-						.show(ui, &quality_row, |ui| {
+					crate::context_menu::submenu_with_options(
+						ui,
+						crate::context_menu::Leading::None,
+						"Stream Quality",
+						None,
+						egui::PopupCloseBehavior::CloseOnClickOutside,
+						|ui| {
 							ui.set_width(184.0);
-							ui.spacing_mut().item_spacing.y = 2.0;
 							let active = self.screen.active_settings;
 							let (src_w, src_h, refresh_hz) = self.screen.active_source_geometry();
 							let active_res = self.screen.active_resolution();
 							let after_pick = active.is_some_and(|s| s.source.sized_after_pick());
-							voice_menu_section_header(ui, "Frame Rate");
+							crate::context_menu::section_header(ui, "Frame Rate");
 							for fps in client_core::screen::offered_frame_rates(refresh_hz) {
 								let selected = active.is_some_and(|s| s.fps == fps);
-								if voice_menu_radio_row(ui, &format!("{fps} FPS"), None, selected)
-									.clicked()
+								if crate::context_menu::radio(
+									ui,
+									&format!("{fps} FPS"),
+									None,
+									selected,
+								)
+								.clicked()
 								{
 									self.screen.request_live_update(None, Some(fps), None);
 								}
 							}
-							design::card_divider(ui);
-							voice_menu_section_header(ui, "Resolution");
+							crate::context_menu::separator(ui);
+							crate::context_menu::section_header(ui, "Resolution");
 							for res in
 								client_core::screen::offered_resolutions(src_w, src_h, after_pick)
 							{
@@ -3191,13 +3212,17 @@ impl MessagingUi {
 									}
 								};
 								let selected = active_res == Some(res);
-								if voice_menu_radio_row(ui, &label, None, selected).clicked() {
+								if crate::context_menu::radio(ui, &label, None, selected).clicked()
+								{
 									self.screen.request_live_update(Some(res), None, None);
 								}
 							}
-						});
+						},
+					);
 					let audio_on = self.screen.active_settings.is_some_and(|s| s.audio);
-					if voice_menu_checkbox_row(ui, "Share Stream Audio", audio_on).clicked() {
+					if crate::context_menu::checkbox(ui, "Share Stream Audio", audio_on, false)
+						.clicked()
+					{
 						self.screen.request_live_update(None, None, Some(!audio_on));
 					}
 				});
@@ -3256,14 +3281,15 @@ impl MessagingUi {
 					if show_input {
 						let current_input =
 							device_display_name(&self.voice_inputs, self.voice_input.as_deref());
-						let input_row =
-							voice_menu_submenu_row(ui, "Input Device", Some(&current_input));
-						egui::containers::menu::SubMenu::new()
-							.config(crate::context_menu::submenu_config(ui.ctx()))
-							.show(ui, &input_row, |ui| {
+						crate::context_menu::submenu_with_options(
+							ui,
+							crate::context_menu::Leading::None,
+							"Input Device",
+							Some(&current_input),
+							egui::PopupCloseBehavior::CloseOnClickOutside,
+							|ui| {
 								ui.set_width(248.0);
-								ui.spacing_mut().item_spacing.y = 2.0;
-								if voice_menu_radio_row(
+								if crate::context_menu::radio(
 									ui,
 									"System default",
 									self.voice_inputs
@@ -3276,15 +3302,18 @@ impl MessagingUi {
 									self.voice_input = None;
 								}
 								for (dev_id, name) in &self.voice_inputs {
-									let selected = self.voice_input.as_deref() == Some(dev_id.as_str());
-									if voice_menu_radio_row(ui, name, None, selected).clicked() {
+									let selected =
+										self.voice_input.as_deref() == Some(dev_id.as_str());
+									if crate::context_menu::radio(ui, name, None, selected)
+										.clicked()
+									{
 										self.voice_input = Some(dev_id.clone());
 									}
 								}
-								design::card_divider(ui);
-								if voice_menu_action_row(
+								crate::context_menu::separator(ui);
+								if crate::context_menu::action(
 									ui,
-									Some(crate::icons::Icon::Reload),
+									crate::context_menu::Leading::Icon(crate::icons::Icon::Reload),
 									"Refresh devices",
 									false,
 								)
@@ -3292,15 +3321,17 @@ impl MessagingUi {
 								{
 									self.voice_refresh_devices = true;
 								}
-							});
+							},
+						);
 						let profile_label = input_profile_label(self.voice_processing.profile);
-						let profile_row =
-							voice_menu_submenu_row(ui, "Input Profile", Some(profile_label));
-						egui::containers::menu::SubMenu::new()
-							.config(crate::context_menu::submenu_config(ui.ctx()))
-							.show(ui, &profile_row, |ui| {
+						crate::context_menu::submenu_with_options(
+							ui,
+							crate::context_menu::Leading::None,
+							"Input Profile",
+							Some(profile_label),
+							egui::PopupCloseBehavior::CloseOnClickOutside,
+							|ui| {
 								ui.set_width(224.0);
-								ui.spacing_mut().item_spacing.y = 2.0;
 								for (profile, title, desc) in [
 									(
 										InputProfile::VoiceIsolation,
@@ -3310,7 +3341,7 @@ impl MessagingUi {
 									(InputProfile::Studio, "Studio", "Raw microphone signal"),
 									(InputProfile::Custom, "Custom", "Manual audio settings"),
 								] {
-									if voice_menu_radio_row(
+									if crate::context_menu::radio(
 										ui,
 										title,
 										Some(desc),
@@ -3321,19 +3352,21 @@ impl MessagingUi {
 										self.voice_processing.profile = profile;
 									}
 								}
-							});
+							},
+						);
 					}
 					if show_output {
 						let current_output =
 							device_display_name(&self.voice_outputs, self.voice_output.as_deref());
-						let output_row =
-							voice_menu_submenu_row(ui, "Output Device", Some(&current_output));
-						egui::containers::menu::SubMenu::new()
-							.config(crate::context_menu::submenu_config(ui.ctx()))
-							.show(ui, &output_row, |ui| {
+						crate::context_menu::submenu_with_options(
+							ui,
+							crate::context_menu::Leading::None,
+							"Output Device",
+							Some(&current_output),
+							egui::PopupCloseBehavior::CloseOnClickOutside,
+							|ui| {
 								ui.set_width(248.0);
-								ui.spacing_mut().item_spacing.y = 2.0;
-								if voice_menu_radio_row(
+								if crate::context_menu::radio(
 									ui,
 									"System default",
 									self.voice_outputs
@@ -3348,14 +3381,16 @@ impl MessagingUi {
 								for (dev_id, name) in &self.voice_outputs {
 									let selected =
 										self.voice_output.as_deref() == Some(dev_id.as_str());
-									if voice_menu_radio_row(ui, name, None, selected).clicked() {
+									if crate::context_menu::radio(ui, name, None, selected)
+										.clicked()
+									{
 										self.voice_output = Some(dev_id.clone());
 									}
 								}
-								design::card_divider(ui);
-								if voice_menu_action_row(
+								crate::context_menu::separator(ui);
+								if crate::context_menu::action(
 									ui,
-									Some(crate::icons::Icon::Speaker),
+									crate::context_menu::Leading::Icon(crate::icons::Icon::Speaker),
 									"Test output",
 									false,
 								)
@@ -3364,9 +3399,9 @@ impl MessagingUi {
 									self.notification_preview =
 										Some(model::notification_preferences::Sound::UserJoin);
 								}
-								if voice_menu_action_row(
+								if crate::context_menu::action(
 									ui,
-									Some(crate::icons::Icon::Reload),
+									crate::context_menu::Leading::Icon(crate::icons::Icon::Reload),
 									"Refresh devices",
 									false,
 								)
@@ -3374,13 +3409,14 @@ impl MessagingUi {
 								{
 									self.voice_refresh_devices = true;
 								}
-							});
+							},
+						);
 					}
-					design::card_divider(ui);
+					crate::context_menu::separator(ui);
 					if show_input {
-						voice_menu_section_header(ui, "Input Volume");
+						crate::context_menu::section_header(ui, "Input Volume");
 						design::slider(ui, &mut self.voice_gain.input_percent, 0..=200, "%");
-						voice_menu_section_header(ui, "Input Level");
+						crate::context_menu::section_header(ui, "Input Level");
 						voice_input_level_meter(
 							ui,
 							self.voice_preview_level,
@@ -3392,7 +3428,7 @@ impl MessagingUi {
 						if show_input {
 							ui.add_space(4.0);
 						}
-						voice_menu_section_header(ui, "Output Volume");
+						crate::context_menu::section_header(ui, "Output Volume");
 						design::slider(ui, &mut self.voice_gain.output_percent, 0..=200, "%");
 					}
 				});
@@ -3440,11 +3476,16 @@ impl MessagingUi {
 						});
 					}
 				}
-				design::card_divider(ui);
+				crate::context_menu::separator(ui);
 				if show_input {
 					ui.add_enabled_ui(!demo && self.voice_available, |ui| {
-						if voice_menu_checkbox_row(ui, "Push to Talk", self.voice_push_to_talk)
-							.clicked()
+						if crate::context_menu::checkbox(
+							ui,
+							"Push to Talk",
+							self.voice_push_to_talk,
+							false,
+						)
+						.clicked()
 						{
 							self.voice_push_to_talk = !self.voice_push_to_talk;
 						}
@@ -3453,14 +3494,16 @@ impl MessagingUi {
 				if mode == VoiceMenuMode::CallCombined {
 					let can_deafen = self.controls_enabled_demo(demo);
 					ui.add_enabled_ui(can_deafen, |ui| {
-						if voice_menu_checkbox_row(ui, "Deafen", self.voice_deafened).clicked() {
+						if crate::context_menu::checkbox(ui, "Deafen", self.voice_deafened, false)
+							.clicked()
+						{
 							deafen_toggled = true;
 						}
 					});
 				}
-				if voice_menu_action_row(
+				if crate::context_menu::action(
 					ui,
-					Some(crate::icons::Icon::Gear),
+					crate::context_menu::Leading::Icon(crate::icons::Icon::Gear),
 					"Voice Settings",
 					false,
 				)
@@ -3854,12 +3897,14 @@ impl MessagingUi {
 				}
 				let current_camera =
 					device_display_name(&self.voice_cameras, self.voice_camera_device.as_deref());
-				let camera_row = voice_menu_submenu_row(ui, "Camera", Some(&current_camera));
-				egui::containers::menu::SubMenu::new()
-					.config(crate::context_menu::submenu_config(ui.ctx()))
-					.show(ui, &camera_row, |ui| {
+				crate::context_menu::submenu_with_options(
+					ui,
+					crate::context_menu::Leading::Icon(crate::icons::Icon::Video),
+					"Camera",
+					Some(&current_camera),
+					egui::PopupCloseBehavior::CloseOnClickOutside,
+					|ui| {
 						ui.set_width(240.0);
-						ui.spacing_mut().item_spacing.y = 2.0;
 						if !cfg!(any(
 							target_os = "windows",
 							target_os = "macos",
@@ -3870,7 +3915,7 @@ impl MessagingUi {
 							));
 							return;
 						}
-						if voice_menu_radio_row(
+						if crate::context_menu::radio(
 							ui,
 							"System default",
 							None,
@@ -3883,27 +3928,32 @@ impl MessagingUi {
 						for (dev_id, name) in &self.voice_cameras {
 							let selected =
 								self.voice_camera_device.as_deref() == Some(dev_id.as_str());
-							if voice_menu_radio_row(ui, name, None, selected).clicked() {
+							if crate::context_menu::radio(ui, name, None, selected).clicked() {
 								self.voice_camera_device = Some(dev_id.clone());
 							}
 						}
-						design::card_divider(ui);
-						voice_menu_section_header(ui, "Frame Rate");
+						crate::context_menu::separator(ui);
+						crate::context_menu::section_header(ui, "Frame Rate");
 						for (rate, label) in [
 							(CameraFrameRate::Fps15, "15 FPS"),
 							(CameraFrameRate::Fps30, "30 FPS"),
 						] {
-							if voice_menu_radio_row(ui, label, None, self.voice_camera_rate == rate)
-								.clicked()
+							if crate::context_menu::radio(
+								ui,
+								label,
+								None,
+								self.voice_camera_rate == rate,
+							)
+							.clicked()
 							{
 								self.voice_camera_rate = rate;
 							}
 						}
-						design::card_divider(ui);
+						crate::context_menu::separator(ui);
 						ui.add_enabled_ui(!demo && !self.voice_camera_devices_loading, |ui| {
-							if voice_menu_action_row(
+							if crate::context_menu::action(
 								ui,
-								Some(crate::icons::Icon::Reload),
+								crate::context_menu::Leading::Icon(crate::icons::Icon::Reload),
 								"Refresh cameras",
 								false,
 							)
@@ -3912,11 +3962,12 @@ impl MessagingUi {
 								self.voice_refresh_cameras = true;
 							}
 						});
-					});
-				design::card_divider(ui);
-				if voice_menu_action_row(
+					},
+				);
+				crate::context_menu::separator(ui);
+				if crate::context_menu::action(
 					ui,
-					Some(crate::icons::Icon::Video),
+					crate::context_menu::Leading::Icon(crate::icons::Icon::Video),
 					"Preview Camera",
 					false,
 				)
@@ -3925,9 +3976,9 @@ impl MessagingUi {
 					self.open_camera_preview_modal(demo);
 					ui.close();
 				}
-				if voice_menu_action_row(
+				if crate::context_menu::action(
 					ui,
-					Some(crate::icons::Icon::Gear),
+					crate::context_menu::Leading::Icon(crate::icons::Icon::Gear),
 					"Video Settings",
 					false,
 				)
@@ -4154,6 +4205,7 @@ impl MessagingUi {
 	fn show_voice_message_previews(&mut self, ui: &mut egui::Ui, rect: egui::Rect, bottom: f32) {
 		let colors = design::palette(ui);
 		let width = 300.0_f32.min((rect.width() - 2.0 * STAGE_MARGIN).max(160.0));
+		let inner_w = (width - 24.0).max(120.0);
 		let preview_rect = egui::Rect::from_min_max(
 			egui::pos2(
 				rect.right() - STAGE_MARGIN - width,
@@ -4170,37 +4222,64 @@ impl MessagingUi {
 				.layout(egui::Layout::bottom_up(egui::Align::Max)),
 		);
 		child.spacing_mut().item_spacing.y = 6.0;
+		let author_font = egui::FontId::new(12.5, design::semibold_family(ui.ctx()));
+		let body_font = egui::FontId::proportional(12.5);
 		let mut open_chat = false;
 		for item in self.voice_message_previews.items.iter().rev() {
-			let card = egui::Frame::new()
-				.fill(TILE_FILL.gamma_multiply(0.95))
-				.stroke(egui::Stroke::new(1.0, design::hairline_color(true)))
-				.corner_radius(10)
-				.inner_margin(egui::Margin::symmetric(12, 8))
-				.show(&mut child, |ui| {
-					ui.set_width((width - 24.0).max(120.0));
-					ui.vertical(|ui| {
-						ui.spacing_mut().item_spacing.y = 2.0;
-						ui.add(
-							egui::Label::new(
-								design::semibold(ui, &item.author, 12.5).color(colors.accent),
-							)
-							.truncate()
-							.selectable(false),
-						);
-						ui.add(
-							egui::Label::new(
-								RichText::new(&item.text).size(12.5).color(STAGE_TEXT),
-							)
-							.truncate()
-							.selectable(false),
-						);
-					});
-				});
-			let response = card
-				.response
-				.interact(egui::Sense::click())
-				.on_hover_cursor(egui::CursorIcon::PointingHand);
+			let mut author_job = egui::text::LayoutJob::simple_singleline(
+				item.author.clone(),
+				author_font.clone(),
+				colors.accent,
+			);
+			author_job.wrap.max_width = inner_w;
+			author_job.wrap.max_rows = 1;
+			author_job.wrap.break_anywhere = true;
+			let author_galley = child.painter().layout_job(author_job);
+
+			let mut body_job = egui::text::LayoutJob::simple_singleline(
+				item.text.clone(),
+				body_font.clone(),
+				STAGE_TEXT,
+			);
+			body_job.wrap.max_width = inner_w;
+			body_job.wrap.max_rows = 1;
+			body_job.wrap.break_anywhere = true;
+			let body_galley = child.painter().layout_job(body_job);
+
+			let card_height = 16.0 + author_galley.size().y + 2.0 + body_galley.size().y;
+			let (card_rect, response) =
+				child.allocate_exact_size(egui::vec2(width, card_height), egui::Sense::click());
+			let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+			response.widget_info(|| {
+				egui::WidgetInfo::labeled(
+					egui::Role::Button,
+					true,
+					format!("{}: {}", item.author, item.text),
+				)
+			});
+			let fill = if response.hovered() {
+				design::mix(TILE_FILL, egui::Color32::WHITE, 0.06).gamma_multiply(0.96)
+			} else {
+				TILE_FILL.gamma_multiply(0.94)
+			};
+			child.painter().rect(
+				card_rect,
+				10.0,
+				fill,
+				egui::Stroke::new(1.0, design::hairline_color(true)),
+				egui::StrokeKind::Inside,
+			);
+			let text_left = card_rect.left() + 12.0;
+			let author_top = card_rect.top() + 8.0;
+			let body_top = author_top + author_galley.size().y + 2.0;
+			child.painter().galley(
+				egui::pos2(text_left, author_top),
+				author_galley,
+				colors.accent,
+			);
+			child
+				.painter()
+				.galley(egui::pos2(text_left, body_top), body_galley, STAGE_TEXT);
 			if response.clicked() {
 				open_chat = true;
 			}
@@ -4916,9 +4995,9 @@ impl MessagingUi {
 						ui.set_width(220.0);
 						ui.spacing_mut().item_spacing.y = 2.0;
 						if can_invite {
-							if voice_menu_action_row(
+							if crate::context_menu::action(
 								ui,
-								Some(crate::icons::Icon::AddPeople),
+								crate::context_menu::Leading::Icon(crate::icons::Icon::AddPeople),
 								"Invite to Voice",
 								false,
 							)
@@ -4929,10 +5008,12 @@ impl MessagingUi {
 								}
 								ui.close();
 							}
-							design::card_divider(ui);
+							crate::context_menu::separator(ui);
 						}
 						let grid_view = self.voice_focus.is_none();
-						if voice_menu_checkbox_row(ui, "Grid View", grid_view).clicked() {
+						if crate::context_menu::checkbox(ui, "Grid View", grid_view, false)
+							.clicked()
+						{
 							if grid_view {
 								let entries = stage_participants(state, channel);
 								let focus = self
@@ -4950,10 +5031,11 @@ impl MessagingUi {
 								self.voice_focus = None;
 							}
 						}
-						if voice_menu_checkbox_row(
+						if crate::context_menu::checkbox(
 							ui,
 							"Show My Own Camera",
 							!self.voice_hide_own_camera,
+							false,
 						)
 						.clicked()
 						{
@@ -4967,20 +5049,22 @@ impl MessagingUi {
 								ui.close();
 							}
 						}
-						if voice_menu_checkbox_row(
+						if crate::context_menu::checkbox(
 							ui,
 							"Show Non-Video Participants",
 							!self.voice_hide_non_video_participants,
+							false,
 						)
 						.clicked()
 						{
 							self.voice_hide_non_video_participants =
 								!self.voice_hide_non_video_participants;
 						}
-						if voice_menu_checkbox_row(
+						if crate::context_menu::checkbox(
 							ui,
 							"Show New Message Previews",
 							self.voice_show_new_message_previews,
+							false,
 						)
 						.clicked()
 						{
@@ -4989,13 +5073,15 @@ impl MessagingUi {
 						}
 						if !chevrons {
 							ui.add_enabled_ui(voice_toggles, |ui| {
-								if voice_menu_checkbox_row(ui, "Deafen", deafened).clicked() {
+								if crate::context_menu::checkbox(ui, "Deafen", deafened, false)
+									.clicked()
+								{
 									deafen_clicked = true;
 								}
 							});
 						}
 						if is_stage && stage_pill_width == 0.0 {
-							design::card_divider(ui);
+							crate::context_menu::separator(ui);
 							let stage_label = if !own_suppressed {
 								"Move to Audience"
 							} else if own_requesting {
@@ -5003,7 +5089,14 @@ impl MessagingUi {
 							} else {
 								"Request to Speak"
 							};
-							if voice_menu_action_row(ui, None, stage_label, false).clicked() {
+							if crate::context_menu::action(
+								ui,
+								crate::context_menu::Leading::None,
+								stage_label,
+								false,
+							)
+							.clicked()
+							{
 								stage_command = if !own_suppressed {
 									state.stage_move_to_audience(channel)
 								} else {
@@ -5012,10 +5105,10 @@ impl MessagingUi {
 								ui.close();
 							}
 						}
-						design::card_divider(ui);
-						if voice_menu_action_row(
+						crate::context_menu::separator(ui);
+						if crate::context_menu::action(
 							ui,
-							Some(crate::icons::Icon::Gear),
+							crate::context_menu::Leading::Icon(crate::icons::Icon::Gear),
 							"Voice & Video Settings",
 							false,
 						)
@@ -5283,7 +5376,7 @@ impl MessagingUi {
 				.default_size(height)
 				.size_range(180.0..=maximum)
 				.show_separator_line(false)
-				.frame(egui::Frame::new().fill(STAGE_FILL))
+				.frame(egui::Frame::new().fill(stage_fill(ui, self.voice_focus.is_some())))
 				.show(ui, |ui| {
 					let rect = ui.max_rect();
 					// The children below do not grow this Ui; claim the whole panel so its
@@ -6395,6 +6488,18 @@ fn card_action(
 /// Discord's call stage is black in every appearance; pills and tiles sit on it in fixed greys.
 const STAGE_FILL: egui::Color32 = egui::Color32::from_rgb(0x0d, 0x0e, 0x12);
 const TILE_FILL: egui::Color32 = egui::Color32::from_rgb(0x1d, 0x1f, 0x25);
+
+fn stage_fill(ui: &egui::Ui, opaque: bool) -> egui::Color32 {
+	if opaque || !design::layered_sections(ui) {
+		return STAGE_FILL;
+	}
+	if design::effective_dark(ui.visuals().dark_mode) {
+		egui::Color32::TRANSPARENT
+	} else {
+		let [r, g, b, _] = STAGE_FILL.to_srgba_unmultiplied();
+		egui::Color32::from_rgba_unmultiplied(r, g, b, design::chat_alpha(ui).max(140))
+	}
+}
 const PILL_FILL: egui::Color32 = egui::Color32::from_rgb(0x18, 0x1a, 0x20);
 const STAGE_TEXT: egui::Color32 = egui::Color32::from_rgb(0xdb, 0xde, 0xe1);
 const STAGE_MUTED: egui::Color32 = egui::Color32::from_rgb(0x9a, 0x9b, 0xa1);
@@ -6726,8 +6831,11 @@ fn call_failure(ui: &mut egui::Ui, error: Option<&str>, color: egui::Color32) {
 			)
 			.clicked()
 			{
-				ui.ctx()
-					.copy_text(format!("Rustcord call failed\nReason: {error}"));
+				design::copy_text(
+					ui.ctx(),
+					format!("Rustcord call failed\nReason: {error}"),
+					"Copied failure reason",
+				);
 			}
 			ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
 				ui.add(
@@ -7482,121 +7590,6 @@ fn input_profile_label(profile: InputProfile) -> &'static str {
 	}
 }
 
-fn voice_menu_section_header(ui: &mut egui::Ui, title: &str) {
-	let colors = design::palette(ui);
-	ui.add_space(2.0);
-	ui.horizontal(|ui| {
-		ui.add_space(8.0);
-		ui.label(design::semibold(ui, title, 12.0).color(colors.muted));
-	});
-}
-
-fn voice_menu_row(
-	ui: &mut egui::Ui,
-	icon: Option<crate::icons::Icon>,
-	title: &str,
-	subtitle: Option<&str>,
-	text_color: egui::Color32,
-	trailing_width: f32,
-	paint_trailing: impl FnOnce(&egui::Ui, egui::Rect, &design::Palette),
-) -> egui::Response {
-	let colors = design::palette(ui);
-	let enabled = ui.is_enabled();
-	let height = if subtitle.is_some() { 42.0 } else { 32.0 };
-	let width = ui.available_width().max(120.0);
-	let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
-	if enabled && (response.hovered() || response.has_focus()) {
-		ui.painter().rect_filled(rect, 6.0, colors.hover);
-	}
-	if response.has_focus() {
-		design::paint_focus_ring(ui, rect, 6);
-	}
-	let fg = if enabled {
-		text_color
-	} else {
-		text_color.gamma_multiply(0.5)
-	};
-	if let Some(icon) = icon {
-		let icon_rect = egui::Rect::from_center_size(
-			egui::pos2(rect.left() + 16.0, rect.center().y),
-			egui::Vec2::splat(16.0),
-		);
-		crate::icons::paint(ui.painter(), icon, icon_rect, fg);
-	}
-	let text_left = rect.left() + if icon.is_some() { 34.0 } else { 8.0 };
-	let text_right = rect.right()
-		- if trailing_width > 0.0 {
-			trailing_width + 14.0
-		} else {
-			8.0
-		};
-	let max_w = (text_right - text_left).max(40.0);
-	let mut title_job = egui::text::LayoutJob::simple_singleline(
-		title.to_owned(),
-		egui::FontId::new(13.5, design::medium_family(ui.ctx())),
-		fg,
-	);
-	title_job.wrap.max_width = max_w;
-	title_job.wrap.max_rows = 1;
-	title_job.wrap.break_anywhere = true;
-	let title_galley = ui.painter().layout_job(title_job);
-	if let Some(sub) = subtitle {
-		let mut sub_job = egui::text::LayoutJob::simple_singleline(
-			sub.to_owned(),
-			egui::FontId::proportional(11.5),
-			if enabled {
-				colors.muted
-			} else {
-				colors.muted.gamma_multiply(0.5)
-			},
-		);
-		sub_job.wrap.max_width = max_w;
-		sub_job.wrap.max_rows = 1;
-		sub_job.wrap.break_anywhere = true;
-		let sub_galley = ui.painter().layout_job(sub_job);
-		let total_h = title_galley.size().y + sub_galley.size().y + 1.0;
-		let top = rect.center().y - total_h * 0.5;
-		let sub_top = top + title_galley.size().y + 1.0;
-		ui.painter()
-			.galley(egui::pos2(text_left, top), title_galley, fg);
-		ui.painter()
-			.galley(egui::pos2(text_left, sub_top), sub_galley, colors.muted);
-	} else {
-		let top = rect.center().y - title_galley.size().y * 0.5;
-		ui.painter()
-			.galley(egui::pos2(text_left, top), title_galley, fg);
-	}
-	if trailing_width > 0.0 {
-		let trailing_rect = egui::Rect::from_center_size(
-			egui::pos2(rect.right() - 8.0 - trailing_width * 0.5, rect.center().y),
-			egui::Vec2::splat(trailing_width),
-		);
-		paint_trailing(ui, trailing_rect, &colors);
-	}
-	if enabled {
-		response.on_hover_cursor(egui::CursorIcon::PointingHand)
-	} else {
-		response
-	}
-}
-
-fn voice_menu_action_row(
-	ui: &mut egui::Ui,
-	icon: Option<crate::icons::Icon>,
-	label: &str,
-	danger: bool,
-) -> egui::Response {
-	let colors = design::palette(ui);
-	let color = if danger {
-		colors.danger
-	} else {
-		colors.text_strong
-	};
-	let response = voice_menu_row(ui, icon, label, None, color, 0.0, |_, _, _| {});
-	response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-	response
-}
-
 fn voice_dialog_checkbox(ui: &mut egui::Ui, label: &str, checked: &mut bool) -> egui::Response {
 	let colors = design::palette(ui);
 	let font = egui::FontId::new(13.5, design::medium_family(ui.ctx()));
@@ -7636,81 +7629,6 @@ fn voice_dialog_checkbox(ui: &mut egui::Ui, label: &str, checked: &mut bool) -> 
 		egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *checked, label)
 	});
 	response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn voice_menu_checkbox_row(ui: &mut egui::Ui, label: &str, checked: bool) -> egui::Response {
-	let colors = design::palette(ui);
-	let response = voice_menu_row(
-		ui,
-		None,
-		label,
-		None,
-		colors.text_strong,
-		18.0,
-		|ui, rect, c| crate::context_menu::paint_checkbox_box(ui, rect, c, checked),
-	);
-	response.widget_info(|| {
-		egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), checked, label)
-	});
-	response
-}
-
-fn voice_menu_radio_row(
-	ui: &mut egui::Ui,
-	label: &str,
-	subtitle: Option<&str>,
-	selected: bool,
-) -> egui::Response {
-	let colors = design::palette(ui);
-	let response = voice_menu_row(
-		ui,
-		None,
-		label,
-		subtitle,
-		colors.text_strong,
-		18.0,
-		|ui, rect, c| {
-			let center = rect.center();
-			let radius = rect.width() * 0.5;
-			if selected {
-				ui.painter().circle_filled(center, radius, c.accent);
-				ui.painter().circle_filled(center, 3.5, c.accent_text);
-			} else {
-				ui.painter()
-					.circle_stroke(center, radius - 0.75, egui::Stroke::new(1.5, c.muted));
-			}
-		},
-	);
-	response.widget_info(|| {
-		egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, label)
-	});
-	response
-}
-
-fn voice_menu_submenu_row(
-	ui: &mut egui::Ui,
-	title: &str,
-	subtitle: Option<&str>,
-) -> egui::Response {
-	let colors = design::palette(ui);
-	let response = voice_menu_row(
-		ui,
-		None,
-		title,
-		subtitle,
-		colors.text_strong,
-		14.0,
-		|ui, rect, c| {
-			crate::icons::paint(
-				ui.painter(),
-				crate::icons::Icon::ChevronRight,
-				rect,
-				c.muted,
-			);
-		},
-	);
-	response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), title));
-	response
 }
 
 fn voice_input_level_meter(
@@ -10163,6 +10081,77 @@ mod tests {
 
 		previews.update(&state, channel, true, 9.0);
 		assert!(previews.items.is_empty());
+
+		let empty = State::default();
+		let mut loading_state = State {
+			selected: Some(channel),
+			history_pending: true,
+			..empty
+		};
+		let mut async_previews = MessagePreviews::default();
+		async_previews.update(&loading_state, channel, true, 1.0);
+		assert!(async_previews.items.is_empty());
+
+		loading_state
+			.timeline
+			.insert(make_message(20, 2, "old message"), false, false)
+			.unwrap();
+		loading_state.history_pending = false;
+		async_previews.update(&loading_state, channel, true, 2.0);
+		assert!(async_previews.items.is_empty());
+
+		loading_state
+			.timeline
+			.insert(make_message(21, 2, "live message"), false, false)
+			.unwrap();
+		async_previews.update(&loading_state, channel, true, 3.0);
+		assert_eq!(async_previews.items.len(), 1);
+		assert_eq!(async_previews.items[0].text, "live message");
+
+		let mut messaging = MessagingUi {
+			voice_message_previews: async_previews,
+			..Default::default()
+		};
+		let ctx = egui::Context::default();
+		let mut card_rects = Vec::new();
+		let mut collect = |shape: &egui::Shape| {
+			fn walk(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+				match shape {
+					egui::Shape::Vec(items) => {
+						for item in items {
+							walk(item, out);
+						}
+					}
+					egui::Shape::Rect(rect) if (rect.rect.width() - 300.0).abs() < 1.0 => {
+						out.push(rect.rect);
+					}
+					_ => {}
+				}
+			}
+			walk(shape, &mut card_rects);
+		};
+		let mut output = ctx.run_ui(
+			egui::RawInput {
+				screen_rect: Some(egui::Rect::from_min_size(
+					egui::Pos2::ZERO,
+					egui::vec2(800.0, 500.0),
+				)),
+				..Default::default()
+			},
+			|ui| {
+				messaging.show_voice_message_previews(ui, ui.max_rect(), 80.0);
+			},
+		);
+		for clipped in &output.shapes {
+			collect(&clipped.shape);
+		}
+		output.textures_delta.clear();
+		assert_eq!(card_rects.len(), 1);
+		assert!(
+			card_rects[0].height() < 100.0,
+			"preview card should stay compact, got height {}",
+			card_rects[0].height()
+		);
 	}
 
 	#[test]

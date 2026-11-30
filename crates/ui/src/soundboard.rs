@@ -45,7 +45,10 @@ impl SoundboardUi {
 		if !self.open {
 			return;
 		}
-		if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+		if !egui::Popup::is_any_open(ctx)
+			&& ctx.memory(|m| m.top_modal_layer()).is_none()
+			&& ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+		{
 			self.open = false;
 			return;
 		}

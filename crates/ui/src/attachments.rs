@@ -571,9 +571,53 @@ pub(crate) fn show_subset(
 						let response = audio.show(ui, message, attachment);
 						surface.keep(&response);
 						if attachment.is_voice_message() {
-							response.context_menu(|ui| {
-								download_button(ui, attachment, download, demo);
-								open_original(ui, attachment, opening);
+							crate::context_menu::style_popup(
+								egui::Popup::context_menu(&response),
+								ui.ctx(),
+							)
+							.show(|ui| {
+								design::fade_popout(ui);
+								ui.set_width(188.0);
+								ui.spacing_mut().item_spacing.y = 2.0;
+								let can_download = !demo && !download.busy();
+								if ui
+									.add_enabled_ui(can_download, |ui| {
+										crate::context_menu::action(
+											ui,
+											crate::context_menu::Leading::Icon(Icon::Download),
+											"attachments-download-button-download",
+											false,
+										)
+									})
+									.inner
+									.on_hover_text(crate::i18n::translate(
+										"attachments-download-button-choose-where-to-save-this-file-up-to-100-mib",
+									))
+									.on_disabled_hover_text(crate::i18n::translate_if_key(
+										if demo {
+											"attachments-download-button-downloads-are-disabled-for-synthetic-attachments"
+										} else {
+											"attachments-download-button-a-download-is-already-active"
+										},
+									))
+									.clicked()
+								{
+									download.request = Some(attachment.clone());
+									ui.close();
+								}
+								if let Some(target) =
+									attachment.media.url.as_deref().and_then(external_url)
+									&& crate::context_menu::action(
+										ui,
+										crate::context_menu::Leading::Icon(Icon::External),
+										"attachments-open-original-open-original",
+										false,
+									)
+									.clicked()
+								{
+									*opening = Some(target);
+									ui.close();
+								}
 							});
 						} else {
 							ui.horizontal_wrapped(|ui| {
@@ -734,46 +778,46 @@ fn media_menu(
 			.at_pointer_fixed();
 	}
 	let mut action = None;
-	popup.show(|ui| {
+	crate::context_menu::style_popup(popup, &response.ctx).show(|ui| {
 		design::fade_popout(ui);
+		ui.set_width(196.0);
+		ui.spacing_mut().item_spacing.y = 2.0;
 		let idle = !demo && !download.busy();
 		let actions = if video {
 			[
-				(
-					true,
-					crate::i18n::translate("attachments-media-menu-copy-video"),
-				),
+				(true, Icon::Copy, "attachments-media-menu-copy-video"),
 				(
 					false,
-					crate::i18n::translate("attachments-media-menu-save-video-as"),
+					Icon::Download,
+					"attachments-media-menu-save-video-as",
 				),
 			]
 		} else {
 			[
-				(
-					true,
-					crate::i18n::translate("attachments-media-menu-copy-image"),
-				),
+				(true, Icon::Copy, "attachments-media-menu-copy-image"),
 				(
 					false,
-					crate::i18n::translate("attachments-media-menu-save-image-as"),
+					Icon::Download,
+					"attachments-media-menu-save-image-as",
 				),
 			]
 		};
-		for (copy, label) in actions {
+		for (copy, icon, label) in actions {
 			if ui
-				.add_enabled(idle, egui::Button::new(label))
-				.on_disabled_hover_text(crate::i18n::translate_if_key(
-					&(if demo {
-						crate::i18n::translate(
-							"attachments-media-menu-unavailable-for-synthetic-attachments",
-						)
-					} else {
-						crate::i18n::translate(
-							"attachments-media-menu-a-media-transfer-is-already-active",
-						)
-					}),
-				))
+				.add_enabled_ui(idle, |ui| {
+					crate::context_menu::action(
+						ui,
+						crate::context_menu::Leading::Icon(icon),
+						label,
+						false,
+					)
+				})
+				.inner
+				.on_disabled_hover_text(crate::i18n::translate(if demo {
+					"attachments-media-menu-unavailable-for-synthetic-attachments"
+				} else {
+					"attachments-media-menu-a-media-transfer-is-already-active"
+				}))
 				.clicked()
 			{
 				action = Some(copy);
@@ -782,20 +826,26 @@ fn media_menu(
 		}
 		if let Some(url) = url.and_then(external_url) {
 			if video
-				&& ui
-					.button(crate::i18n::translate(
-						"attachments-media-menu-open-original",
-					))
-					.clicked()
+				&& crate::context_menu::action(
+					ui,
+					crate::context_menu::Leading::Icon(Icon::External),
+					"attachments-media-menu-open-original",
+					false,
+				)
+				.clicked()
 			{
 				*opening = Some(url.clone());
 				ui.close();
 			}
-			if ui
-				.button(crate::i18n::translate("attachments-media-menu-copy-link"))
-				.clicked()
+			if crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(Icon::Link),
+				"attachments-media-menu-copy-link",
+				false,
+			)
+			.clicked()
 			{
-				ui.ctx().copy_text(url);
+				design::copy_text(ui.ctx(), url, "Copied media link");
 				ui.close();
 			}
 		}
@@ -942,17 +992,6 @@ fn toolbar_button(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response 
 		},
 	);
 	response.on_hover_text(label)
-}
-
-fn toolbar_menu_item(ui: &mut egui::Ui, icon: Icon, key: &str) -> egui::Response {
-	ui.add(
-		egui::Button::new((
-			icons::atom(icon, 18.0, Color32::from_gray(220)),
-			crate::i18n::translate(key),
-		))
-		.frame_when_inactive(false)
-		.min_size(egui::vec2(ui.available_width(), 32.0)),
-	)
 }
 
 fn quality_pill(ui: &egui::Ui, stage: Rect, quality: Quality) {
@@ -1528,60 +1567,78 @@ pub fn viewer(
 								Icon::More,
 								&crate::i18n::translate("attachments-viewer-more"),
 							);
-							egui::Popup::menu(&more).show(|ui| {
-								design::fade_popout(ui);
-								ui.set_min_width(200.0);
-								if let Some(target) = &link
-									&& toolbar_menu_item(
+							crate::context_menu::style_popup(egui::Popup::menu(&more), ui.ctx())
+								.show(|ui| {
+									design::fade_popout(ui);
+									ui.set_width(216.0);
+									ui.spacing_mut().item_spacing.y = 2.0;
+									if let Some(target) = &link
+										&& crate::context_menu::action(
+											ui,
+											crate::context_menu::Leading::Icon(Icon::Link),
+											"attachments-viewer-copy-media-link",
+											false,
+										)
+										.clicked()
+									{
+										design::copy_text(
+											ui.ctx(),
+											target.clone(),
+											"Copied media link",
+										);
+										ui.close();
+									}
+									crate::context_menu::submenu_with_options(
 										ui,
-										Icon::Link,
-										"attachments-viewer-copy-media-link",
-									)
-									.clicked()
-								{
-									ui.ctx().copy_text(target.clone());
-									ui.close();
-								}
-								ui.menu_button(
-									crate::i18n::translate("attachments-viewer-view-details"),
-									|ui| {
-										ui.set_min_width(200.0);
-										for (key, value) in [
-											("attachments-viewer-filename", &attachment.filename),
-											("attachments-viewer-size", &details),
-										] {
-											if value.is_empty() {
-												continue;
+										crate::context_menu::Leading::Icon(Icon::Help),
+										"attachments-viewer-view-details",
+										None,
+										egui::PopupCloseBehavior::CloseOnClickOutside,
+										|ui| {
+											ui.set_width(216.0);
+											let muted = design::palette(ui).muted;
+											for (key, value) in [
+												(
+													"attachments-viewer-filename",
+													&attachment.filename,
+												),
+												("attachments-viewer-size", &details),
+											] {
+												if value.is_empty() {
+													continue;
+												}
+												ui.add(
+													egui::Label::new(design::semibold(
+														ui,
+														crate::i18n::translate(key),
+														14.0,
+													))
+													.selectable(false),
+												);
+												ui.label(
+													RichText::new(value).size(13.0).color(muted),
+												);
+												ui.add_space(4.0);
 											}
-											ui.add(
-												egui::Label::new(design::semibold(
-													ui,
-													crate::i18n::translate(key),
-													14.0,
-												))
-												.selectable(false),
-											);
-											ui.label(
-												RichText::new(value)
-													.size(13.0)
-													.color(Color32::from_gray(170)),
-											);
-											ui.add_space(4.0);
-										}
-									},
-								);
-								if attachment.id != Id(0)
-									&& toolbar_menu_item(
-										ui,
-										Icon::Copy,
-										"attachments-viewer-copy-attachment-id",
-									)
-									.clicked()
-								{
-									ui.ctx().copy_text(attachment.id.to_string());
-									ui.close();
-								}
-							});
+										},
+									);
+									if attachment.id != Id(0)
+										&& crate::context_menu::action(
+											ui,
+											crate::context_menu::Leading::IdBadge,
+											"attachments-viewer-copy-attachment-id",
+											false,
+										)
+										.clicked()
+									{
+										design::copy_text(
+											ui.ctx(),
+											attachment.id.to_string(),
+											"Copied attachment ID",
+										);
+										ui.close();
+									}
+								});
 						},
 					);
 				},

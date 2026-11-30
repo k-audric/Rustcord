@@ -749,11 +749,15 @@ pub(super) fn discord_chat_link(input: &str) -> Option<ChatLink> {
 }
 
 fn copy_link(ui: &mut egui::Ui, url: &str) {
-	if ui
-		.button(crate::i18n::translate("attachments-media-menu-copy-link"))
-		.clicked()
+	if crate::context_menu::action(
+		ui,
+		crate::context_menu::Leading::Icon(crate::icons::Icon::Link),
+		"attachments-media-menu-copy-link",
+		false,
+	)
+	.clicked()
 	{
-		ui.ctx().copy_text(url.to_owned());
+		crate::design::copy_text(ui.ctx(), url.to_owned(), "Copied link");
 		ui.close();
 	}
 }
@@ -2350,8 +2354,13 @@ impl Formatted {
 									Some((&mut *render.surface, url)),
 								)
 								.on_hover_text(url);
-							response.context_menu(|ui| {
+							crate::context_menu::style_popup(
+								egui::Popup::context_menu(&response),
+								ui.ctx(),
+							)
+							.show(|ui| {
 								crate::design::fade_popout(ui);
+								ui.set_width(180.0);
 								copy_link(ui, url);
 							});
 							response
@@ -2964,10 +2973,12 @@ impl Formatted {
 				Action::Link(link) => {
 					let url = &self.links[*link];
 					let hit = hit.on_hover_text(url);
-					hit.context_menu(|ui| {
-						crate::design::fade_popout(ui);
-						copy_link(ui, url);
-					});
+					crate::context_menu::style_popup(egui::Popup::context_menu(&hit), ui.ctx())
+						.show(|ui| {
+							crate::design::fade_popout(ui);
+							ui.set_width(180.0);
+							copy_link(ui, url);
+						});
 					if hit.clicked() {
 						*render.opening = Some(url.clone());
 					}
@@ -3414,17 +3425,27 @@ impl Formatted {
 		}
 		let emoji = ui.data(|data| data.get_temp::<Option<String>>(menu).flatten());
 		if url.is_some() || emoji.is_some() {
-			egui::Popup::context_menu(&response).id(menu).show(|ui| {
+			crate::context_menu::style_popup(
+				egui::Popup::context_menu(&response).id(menu),
+				ui.ctx(),
+			)
+			.show(|ui| {
 				crate::design::fade_popout(ui);
+				ui.set_width(180.0);
+				ui.spacing_mut().item_spacing.y = 2.0;
 				if let Some(url) = url {
 					copy_link(ui, url);
 				}
 				if let Some(text) = emoji
-					&& ui
-						.button(crate::i18n::translate("markdown-show-emoji-copy-emoji"))
-						.clicked()
+					&& crate::context_menu::action(
+						ui,
+						crate::context_menu::Leading::Icon(crate::icons::Icon::Copy),
+						"markdown-show-emoji-copy-emoji",
+						false,
+					)
+					.clicked()
 				{
-					ui.ctx().copy_text(text);
+					crate::design::copy_text(ui.ctx(), text, "Copied emoji");
 					ui.close();
 				}
 			});

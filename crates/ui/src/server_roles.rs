@@ -642,51 +642,68 @@ impl RolesUi {
 						}
 						let menu =
 							boxed_icon(ui, icons::Icon::More, "server-roles-list-role-actions");
-						egui::Popup::menu(&menu).show(|ui| {
-							design::fade_popout(ui);
-							if ui
-								.button(crate::i18n::translate("server-roles-list-edit-role-2"))
+						crate::context_menu::style_popup(egui::Popup::menu(&menu), ui.ctx()).show(
+							|ui| {
+								design::fade_popout(ui);
+								ui.set_width(180.0);
+								ui.spacing_mut().item_spacing.y = 2.0;
+								if crate::context_menu::action(
+									ui,
+									crate::context_menu::Leading::Icon(icons::Icon::Pencil),
+									"server-roles-list-edit-role-2",
+									false,
+								)
 								.clicked()
-							{
-								self.switch(Some(role.id), guild);
-								ui.close();
-							}
-							if state.can_move_guild_role(guild, role.id, role.position + 1)
-								&& ui
-									.button(crate::i18n::translate("server-roles-list-move-up"))
-									.clicked()
-							{
-								action = Some(Action::Move {
-									id: role.id,
-									position: role.position + 1,
-								});
-								ui.close();
-							}
-							if state.can_move_guild_role(guild, role.id, role.position - 1)
-								&& ui
-									.button(crate::i18n::translate("server-roles-list-move-down"))
-									.clicked()
-							{
-								action = Some(Action::Move {
-									id: role.id,
-									position: role.position - 1,
-								});
-								ui.close();
-							}
-							if state.can_delete_guild_role(guild, role.id)
-								&& ui
-									.button(
-										RichText::new(crate::i18n::translate(
-											"server-roles-list-delete-role",
-										))
-										.color(colors.danger),
+								{
+									self.switch(Some(role.id), guild);
+									ui.close();
+								}
+								if state.can_move_guild_role(guild, role.id, role.position + 1)
+									&& crate::context_menu::action(
+										ui,
+										crate::context_menu::Leading::Icon(icons::Icon::ArrowUp),
+										"server-roles-list-move-up",
+										false,
 									)
 									.clicked()
-							{
-								self.delete = Some(role.id);
-								ui.close();
-							}
-						});
+								{
+									action = Some(Action::Move {
+										id: role.id,
+										position: role.position + 1,
+									});
+									ui.close();
+								}
+								if state.can_move_guild_role(guild, role.id, role.position - 1)
+									&& crate::context_menu::action(
+										ui,
+										crate::context_menu::Leading::Icon(icons::Icon::ArrowDown),
+										"server-roles-list-move-down",
+										false,
+									)
+									.clicked()
+								{
+									action = Some(Action::Move {
+										id: role.id,
+										position: role.position - 1,
+									});
+									ui.close();
+								}
+								if state.can_delete_guild_role(guild, role.id) {
+									crate::context_menu::separator(ui);
+									if crate::context_menu::action(
+										ui,
+										crate::context_menu::Leading::Icon(icons::Icon::Trash),
+										"server-roles-list-delete-role",
+										true,
+									)
+									.clicked()
+									{
+										self.delete = Some(role.id);
+										ui.close();
+									}
+								}
+							},
+						);
 					})
 					.response;
 				if let Some(source) = row.dnd_hover_payload::<DragRole>()
@@ -782,7 +799,6 @@ impl RolesUi {
 			return;
 		};
 		let role = draft.id;
-		let colors = design::palette(ui);
 		design::page_header(
 			ui,
 			&format!(
@@ -799,21 +815,23 @@ impl RolesUi {
 						28.0,
 						&crate::i18n::translate("server-roles-editor-role-actions"),
 					);
-					egui::Popup::menu(&button).show(|ui| {
-						design::fade_popout(ui);
-						if ui
-							.button(
-								RichText::new(crate::i18n::translate(
-									"server-roles-editor-delete-role",
-								))
-								.color(colors.danger),
+					crate::context_menu::style_popup(egui::Popup::menu(&button), ui.ctx()).show(
+						|ui| {
+							design::fade_popout(ui);
+							ui.set_width(180.0);
+							if crate::context_menu::action(
+								ui,
+								crate::context_menu::Leading::Icon(icons::Icon::Trash),
+								"server-roles-editor-delete-role",
+								true,
 							)
 							.clicked()
-						{
-							self.delete = Some(role);
-							ui.close();
-						}
-					});
+							{
+								self.delete = Some(role);
+								ui.close();
+							}
+						},
+					);
 				}
 				if state.server_admin.pending && !state.server_admin.saving {
 					design::header_status(ui, "server-roles-show-loading-roles");
