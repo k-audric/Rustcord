@@ -335,32 +335,6 @@ fn discovery(packet: &[u8], ssrc: u32) -> Result<(IpAddr, u16), &'static str> {
 	Ok((address, port))
 }
 
-/// Drop the control sender or abort this future to stop the socket, UDP, codecs and ephemeral keys.
-/// PCM queues must contain at most eight 20ms mono48k frames each. No audio device opens here.
-#[allow(clippy::too_many_arguments)] // Every media input of one call.
-pub async fn run(
-	credentials: VoiceConnection,
-	capture: Receiver<Frame>,
-	playback: SyncSender<crate::PlaybackFrame>,
-	controls: watch::Receiver<Controls>,
-	camera: Option<Receiver<crate::camera_video::Frame>>,
-	remote_video: Option<VideoSink>,
-	stream_audio: Option<Receiver<crate::PlaybackFrame>>,
-	emit: impl Fn(Status) -> Result<(), ()> + Send + 'static,
-) -> Result<(), &'static str> {
-	run_with_identity(
-		credentials,
-		capture,
-		playback,
-		controls,
-		camera,
-		remote_video,
-		stream_audio,
-		emit,
-		Identity::generate(),
-	)
-	.await
-}
 /// Run voice media using a call-scoped identity shared with active Go Live streams.
 #[allow(clippy::too_many_arguments)] // Every media input of one call plus its identity.
 pub async fn run_with_identity(

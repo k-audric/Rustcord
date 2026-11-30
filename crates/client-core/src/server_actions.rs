@@ -385,6 +385,7 @@ impl State {
 		}
 		None
 	}
+	#[cfg(test)]
 	pub fn create_server_invite(&mut self, guild: Id, channel: Id) -> Option<Command> {
 		self.create_server_invite_with_options(guild, channel, InviteOptions::default())
 	}

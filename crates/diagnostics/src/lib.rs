@@ -435,8 +435,7 @@ fn reparse(meta: &std::fs::Metadata) -> bool {
 	}
 }
 
-/// Applies a level chosen in Settings; it takes effect for the next record.
-pub fn set_level(level: Level) {
+fn set_level(level: Level) {
 	let sink = sink();
 	let previous = Level::from_code(sink.level.swap(level.code(), Ordering::Relaxed));
 	if previous != level {

@@ -220,12 +220,6 @@ impl Action {
 	}
 }
 
-/// Friendship-establishing writes can require a user-solved captcha; removals do not.
-pub fn establishes_friendship(action: &Action) -> bool {
-	matches!(action, Action::AddFriend { .. })
-		|| matches!(action, Action::ResolveFriend { accept: true, .. })
-		|| matches!(action, Action::ProfileFriend { friend: true, .. })
-}
 /// The challenge identity for a write that can require a user-solved captcha, if any.
 pub fn challenge_target(action: &Action) -> Option<crate::captcha::Target> {
 	match action {

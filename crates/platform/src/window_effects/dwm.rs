@@ -34,11 +34,6 @@ const TEMPORARY_DRAG: PCWSTR = w!("Rustcord.CustomCaption.TemporaryDragDepth");
 const TRANSPARENT_SURFACE_SUBCLASS_ID: usize = 1;
 const TRANSPARENT_SURFACE_PROP: PCWSTR = w!("Rustcord.TransparentSurface");
 
-pub(super) fn visual_styles() -> bool {
-	// SAFETY: IsAppThemed takes no arguments and only reads the process's theme state.
-	unsafe { windows::Win32::UI::Controls::IsAppThemed() }.as_bool()
-}
-
 // winit retains WS_SYSMENU even for undecorated windows and restores it on style changes.
 // With a full-client DWM frame this paints native buttons underneath our custom buttons.
 unsafe extern "system" fn custom_caption(

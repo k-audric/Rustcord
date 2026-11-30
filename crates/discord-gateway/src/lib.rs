@@ -1776,64 +1776,6 @@ pub async fn run(
 	)
 	.await
 }
-/// Voice controls are admitted only after READY and are never replayed after a disconnect.
-pub async fn run_with_voice(
-	secret: Arc<SessionSecret>,
-	initial_url: String,
-	subscriptions: watch::Receiver<Option<MemberSubscription>>,
-	controls: mpsc::Receiver<client_core::voice::Command>,
-	emit: impl Fn(Event) -> Result<(), Failure>,
-) -> Result<(), Failure> {
-	run_inner(
-		secret,
-		initial_url,
-		subscriptions,
-		controls,
-		None,
-		emit,
-		#[cfg(test)]
-		None,
-	)
-	.await
-}
-/// Publishes the latest bounded game activity and session presence after READY/RESUMED.
-/// The documented wire shape does not establish normal-user compatibility.
-#[allow(clippy::type_complexity)]
-pub async fn run_with_activity(
-	secret: Arc<SessionSecret>,
-	initial_url: String,
-	subscriptions: watch::Receiver<Option<MemberSubscription>>,
-	controls: mpsc::Receiver<client_core::voice::Command>,
-	activity: (
-		watch::Receiver<Option<discord_protocol::rpc::Activity>>,
-		watch::Receiver<model::OwnPresence>,
-		watch::Receiver<[Option<client_core::member_search::Request>; SLOTS]>,
-		watch::Receiver<Option<discord_protocol::spotify::Activity>>,
-		watch::Receiver<bool>,
-	),
-	observe: impl Fn(ActivityObservation) -> Result<(), Failure> + Sync,
-	emit: impl Fn(Event) -> Result<(), Failure>,
-) -> Result<(), Failure> {
-	run_inner(
-		secret,
-		initial_url,
-		subscriptions,
-		controls,
-		Some(ActivityInput {
-			receiver: activity.0,
-			own_presence: activity.1,
-			member_queries: activity.2,
-			spotify: activity.3,
-			afk: activity.4,
-			viewed_guild: watch::channel(None).1,
-			observe: &observe,
-		}),
-		emit,
-		#[cfg(test)]
-		None,
-	)
-	.await
-}
 /// Runs the gateway with immediate recovery of an established session. The notification
 /// stores one pending request and preserves RESUME; writes and voice joins are never replayed.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
