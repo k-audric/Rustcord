@@ -1214,7 +1214,8 @@ impl Voice {
 					ui.voice_push_to_talk,
 					ui.voice_ptt_active,
 				) || call.server_muted
-				|| deafened || (ui.voice_push_to_talk && !ui.voice_ptt_active)
+				|| call.deafened
+				|| (ui.voice_push_to_talk && !ui.voice_ptt_active)
 				|| ui.voice_ptm_active;
 			live.audio.set_controls(muted, deafened);
 			live.audio.set_processing(ui.voice_processing.effective());
@@ -1450,9 +1451,9 @@ impl Voice {
 			&& let Some(call) = &state.voice.active
 			&& matches!(call.phase, Phase::Connected | Phase::Waiting)
 			&& !call.deafened
-			&& !call.server_deafened
 		{
 			let controls = *live.controls.borrow();
+			let own_id = state.user.as_ref().map(|own| own.id.0);
 			ui.voice_speaking.extend(
 				live.speakers
 					.borrow()
@@ -1460,8 +1461,8 @@ impl Voice {
 					.copied()
 					.filter(|user| {
 						*user != 0
-							&& !(controls.muted
-								&& state.user.as_ref().is_some_and(|own| own.id.0 == *user))
+							&& (!call.server_deafened || own_id == Some(*user))
+							&& !(controls.muted && own_id == Some(*user))
 					})
 					.map(Id),
 			);

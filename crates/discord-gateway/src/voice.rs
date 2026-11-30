@@ -1423,7 +1423,7 @@ impl Calls {
 fn participant(state: &VoiceStateDto) -> Participant {
 	Participant {
 		user: state.user_id,
-		muted: state.self_mute || state.mute || state.suppress || state.self_deaf || state.deaf,
+		muted: state.self_mute || state.mute || state.suppress || state.self_deaf,
 		deafened: state.self_deaf || state.deaf,
 		server_muted: state.mute || state.suppress,
 		server_deafened: state.deaf,
@@ -2550,7 +2550,7 @@ mod tests {
 				events.lock().unwrap().push(event);
 				Ok(())
 			};
-			let mut guild: GuildDto = decode(br#"{"id":"10","voice_states":[{"channel_id":"20","user_id":"2","mute":true,"deaf":true}],"members":[{"user":{"id":"2","username":"Synthetic","avatar":"0123456789abcdef0123456789abcdef"},"nick":"Room member"}]}"#).unwrap();
+			let mut guild: GuildDto = decode(br#"{"id":"10","voice_states":[{"channel_id":"20","user_id":"2","mute":true,"deaf":true},{"channel_id":"20","user_id":"3","deaf":true},{"channel_id":"20","user_id":"4","self_deaf":true}],"members":[{"user":{"id":"2","username":"Synthetic","avatar":"0123456789abcdef0123456789abcdef"},"nick":"Room member"}]}"#).unwrap();
 			let Event::Voice(voice::Event::Snapshot { participants, .. }) =
 				calls.snapshot(&mut guild, false)
 			else {
@@ -2564,6 +2564,17 @@ mod tests {
 			assert!(
 				participants[0].participant.server_muted
 					&& participants[0].participant.server_deafened
+			);
+			assert!(
+				!participants[1].participant.muted && !participants[1].participant.server_muted
+			);
+			assert!(
+				participants[1].participant.deafened && participants[1].participant.server_deafened
+			);
+			assert!(participants[2].participant.muted && participants[2].participant.deafened);
+			assert!(
+				!participants[2].participant.server_muted
+					&& !participants[2].participant.server_deafened
 			);
 			assert!(calls.active.is_none());
 			let Frame::Text(join) = calls

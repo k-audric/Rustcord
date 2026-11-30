@@ -510,14 +510,16 @@ impl MessagingUi {
 		!inactive_recipient(state, channel, participant.user)
 			&& !self.voice_user_locally_muted(participant.user)
 			&& !participant.muted
-			&& !participant.deafened
 			&& !participant.server_muted
-			&& !participant.server_deafened
 			&& state.voice.active.as_ref().is_some_and(|call| {
 				call.channel == channel
 					&& matches!(call.phase, Phase::Connected | Phase::Waiting)
 					&& !call.deafened
-					&& !call.server_deafened
+					&& (!call.server_deafened
+						|| state
+							.user
+							.as_ref()
+							.is_some_and(|own| own.id == participant.user))
 			}) && self.voice_speaking.contains(&participant.user)
 	}
 
@@ -982,6 +984,7 @@ impl MessagingUi {
 						response
 					}
 				};
+				let shown = shown_participant(state, entry);
 				speaking_avatar(
 					&inner,
 					avatar
@@ -989,69 +992,104 @@ impl MessagingUi {
 						.with(("voice-row-speaking", entry.participant.user)),
 					&avatar,
 					name,
-					self.is_speaking(state, entry.channel, &entry.participant),
+					self.is_speaking(state, entry.channel, &shown),
 				);
 				let locally_muted = self.voice_user_locally_muted(entry.participant.user);
-				let shown = shown_participant(state, entry);
 				inner.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-					// Deafening implies muted; Discord shows only the headphones then.
-					if shown.deafened || shown.server_deafened {
+					ui.spacing_mut().item_spacing.x = 4.0;
+					let mut has_badges = false;
+					if entry.participant.streaming {
+						let (galley, live_width) = live_badge_layout(ui);
+						if ui.available_width() >= live_width {
+							paint_live_badge(ui, galley, live_width);
+							has_badges = true;
+						}
+					}
+					if shown.video && ui.available_width() >= VOICE_STATUS_ICON_SIZE {
+						status_icon(ui, crate::icons::Icon::Video, colors.muted, "Camera on");
+						has_badges = true;
+					}
+					if (shown.deafened || shown.server_deafened)
+						&& ui.available_width() >= VOICE_STATUS_ICON_SIZE
+					{
 						status_icon(
 							ui,
 							crate::icons::Icon::HeadphonesSlash,
-							colors.muted,
+							if shown.server_deafened {
+								colors.danger
+							} else {
+								colors.muted
+							},
 							if shown.server_deafened {
 								"voice-voice-participant-deafened-by-server"
 							} else {
 								"voice-voice-participant-deafened"
 							},
 						);
-					} else if shown.muted || shown.server_muted {
+						has_badges = true;
+					}
+					if (shown.muted || shown.server_muted)
+						&& ui.available_width() >= VOICE_STATUS_ICON_SIZE
+					{
 						status_icon(
 							ui,
 							crate::icons::Icon::MicrophoneSlash,
-							colors.muted,
+							if shown.server_muted {
+								colors.danger
+							} else {
+								colors.muted
+							},
 							if shown.server_muted {
 								"voice-voice-participant-muted-by-server"
 							} else {
 								"voice-voice-participant-microphone-muted"
 							},
 						);
+						has_badges = true;
 					}
-					if locally_muted {
+					if locally_muted && ui.available_width() >= VOICE_STATUS_ICON_SIZE {
 						status_icon(
 							ui,
 							crate::icons::Icon::Speaker,
 							colors.danger,
 							"voice-voice-participant-muted-for-you-on-this-device",
 						);
+						has_badges = true;
 					}
-					if entry.participant.streaming {
-						live_badge(ui);
+					if has_badges && ui.available_width() > 2.0 {
+						ui.add_space(2.0);
 					}
-					ui.allocate_ui_with_layout(
-						egui::vec2(ui.available_width(), 28.0),
-						egui::Layout::left_to_right(egui::Align::Center),
-						|ui| {
-							crate::name_styles::in_row(hovered, || {
-								crate::name_styles::label(
-									ui,
-									user.and_then(crate::name_styles::style),
-									name,
-									egui::TextStyle::Body.resolve(ui.style()),
-									None,
-									if hovered {
-										colors.hover
-									} else {
-										colors.sidebar
-									},
-									name_color,
-									egui::Sense::hover(),
-									false,
-								)
-							});
-						},
-					);
+					let name_width = ui.available_width().max(0.0);
+					if name_width >= 1.0 {
+						ui.allocate_ui_with_layout(
+							egui::vec2(name_width, 28.0),
+							egui::Layout::left_to_right(egui::Align::Center),
+							|ui| {
+								let mut clip = ui.clip_rect();
+								let bounds = ui.max_rect();
+								clip.min.x = clip.min.x.max(bounds.left());
+								clip.max.x = clip.max.x.min(bounds.right());
+								ui.set_clip_rect(clip);
+								crate::name_styles::in_row(hovered, || {
+									crate::name_styles::label(
+										ui,
+										user.and_then(crate::name_styles::style),
+										name,
+										egui::TextStyle::Body.resolve(ui.style()),
+										None,
+										if hovered {
+											colors.hover
+										} else {
+											colors.sidebar
+										},
+										name_color,
+										egui::Sense::hover(),
+										false,
+									)
+								});
+							},
+						);
+					}
 				});
 				self.voice_participant_menu(&row, state, entry);
 				if !channel_dragging && entry.participant.streaming {
@@ -2013,7 +2051,7 @@ impl MessagingUi {
 		);
 		if !compact {
 			let opacity = self.badge_opacity();
-			if let Some(name_rect) = name_badge(ui, content, "Your screen", None, opacity) {
+			if let Some(name_rect) = name_badge(ui, content, "Your screen", &[], opacity) {
 				let viewer_count = self.screen.viewer_count;
 				let count_text = viewer_count.to_string();
 				let font = egui::FontId::new(13.0, design::medium_family(ui.ctx()));
@@ -2197,7 +2235,7 @@ impl MessagingUi {
 				ui,
 				content,
 				&format!("{name}'s screen"),
-				None,
+				&[],
 				self.badge_opacity(),
 			);
 		}
@@ -2335,7 +2373,7 @@ impl MessagingUi {
 
 	fn watch_stream_button(&self, ui: &mut egui::Ui, rect: egui::Rect, name: &str, enabled: bool) {
 		let opacity = self.badge_opacity();
-		name_badge(ui, rect, &format!("{name}'s screen"), None, opacity);
+		name_badge(ui, rect, &format!("{name}'s screen"), &[], opacity);
 		let font = egui::FontId::new(14.0, design::medium_family(ui.ctx()));
 		let label = "Watch Stream";
 		let galley = ui
@@ -2468,7 +2506,8 @@ impl MessagingUi {
 		if let Some((id, image, mirror)) = video {
 			cover_image(ui, rect, id, image, mirror);
 		}
-		let speaking = self.is_speaking(state, entry.channel, &entry.participant);
+		let shown = shown_participant(state, entry);
+		let speaking = self.is_speaking(state, entry.channel, &shown);
 		let avatar_size = tile_avatar(size, frameless);
 		let ringing = inactive
 			&& state
@@ -2503,7 +2542,6 @@ impl MessagingUi {
 			design::avatar(&mut avatar_ui, name, avatar_size)
 		};
 		// Mute state reads as Discord's red ring plus the matching slashed glyph.
-		let shown = shown_participant(state, entry);
 		let silenced = if inactive {
 			None
 		} else if shown.deafened || shown.server_deafened {
@@ -2516,14 +2554,17 @@ impl MessagingUi {
 		} else {
 			None
 		};
+		let tile_speaking = speaking;
 		if let Some(icon) = silenced
 			&& video.is_none()
 		{
-			ui.painter().circle_stroke(
-				avatar.rect.center(),
-				avatar.rect.width() * 0.5 + 2.0,
-				egui::Stroke::new(2.0, colors.danger),
-			);
+			if !tile_speaking {
+				ui.painter().circle_stroke(
+					avatar.rect.center(),
+					avatar.rect.width() * 0.5 + 2.0,
+					egui::Stroke::new(2.0, colors.danger),
+				);
+			}
 			// The badge scales down with small avatars so it never hides the face.
 			let radius = (avatar_size * 0.2).clamp(7.0, 12.0);
 			let badge = avatar.rect.right_bottom() - egui::Vec2::splat(avatar_size * 0.14);
@@ -2537,7 +2578,6 @@ impl MessagingUi {
 				egui::Color32::WHITE,
 			);
 		}
-		let tile_speaking = silenced.is_none() && speaking;
 		if video.is_none() && frameless {
 			speaking_avatar(
 				ui,
@@ -2628,13 +2668,33 @@ impl MessagingUi {
 				STAGE_TEXT,
 			);
 		} else {
-			name_badge(
-				ui,
-				rect,
-				name,
-				silenced.filter(|_| video.is_some()),
-				self.badge_opacity(),
-			);
+			let mut badge_icons = Vec::new();
+			if video.is_some() && !inactive {
+				if self.voice_user_locally_muted(entry.participant.user) {
+					badge_icons.push((crate::icons::Icon::Speaker, colors.danger));
+				}
+				if shown.muted || shown.server_muted {
+					badge_icons.push((
+						crate::icons::Icon::MicrophoneSlash,
+						if shown.server_muted {
+							colors.danger
+						} else {
+							STAGE_MUTED
+						},
+					));
+				}
+				if shown.deafened || shown.server_deafened {
+					badge_icons.push((
+						crate::icons::Icon::HeadphonesSlash,
+						if shown.server_deafened {
+							colors.danger
+						} else {
+							STAGE_MUTED
+						},
+					));
+				}
+			}
+			name_badge(ui, rect, name, &badge_icons, self.badge_opacity());
 		}
 	}
 
@@ -2653,7 +2713,9 @@ impl MessagingUi {
 			if !self.voice_camera_status.is_empty() {
 				notices.push((self.voice_camera_status.into(), false));
 			}
-			if call.server_deafened {
+			if call.server_muted && call.server_deafened {
+				notices.push(("Muted and deafened by the server".into(), false));
+			} else if call.server_deafened {
 				notices.push(("Deafened by the server".into(), false));
 			} else if call.server_muted {
 				notices.push(("Muted by the server".into(), false));
@@ -4577,10 +4639,15 @@ impl MessagingUi {
 		};
 		let channel = call.channel;
 		let can_speak = state.can_speak(channel);
-		let active = if deafen {
-			self.voice_deafened
+		let server_enforced = if deafen {
+			call.server_deafened
 		} else {
-			self.voice_muted || self.voice_deafened || !can_speak
+			call.server_muted
+		};
+		let active = if deafen {
+			self.voice_deafened || call.server_deafened
+		} else {
+			self.voice_muted || self.voice_deafened || call.server_muted || !can_speak
 		};
 		// A momentary push-to-mute stays neutral unless mute/deafen is latched.
 		let ptm = !deafen && !active && self.voice_ptm_active;
@@ -4598,16 +4665,24 @@ impl MessagingUi {
 			})
 			.inner
 			.on_hover_text(crate::i18n::translate_if_key(
-				&(if enabled {
-					label.clone()
-				} else if !can_speak && !deafen {
-					crate::i18n::translate(
-						"voice-mute-toggle-speaking-is-unavailable-in-this-channel",
-					)
+				&(if !enabled {
+					if !can_speak && !deafen {
+						crate::i18n::translate(
+							"voice-mute-toggle-speaking-is-unavailable-in-this-channel",
+						)
+					} else {
+						crate::i18n::translate(
+							"voice-mute-toggle-controls-are-unavailable-in-this-build-or-preview",
+						)
+					}
+				} else if server_enforced {
+					crate::i18n::translate(if deafen {
+						"voice-voice-participant-deafened-by-server"
+					} else {
+						"voice-voice-participant-muted-by-server"
+					})
 				} else {
-					crate::i18n::translate(
-						"voice-mute-toggle-controls-are-unavailable-in-this-build-or-preview",
-					)
+					label.clone()
 				}),
 			));
 		if response.clicked() {
@@ -4637,8 +4712,9 @@ impl MessagingUi {
 			&& state.can_camera(channel)
 			&& matches!(phase, Phase::Connected | Phase::Waiting);
 		let can_speak = state.can_speak(channel);
+		let server_muted = call.server_muted;
 		let deafened = self.voice_deafened;
-		let muted = self.voice_muted || deafened || !can_speak;
+		let muted = self.voice_muted || deafened || server_muted || !can_speak;
 		let controls = self.controls_enabled(state);
 		let voice_toggles = controls || state.demo;
 		let focused = self.voice_focus.is_some();
@@ -4709,6 +4785,8 @@ impl MessagingUi {
 				if muted { "Unmute" } else { "Mute" },
 				if !can_speak {
 					"Speaking is unavailable in this channel."
+				} else if server_muted && !self.voice_muted && !deafened {
+					"Muted by server"
 				} else if muted {
 					"Turn on microphone"
 				} else {
@@ -6506,12 +6584,12 @@ fn cover_image(
 	);
 }
 
-/// Bottom-left translucent name plate, optionally with the mute glyph.
+/// Bottom-left translucent name plate, optionally with status glyphs.
 fn name_badge(
 	ui: &mut egui::Ui,
 	rect: egui::Rect,
 	name: &str,
-	icon: Option<crate::icons::Icon>,
+	icons: &[(crate::icons::Icon, egui::Color32)],
 	opacity: f32,
 ) -> Option<egui::Rect> {
 	if opacity <= 0.0 {
@@ -6520,7 +6598,11 @@ fn name_badge(
 	let mut painter = ui.painter().clone();
 	painter.multiply_opacity(opacity);
 	let font = egui::FontId::new(13.0, design::medium_family(ui.ctx()));
-	let icon_width = if icon.is_some() { 20.0 } else { 0.0 };
+	let icon_width = if icons.is_empty() {
+		0.0
+	} else {
+		icons.len() as f32 * 18.0 + 2.0
+	};
 	// One line, truncated with an ellipsis; the tile hover text carries the full name.
 	let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font, STAGE_TEXT);
 	job.wrap.max_width = (rect.width() * 0.6 - icon_width).max(20.0);
@@ -6543,16 +6625,20 @@ fn name_badge(
 		galley,
 		STAGE_TEXT,
 	);
-	if let Some(icon) = icon {
-		crate::icons::paint(
-			&painter,
-			icon,
-			egui::Rect::from_center_size(
-				egui::pos2(badge.right() - 14.0, badge.center().y),
-				egui::Vec2::splat(14.0),
-			),
-			design::palette(ui).danger,
-		);
+	if !icons.is_empty() {
+		let start_x = badge.right() - 8.0 - (icons.len() as f32 * 18.0 - 4.0);
+		let top = badge.center().y - 7.0;
+		for (index, &(icon, color)) in icons.iter().enumerate() {
+			crate::icons::paint(
+				&painter,
+				icon,
+				egui::Rect::from_min_size(
+					egui::pos2(start_x + index as f32 * 18.0, top),
+					egui::Vec2::splat(14.0),
+				),
+				color,
+			);
+		}
 	}
 	Some(badge)
 }
@@ -7151,10 +7237,11 @@ pub(super) fn shown_participant(state: &State, entry: &RosterEntry) -> Participa
 			.as_ref()
 			.is_some_and(|own| own.id == participant.user)
 	{
-		participant.deafened = call.deafened;
-		participant.muted = call.self_muted();
 		participant.server_muted |= call.server_muted;
 		participant.server_deafened |= call.server_deafened;
+		participant.deafened = call.deafened || participant.server_deafened;
+		participant.muted = call.self_muted() || participant.server_muted;
+		participant.video = call.camera;
 	}
 	participant
 }
@@ -7825,22 +7912,30 @@ fn elapsed_label(call: &client_core::voice::Call) -> Option<String> {
 	Some(format_elapsed_seconds(seconds))
 }
 
+const VOICE_STATUS_ICON_SIZE: f32 = 16.0;
+
 fn status_icon(ui: &mut egui::Ui, icon: crate::icons::Icon, color: egui::Color32, label: &str) {
 	let label = crate::i18n::translate_if_key(label);
-	let (rect, response) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-	crate::icons::paint(ui.painter(), icon, rect.shrink(1.0), color);
+	let (rect, response) = ui.allocate_exact_size(
+		egui::Vec2::splat(VOICE_STATUS_ICON_SIZE),
+		egui::Sense::hover(),
+	);
+	crate::icons::paint(ui.painter(), icon, rect, color);
 	response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
 	response.on_hover_text(label);
 }
 
-/// Discord's LIVE pill, sized for the channel list row rather than a stage tile.
-fn live_badge(ui: &mut egui::Ui) {
+fn live_badge_layout(ui: &egui::Ui) -> (std::sync::Arc<egui::Galley>, f32) {
 	let text = crate::i18n::translate("voice-live-badge-live");
 	let font_id = egui::FontId::new(9.0, design::medium_family(ui.ctx()));
 	let galley = ui
 		.painter()
 		.layout_no_wrap(text, font_id, egui::Color32::WHITE);
 	let width = (galley.size().x + 8.0).max(32.0);
+	(galley, width)
+}
+
+fn paint_live_badge(ui: &mut egui::Ui, galley: std::sync::Arc<egui::Galley>, width: f32) {
 	let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 16.0), egui::Sense::hover());
 	let colors = design::palette(ui);
 	let now = ui.input(|i| i.time);
@@ -7870,6 +7965,12 @@ fn live_badge(ui: &mut egui::Ui) {
 		)
 	});
 	response.on_hover_text(crate::i18n::translate("voice-live-badge-streaming"));
+}
+
+/// Discord's LIVE pill, sized for the channel list row rather than a stage tile.
+fn live_badge(ui: &mut egui::Ui) {
+	let (galley, width) = live_badge_layout(ui);
+	paint_live_badge(ui, galley, width);
 }
 
 /// Device discovery is underway; shown only as the select's contents, never as text.
@@ -10052,5 +10153,323 @@ mod tests {
 
 		previews.update(&state, channel, true, 9.0);
 		assert!(previews.items.is_empty());
+	}
+
+	#[test]
+	fn voice_participant_camera_and_status_badges_never_overlap() {
+		fn collect_shapes(
+			shape: &egui::Shape,
+			clip: egui::Rect,
+			texts: &mut Vec<(String, egui::Rect)>,
+			meshes: &mut Vec<(egui::Rect, egui::Color32)>,
+		) {
+			match shape {
+				egui::Shape::Text(text) => texts.push((
+					text.galley.job.text.clone(),
+					text.galley
+						.rect
+						.translate(text.pos.to_vec2())
+						.intersect(clip),
+				)),
+				egui::Shape::Mesh(mesh) => {
+					if let Some(first) = mesh.vertices.first() {
+						meshes.push((mesh.calc_bounds(), first.color));
+					}
+				}
+				egui::Shape::Vec(shapes) => shapes
+					.iter()
+					.for_each(|s| collect_shapes(s, clip, texts, meshes)),
+				_ => {}
+			}
+		}
+		let mut state = test_support::voice_demo_state();
+		state.voice.active.as_mut().unwrap().camera = true;
+		assert!(
+			shown_participant(&state, &state.voice.roster[0]).video,
+			"local call camera should appear in sidebar before gateway echo"
+		);
+
+		let ctx = egui::Context::default();
+		ctx.enable_accesskit();
+		crate::design::apply(&ctx);
+		let palette = crate::design::palette_for(&ctx);
+		let mut messaging = MessagingUi::default();
+
+		messaging.voice_speaking.push(Id(2));
+		{
+			let peer = &mut state.voice.roster[1].participant;
+			peer.muted = false;
+			peer.server_muted = false;
+			peer.deafened = true;
+			peer.server_deafened = true;
+		}
+		assert!(
+			messaging.is_speaking(&state, Id(25), &state.voice.roster[1].participant),
+			"server-deafened participant without mute can still speak"
+		);
+		{
+			let peer = &mut state.voice.roster[1].participant;
+			peer.muted = true;
+			peer.server_deafened = false;
+		}
+		assert!(
+			!messaging.is_speaking(&state, Id(25), &state.voice.roster[1].participant),
+			"self-deafened participant is also muted and not speaking"
+		);
+		messaging.voice_speaking.clear();
+
+		let render_badges = |messaging: &mut MessagingUi,
+		                     state: &State,
+		                     width: f32,
+		                     known_labels: &[&'static str]| {
+			let mut output: Option<egui::FullOutput> = None;
+			for _ in 0..2 {
+				let current = ctx.run_ui(
+					egui::RawInput {
+						screen_rect: Some(egui::Rect::from_min_size(
+							egui::Pos2::ZERO,
+							egui::vec2(width, 80.0),
+						)),
+						..Default::default()
+					},
+					|ui| {
+						ui.set_width(width);
+						messaging.voice_participant(ui, state, &state.voice.roster[1]);
+					},
+				);
+				if let Some(previous) = output.replace(current) {
+					previous.drop_without_applying_deltas();
+				}
+			}
+			let output = output.unwrap();
+			let mut badges: Vec<(&'static str, egui::Rect)> = Vec::new();
+			if let Some(update) = &output.platform_output.accesskit_update {
+				for (_, node) in &update.nodes {
+					let text = node.label().or_else(|| node.value());
+					if let Some(label) =
+						text.and_then(|t| known_labels.iter().copied().find(|k| *k == t))
+						&& let Some(bounds) = node.bounds()
+					{
+						badges.push((
+							label,
+							egui::Rect::from_min_max(
+								egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+								egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+							),
+						));
+					}
+				}
+			}
+			badges.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+			let mut text_rects = Vec::new();
+			let mut meshes = Vec::new();
+			for clipped in &output.shapes {
+				collect_shapes(
+					&clipped.shape,
+					clipped.clip_rect,
+					&mut text_rects,
+					&mut meshes,
+				);
+			}
+			output.drop_without_applying_deltas();
+			(badges, text_rects, meshes)
+		};
+
+		let known = [
+			"Muted for you on this device",
+			"Muted by server",
+			"Microphone muted",
+			"Deafened by server",
+			"Deafened",
+			"Camera on",
+			"Live",
+		];
+		struct BadgeCase<'a> {
+			name: &'static str,
+			muted: bool,
+			deafened: bool,
+			server_muted: bool,
+			server_deafened: bool,
+			video: bool,
+			streaming: bool,
+			local_mute: bool,
+			expected: &'a [(&'static str, Option<egui::Color32>)],
+		}
+		let mute_camera = [
+			("Microphone muted", Some(palette.muted)),
+			("Camera on", Some(palette.muted)),
+		];
+		let self_deafen_camera_stream = [
+			("Microphone muted", Some(palette.muted)),
+			("Deafened", Some(palette.muted)),
+			("Camera on", Some(palette.muted)),
+			("Live", None),
+		];
+		let server_deafen_only = [("Deafened by server", Some(palette.danger))];
+		let server_muted_self_deafen = [
+			("Muted by server", Some(palette.danger)),
+			("Deafened", Some(palette.muted)),
+		];
+		let server_deafen_self_muted = [
+			("Microphone muted", Some(palette.muted)),
+			("Deafened by server", Some(palette.danger)),
+		];
+		let all_badges = [
+			("Muted for you on this device", Some(palette.danger)),
+			("Muted by server", Some(palette.danger)),
+			("Deafened by server", Some(palette.danger)),
+			("Camera on", Some(palette.muted)),
+			("Live", None),
+		];
+		let cases = [
+			BadgeCase {
+				name: "mute + camera",
+				muted: true,
+				deafened: false,
+				server_muted: false,
+				server_deafened: false,
+				video: true,
+				streaming: false,
+				local_mute: false,
+				expected: &mute_camera,
+			},
+			BadgeCase {
+				name: "self-deafen + camera + stream",
+				muted: true,
+				deafened: true,
+				server_muted: false,
+				server_deafened: false,
+				video: true,
+				streaming: true,
+				local_mute: false,
+				expected: &self_deafen_camera_stream,
+			},
+			BadgeCase {
+				name: "server-deafen only",
+				muted: false,
+				deafened: true,
+				server_muted: false,
+				server_deafened: true,
+				video: false,
+				streaming: false,
+				local_mute: false,
+				expected: &server_deafen_only,
+			},
+			BadgeCase {
+				name: "server-muted + self-deafened",
+				muted: true,
+				deafened: true,
+				server_muted: true,
+				server_deafened: false,
+				video: false,
+				streaming: false,
+				local_mute: false,
+				expected: &server_muted_self_deafen,
+			},
+			BadgeCase {
+				name: "server-deafened + self-muted",
+				muted: true,
+				deafened: true,
+				server_muted: false,
+				server_deafened: true,
+				video: false,
+				streaming: false,
+				local_mute: false,
+				expected: &server_deafen_self_muted,
+			},
+			BadgeCase {
+				name: "local mute + server-muted + server-deafened + camera + stream",
+				muted: true,
+				deafened: true,
+				server_muted: true,
+				server_deafened: true,
+				video: true,
+				streaming: true,
+				local_mute: true,
+				expected: &all_badges,
+			},
+		];
+		let row_width = 240.0;
+		for case in cases {
+			let participant = &mut state.voice.roster[1].participant;
+			participant.muted = case.muted;
+			participant.deafened = case.deafened;
+			participant.server_muted = case.server_muted;
+			participant.server_deafened = case.server_deafened;
+			participant.video = case.video;
+			participant.streaming = case.streaming;
+			messaging.set_voice_user_locally_muted(Id(2), case.local_mute);
+			let name = case.name;
+
+			let (badges, text_rects, meshes) =
+				render_badges(&mut messaging, &state, row_width, &known);
+			let labels: Vec<_> = badges.iter().map(|(label, _)| *label).collect();
+			let expected_labels: Vec<_> = case.expected.iter().map(|(label, _)| *label).collect();
+			assert_eq!(labels, expected_labels, "{name}: {badges:?}");
+			for ((label, rect), (_, expected_color)) in badges.iter().zip(case.expected.iter()) {
+				if let Some(expected_color) = expected_color {
+					let painted_color = meshes
+						.iter()
+						.find(|(mesh_rect, _)| {
+							(mesh_rect.center() - rect.center()).length() < 2.0
+								&& mesh_rect.width() <= 24.0
+						})
+						.map(|(_, color)| *color)
+						.unwrap_or_else(|| panic!("{name}: missing icon mesh for {label}"));
+					assert_eq!(
+						painted_color, *expected_color,
+						"{name}: wrong color for {label}"
+					);
+				}
+			}
+			assert!(
+				badges.first().unwrap().1.left() >= 36.0,
+				"{name}: leftmost badge overlapped avatar: {badges:?}"
+			);
+			assert!(
+				badges.last().unwrap().1.right() <= row_width,
+				"{name}: rightmost badge overflowed row: {badges:?}"
+			);
+			for pair in badges.windows(2) {
+				assert!(
+					pair[0].1.right() < pair[1].1.left(),
+					"{name}: badges overlapped: {pair:?}"
+				);
+			}
+			let leftmost_badge = badges.first().unwrap().1.left();
+			let name_texts: Vec<_> = text_rects
+				.iter()
+				.filter(|(text, _)| text != "LIVE")
+				.collect();
+			assert!(!name_texts.is_empty(), "{name}: missing username text");
+			for (text, rect) in name_texts {
+				assert!(
+					rect.right() <= leftmost_badge + 0.5,
+					"{name}: text {text:?} ({rect:?}) overlapped badge at {leftmost_badge}"
+				);
+			}
+		}
+
+		let tight_width = 120.0;
+		let (badges, text_rects, _) = render_badges(&mut messaging, &state, tight_width, &known);
+		assert!(!badges.is_empty(), "tight row should keep trailing badges");
+		assert!(badges.first().unwrap().1.left() >= 36.0, "{badges:?}");
+		assert!(
+			badges.last().unwrap().1.right() <= tight_width,
+			"{badges:?}"
+		);
+		for pair in badges.windows(2) {
+			assert!(
+				pair[0].1.right() < pair[1].1.left(),
+				"tight badges overlapped: {pair:?}"
+			);
+		}
+		let leftmost_badge = badges.first().unwrap().1.left();
+		for (text, rect) in text_rects.iter().filter(|(text, _)| text != "LIVE") {
+			assert!(
+				rect.right() <= leftmost_badge + 0.5,
+				"tight text {text:?} ({rect:?}) overlapped badge at {leftmost_badge}"
+			);
+		}
 	}
 }
