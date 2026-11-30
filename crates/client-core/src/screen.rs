@@ -3,7 +3,6 @@ use crate::voice;
 use model::Id;
 
 pub const MAX_SOURCES: usize = 64;
-pub const MAX_SOURCE_NAME_BYTES: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceId {

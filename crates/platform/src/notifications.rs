@@ -198,9 +198,6 @@ impl Notifications {
 			image_path: None,
 		})
 	}
-	pub fn notify_message(&self, title: String, body: String, image_path: Option<String>) -> bool {
-		self.message(None, title, body, image_path)
-	}
 	pub fn notify_channel(
 		&self,
 		channel: model::Id,
@@ -698,10 +695,16 @@ mod tests {
 			notifications
 				.status
 				.store(encoded(1, Status::Ready), Ordering::Release);
-			assert!(notifications.notify_message("A sender".into(), "Hello there".into(), None));
+			assert!(notifications.notify_channel(
+				model::Id(1),
+				"A sender".into(),
+				"Hello there".into(),
+				None,
+			));
 			let alert = receive.try_recv().unwrap().alert.unwrap();
 			assert_eq!((&*alert.title, &*alert.body), ("A sender", "Hello there"));
-			assert!(!notifications.notify_message(
+			assert!(!notifications.notify_channel(
+				model::Id(1),
 				"x".repeat(TITLE_BYTES + 1),
 				"Message".into(),
 				None

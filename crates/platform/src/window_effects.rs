@@ -11,13 +11,6 @@ mod wayland;
 #[cfg(target_os = "linux")]
 mod x11;
 
-/// Whether Windows visual styles are on. With them off (the classic look) native windows are
-/// square, so Rustcord's window should not ask DWM for rounded corners either.
-#[cfg(target_os = "windows")]
-pub fn visual_styles() -> bool {
-	dwm::visual_styles()
-}
-
 /// Keeps the Win32 redirection surface zeroed (`RGBA = 0`) and opted into per-pixel alpha so
 /// DirectComposition visuals with transparent corners composite cleanly without white edges.
 #[cfg(target_os = "windows")]

@@ -219,7 +219,6 @@ fn copy_directory(source: &std::path::Path, destination: &std::path::Path) -> Re
 	}
 	Ok(())
 }
-#[allow(dead_code)]
 fn package_windows(root: &std::path::Path) -> Result<(), String> {
 	let nsis_candidates = [
 		PathBuf::from("makensis"),

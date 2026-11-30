@@ -198,6 +198,7 @@ impl State {
 				.any(|(at, _, deadline)| *at == channel && *deadline > now)
 	}
 	/// Earliest expiry of any indicator the conversation list shows, for one repaint.
+	#[cfg(test)]
 	pub fn direct_typing_deadline(&self, now: Instant) -> Option<Instant> {
 		self.typing
 			.direct

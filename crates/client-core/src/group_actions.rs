@@ -94,15 +94,6 @@ impl State {
 			.filter(|(id, seq, _)| *id == channel && *seq == request)
 			.map(|(_, _, success)| success)
 	}
-	pub fn clear_group_action_result(&mut self, channel: Id) {
-		if self
-			.group_actions
-			.status
-			.is_some_and(|(id, _)| id == channel)
-		{
-			self.group_actions.status = None;
-		}
-	}
 	pub fn is_group_dm(&self, channel: Id) -> bool {
 		self.channel(channel)
 			.is_some_and(|c| c.guild.is_none() && c.kind == 3)

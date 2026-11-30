@@ -379,7 +379,8 @@ fn status<T>(result: &Result<T, Failure>) -> Status {
 }
 
 impl DiscordApi {
-	pub async fn upload_message(
+	#[cfg(test)]
+	async fn upload_message(
 		&self,
 		command: Command,
 		source: Source,
