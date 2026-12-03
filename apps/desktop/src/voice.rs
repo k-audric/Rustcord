@@ -131,7 +131,8 @@ impl Pending {
 						token
 							.as_ref()
 							.is_none_or(|token| token.expose() != old.expose())
-							|| endpoint.as_ref() != Some(address)
+							|| endpoint.as_deref().filter(|value| !value.trim().is_empty())
+								!= Some(address.as_str())
 					})
 			}
 			_ => false,
@@ -757,7 +758,8 @@ impl Voice {
 				negotiation_revision,
 			} if *request == pending.request && *channel == pending.channel => {
 				pending.negotiation_revision = *negotiation_revision;
-				let Some(endpoint) = endpoint.take() else {
+				let Some(endpoint) = endpoint.take().filter(|value| !value.trim().is_empty())
+				else {
 					pending.server = None;
 					let _ = token.take();
 					return None;
@@ -3442,6 +3444,24 @@ mod tests {
 			token: Some(Secret::new("synthetic-token".into()).unwrap()),
 			endpoint: Some("synthetic.discord.media".into()),
 			negotiation_revision: Some(1),
+		});
+		assert!(manager.observe(&state, &mut server).is_none());
+		assert!(manager.pending.as_ref().unwrap().server.is_some());
+		let mut blank = Event::Voice(voice::Event::Server {
+			channel: Id(22),
+			request,
+			token: Some(Secret::new("synthetic-token".into()).unwrap()),
+			endpoint: Some("   ".into()),
+			negotiation_revision: Some(2),
+		});
+		assert!(manager.observe(&state, &mut blank).is_none());
+		assert!(manager.pending.as_ref().unwrap().server.is_none());
+		let mut server = Event::Voice(voice::Event::Server {
+			channel: Id(22),
+			request,
+			token: Some(Secret::new("synthetic-token".into()).unwrap()),
+			endpoint: Some("synthetic.discord.media".into()),
+			negotiation_revision: Some(3),
 		});
 		assert!(manager.observe(&state, &mut server).is_none());
 		assert!(manager.pending.as_ref().unwrap().server.is_some());

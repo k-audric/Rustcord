@@ -199,7 +199,10 @@ impl Watch {
 			}
 			screen::Event::Server { token, endpoint } => {
 				if let Some(pending) = &mut self.pending {
-					match (token.take(), endpoint.take()) {
+					match (
+						token.take(),
+						endpoint.take().filter(|value| !value.trim().is_empty()),
+					) {
 						(Some(token), Some(endpoint)) => pending.server = Some((token, endpoint)),
 						// A null endpoint means Discord is still allocating the stream server.
 						(_, None) => pending.server = None,
