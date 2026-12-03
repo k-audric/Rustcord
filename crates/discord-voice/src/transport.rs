@@ -57,20 +57,59 @@ fn negotiation_timeout(
 	}
 }
 
-fn endpoint(raw: &str) -> Result<String, &'static str> {
-	if raw.len() > 256
-		|| raw.contains('/')
-		|| raw.contains('@')
-		|| raw.contains('?')
-		|| raw.contains('#')
-	{
-		return Err("Invalid Discord voice endpoint");
+fn reject_endpoint(raw: &str, reason: &str, message: &'static str) -> &'static str {
+	if crate::diagnostics::enabled() {
+		let preview = &raw[..raw.floor_char_boundary(raw.len().min(128))];
+		eprintln!(
+			"[Rustcord voice] rejected_endpoint reason={reason} len={} raw=\"{}\"",
+			raw.len(),
+			preview.escape_debug()
+		);
 	}
-	let url = url::Url::parse(&format!("wss://{raw}/?v=8"))
-		.map_err(|_| "Invalid Discord voice endpoint")?;
-	let host = url.host_str().ok_or("Missing Discord voice host")?;
-	if !host.ends_with(".discord.media") || url.username() != "" || url.password().is_some() {
-		return Err("Voice endpoint is outside Discord media");
+	message
+}
+
+fn endpoint(raw: &str) -> Result<String, &'static str> {
+	if raw.len() > 256 {
+		return Err(reject_endpoint(
+			raw,
+			"too_long",
+			"Invalid Discord voice endpoint",
+		));
+	}
+	let trimmed = raw.trim();
+	let stripped = trimmed.strip_prefix("wss://").unwrap_or(trimmed);
+	let authority = stripped.strip_suffix('/').unwrap_or(stripped);
+	if authority.is_empty() {
+		return Err(reject_endpoint(
+			raw,
+			"empty",
+			"Invalid Discord voice endpoint",
+		));
+	}
+	if authority.contains(['/', '@', '?', '#']) {
+		return Err(reject_endpoint(
+			raw,
+			"unexpected_chars",
+			"Invalid Discord voice endpoint",
+		));
+	}
+	let url = url::Url::parse(&format!("wss://{authority}/?v=8"))
+		.map_err(|_| reject_endpoint(raw, "url_parse", "Invalid Discord voice endpoint"))?;
+	let host = url
+		.host_str()
+		.ok_or_else(|| reject_endpoint(raw, "missing_host", "Missing Discord voice host"))?;
+	if !host
+		.strip_suffix(".discord.media")
+		.is_some_and(|prefix| !prefix.is_empty())
+		|| !url.username().is_empty()
+		|| url.password().is_some()
+	{
+		return Err(reject_endpoint(
+			raw,
+			"outside_discord_media",
+			"Voice endpoint is outside Discord media",
+		));
 	}
 	Ok(url.into())
 }
@@ -2861,15 +2900,54 @@ mod tests {
 	}
 	#[test]
 	fn validated_endpoints_discovery_and_real_opus() {
-		assert!(endpoint("voice-1.discord.media:443").is_ok());
+		assert_eq!(
+			endpoint("voice-1.discord.media:443"),
+			Ok("wss://voice-1.discord.media/?v=8".into())
+		);
+		assert_eq!(
+			endpoint("c-ams20-20d36bc4.discord.media:2087"),
+			Ok("wss://c-ams20-20d36bc4.discord.media:2087/?v=8".into())
+		);
+		assert_eq!(
+			endpoint("wss://voice-1.discord.media:443"),
+			Ok("wss://voice-1.discord.media/?v=8".into())
+		);
+		assert_eq!(
+			endpoint("wss://voice-1.discord.media:2087/"),
+			Ok("wss://voice-1.discord.media:2087/?v=8".into())
+		);
+		assert_eq!(
+			endpoint(" voice-1.discord.media:443/ "),
+			Ok("wss://voice-1.discord.media/?v=8".into())
+		);
+		let overlong = format!("{}.discord.media", "a".repeat(250));
 		for bad in [
-			"127.0.0.1",
-			"voice.discord.media.evil.test",
+			"",
+			"   ",
+			"wss://",
+			"wss:///",
+			"ws://voice-1.discord.media:443",
+			"https://voice-1.discord.media:443",
 			"voice.discord.media/path",
+			"wss://voice.discord.media/path",
+			"voice.discord.media//",
 			"token@voice.discord.media",
 			"voice.discord.media?token=x",
+			"voice.discord.media#frag",
+			overlong.as_str(),
 		] {
-			assert!(endpoint(bad).is_err());
+			assert_eq!(endpoint(bad), Err("Invalid Discord voice endpoint"));
+		}
+		for outside in [
+			"127.0.0.1",
+			"voice.discord.media.evil.test",
+			".discord.media",
+			"discord.media",
+		] {
+			assert_eq!(
+				endpoint(outside),
+				Err("Voice endpoint is outside Discord media")
+			);
 		}
 		assert!(!public_ip("127.0.0.1".parse().unwrap()));
 		assert!(!public_ip("192.168.1.1".parse().unwrap()));

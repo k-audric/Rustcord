@@ -262,7 +262,8 @@ impl Screen {
 				let Some(pending) = &mut self.pending else {
 					return;
 				};
-				let Some(endpoint) = endpoint.take() else {
+				let Some(endpoint) = endpoint.take().filter(|value| !value.trim().is_empty())
+				else {
 					let _ = token.take();
 					self.fail("Discord screen-share server is unavailable");
 					return;
