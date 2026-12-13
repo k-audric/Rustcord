@@ -24,6 +24,7 @@ const MAX_METADATA: usize = 2 * 1024 * 1024;
 const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
 const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const LOG_RELEASES: usize = 30;
+const DISCOVERY_RELEASES: usize = 100;
 const LOG_NOTES: usize = 16 * 1024;
 const LOG_ITEMS: usize = 60;
 
@@ -699,7 +700,7 @@ fn select_release_with_asset(
 	current: &semver::Version,
 	resolve_asset: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<Package>, String> {
-	if releases.len() > 100 {
+	if releases.len() > DISCOVERY_RELEASES {
 		return Err("The release list exceeds its limit.".into());
 	}
 	let candidate = releases
@@ -766,23 +767,56 @@ fn select_release_with_asset(
 	}))
 }
 
+async fn collect_nightly<F, Fut>(mut fetch: F) -> Result<Vec<Release>, String>
+where
+	F: FnMut(String) -> Fut,
+	Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
+{
+	let mut releases = Vec::new();
+	let mut page = 1usize;
+	loop {
+		let endpoint = format!("{RELEASES}?per_page={LOG_RELEASES}&page={page}");
+		let mut parsed: Vec<Release> = serde_json::from_slice(&fetch(endpoint).await?)
+			.map_err(|_| "GitHub returned invalid release metadata.".to_owned())?;
+		parsed.truncate(DISCOVERY_RELEASES - releases.len());
+		let found = parsed.iter().any(|release| {
+			release_version(&release.tag_name)
+				.is_some_and(|version| on_channel(release, &version, true))
+		});
+		let short = parsed.len() < LOG_RELEASES;
+		releases.extend(parsed);
+		if found || short || releases.len() >= DISCOVERY_RELEASES {
+			return Ok(releases);
+		}
+		page += 1;
+	}
+}
+
 async fn check_release(
 	nightly: bool,
 	cancel: Arc<AtomicBool>,
 ) -> Result<(Option<Package>, Vec<ui::updates::LogEntry>), String> {
 	let client = client()?;
-	let endpoint = if nightly {
-		format!("{RELEASES}?per_page=100")
-	} else {
-		format!("{RELEASES}/latest")
-	};
-	let body = bounded_body(&client, &endpoint, MAX_METADATA, &cancel).await?;
 	let releases = if nightly {
-		serde_json::from_slice::<Vec<Release>>(&body)
+		let client = &client;
+		let flag = &cancel;
+		collect_nightly(|endpoint| async move {
+			bounded_body(client, &endpoint, MAX_METADATA, flag).await
+		})
+		.await?
 	} else {
-		serde_json::from_slice::<Release>(&body).map(|r| vec![r])
-	}
-	.map_err(|_| "GitHub returned invalid release metadata.".to_owned())?;
+		let body = bounded_body(
+			&client,
+			&format!("{RELEASES}/latest"),
+			MAX_METADATA,
+			&cancel,
+		)
+		.await?;
+		vec![
+			serde_json::from_slice::<Release>(&body)
+				.map_err(|_| "GitHub returned invalid release metadata.".to_owned())?,
+		]
+	};
 	let current = semver::Version::parse(env!("CARGO_PKG_VERSION"))
 		.map_err(|_| "This build has an invalid version.".to_owned())?;
 	let log = release_log(&releases, nightly, &current);
@@ -1201,5 +1235,88 @@ mod tests {
 			)
 			.is_err()
 		);
+	}
+
+	use std::sync::Mutex;
+
+	fn release_json(index: usize, nightly: bool) -> String {
+		let (tag, prerelease) = if nightly {
+			(format!("v1.0.0-nightly.{index}.1"), true)
+		} else {
+			(format!("v1.0.{index}-rc.1"), true)
+		};
+		format!(r#"{{"tag_name":"{tag}","draft":false,"prerelease":{prerelease},"assets":[]}}"#)
+	}
+
+	fn page_json(total: usize, nightly_at: Option<usize>, per_page: usize, page: usize) -> Vec<u8> {
+		let start = (page - 1) * per_page;
+		let content = (start..(start + per_page).min(total))
+			.map(|index| release_json(index, nightly_at == Some(index)))
+			.collect::<Vec<_>>()
+			.join(",");
+		format!("[{content}]").into_bytes()
+	}
+
+	async fn collect(
+		total: usize,
+		nightly_at: Option<usize>,
+	) -> (Vec<Release>, Vec<(usize, usize)>) {
+		let requests = Mutex::new(Vec::new());
+		let releases = collect_nightly(|endpoint| {
+			let requests = &requests;
+			async move {
+				let url = url::Url::parse(&endpoint).unwrap();
+				let params: std::collections::HashMap<_, _> =
+					url.query_pairs().into_owned().collect();
+				let per_page: usize = params["per_page"].parse().unwrap();
+				let page: usize = params["page"].parse().unwrap();
+				requests.lock().unwrap().push((per_page, page));
+				Ok(page_json(total, nightly_at, per_page, page))
+			}
+		})
+		.await
+		.unwrap();
+		let requests = requests.into_inner().unwrap();
+		(releases, requests)
+	}
+
+	#[tokio::test]
+	async fn nightly_candidate_on_second_page_is_not_missed() {
+		let (releases, requests) = collect(90, Some(30)).await;
+		assert_eq!(requests, [(30, 1), (30, 2)]);
+		assert_eq!(releases.len(), 60);
+		assert!(releases.iter().any(|release| {
+			release_version(&release.tag_name)
+				.is_some_and(|version| on_channel(release, &version, true))
+		}));
+	}
+
+	#[tokio::test]
+	async fn paging_stops_at_first_page_short_page_and_discovery_cap() {
+		let (releases, requests) = collect(90, Some(0)).await;
+		assert_eq!(requests, [(30, 1)]);
+		assert_eq!(releases.len(), 30);
+
+		let (releases, requests) = collect(35, None).await;
+		assert_eq!(requests, [(30, 1), (30, 2)]);
+		assert_eq!(releases.len(), 35);
+		assert!(matches!(
+			select_release(releases, true, &semver::Version::parse("0.1.0").unwrap()),
+			Err(error) if error == "No published release is available on this channel yet."
+		));
+
+		let (releases, requests) = collect(150, None).await;
+		assert_eq!(requests, [(30, 1), (30, 2), (30, 3), (30, 4)]);
+		assert_eq!(releases.len(), DISCOVERY_RELEASES);
+	}
+
+	#[tokio::test]
+	async fn nightly_in_last_discovery_page_is_found_without_duplicates() {
+		let (releases, requests) = collect(150, Some(95)).await;
+		assert_eq!(requests, [(30, 1), (30, 2), (30, 3), (30, 4)]);
+		assert_eq!(releases.len(), DISCOVERY_RELEASES);
+		assert_eq!(releases[95].tag_name, "v1.0.0-nightly.95.1");
+		let tags: std::collections::HashSet<_> = releases.iter().map(|r| &r.tag_name).collect();
+		assert_eq!(tags.len(), releases.len());
 	}
 }
