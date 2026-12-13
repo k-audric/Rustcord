@@ -582,7 +582,7 @@ Join/leave feedback retains at most 64 remote user IDs (512 bytes plus fixed fla
 for the one live call, with no allocation or persisted membership history.
 
 Explicit media clipboard copies (September 13) reuse the bounded attachment
-download worker. One original video, at most 100 MiB, remains in a randomized
+download worker. One original video, at most 1 GiB, remains in a randomized
 `rustcord-clipboard-*` OS temporary directory while its file clipboard entry is
 usable. The next media copy, logout, or normal exit releases it; pasting requires
 the app to remain open. Image staging files are removed after decoding. All file
@@ -871,8 +871,8 @@ The owner explicitly withdrew the no-storage policy on 2026-09-09. Local files, 
 | Messages | 500 per window, at most 20 stored channel windows globally, 48 MiB estimated text/metadata; SQLite main database capped at 64 MiB. A window that reaches its channel's first message also stores that message ID, so the channel introduction can show with the cached window | Oldest touched channel evicted transactionally, with its first-message ID |
 | Avatar, server-icon, profile-banner and message-preview PNGs | Account subdirectory beneath the selected application-data root's `avatars`; media defaults to 1 GiB / 4096 files per account (owner presets 256 MiB–4 GiB), shared artwork (emoji, badges, server tags and icons, role icons, decorations, nameplates) to 128 MiB / 4096 files in `artwork/` (presets 64–512 MiB), 90 days since last use by default (presets 7–365), at most 2 MiB per preview (512 KiB for icons/avatars) | Clear cache, per-partition clear in Settings › Storage, or account logout; versioned avatar/icon/banner keys and hashed media-source keys separate changed images |
 | Selected profile metadata | One session-memory record, at most 64 KiB; profile response body at most 256 KiB | Closing/changing the profile, session reset or logout; no SQLite profile table |
-| Explicit attachment downloads | User-selected destination, 1 byte through 100 MiB per original file; one active dialog/transfer; randomized sibling partial while writing | Cancel/error removes the partial when possible; completed downloads remain user-owned outside cache cleanup |
-| Selected upload source | Up to ten session-only paths (4096 encoded bytes each), filenames (256 UTF-8 bytes each) and size/modified metadata; 500,000,000 bytes total, read in 64 KiB chunks | Removal, send completion/failure, cancellation or session teardown; sources are never copied to recovery/cache files or deleted |
+| Explicit attachment downloads | User-selected destination, 1 byte through 1 GiB per original file; one active dialog/transfer; randomized sibling partial while writing, resumed by range after an interruption within the same job | Cancel/error removes the partial when possible; completed downloads remain user-owned outside cache cleanup |
+| Selected upload source | Up to ten session-only paths (4096 encoded bytes each), filenames (256 UTF-8 bytes each) and size/modified metadata; 1,073,741,824 bytes total, read in 64 KiB chunks | Removal, send completion/failure, cancellation or session teardown; sources are never copied to recovery/cache files or deleted |
 | Drafts | 64 globally, at most 2 MiB content; each draft at most 8192 UTF-8 bytes | Clear draft, confirmed send, or account logout |
 | Appearance | One application-wide SQLite row: Light or Dark; absent means System | Select System to remove the override; retained across account logout |
 | Reading/layout | One application-wide SQLite row with bounded scalar fields, including the double-click reaction opt-in and Unicode preset | Reset reading and layout removes only this override; retained across account logout |
@@ -1043,11 +1043,11 @@ queues. Unknown sequences and explicit text-presentation selectors remain font t
 GIF search and trending results retain at most eight session-memory pages / 768 KiB for ten
 minutes. Reopening a fresh query reuses its page without a REST request; least-recently-used
 pages are evicted first and logout clears the cache. This cache is account-session scoped and
-is not written to SQLite. GIF favorites remain account-isolated SQLite metadata, capped at 100
+is not written to SQLite. GIF favorites remain account-isolated SQLite metadata, capped at 2,048
 entries, with each GIF limited to 2 KiB of allocated metadata; their validated image previews reuse the account image disk cache described above and
 are removed by the same clear-cache/logout paths.
 
-GIF favorite synchronization retains one account-scoped request and at most one 2-KiB star change. A fresh REST read accepts at most 6 MiB of JSON/base64; the complete raw favorite subtree is limited to 512 KiB, 2,048 entries, and 4 KiB per wire entry. Unsafe/truncated/duplicate or over-budget catalogs cannot be patched. The raw subtree exists only in the worker during the request, never in SQLite or rendering. At most 100 safe remote favorites (192 KiB admitted allocated projection) reach the UI. Merging the retained local fallback reserves its distinct entries before filling remote slots and keeps the existing 100-item and 2-KiB-per-item bounds; up to 100 prior remote URL keys, each at most 512 bytes, distinguish server removals from pre-existing local favorites. Until the initial local-cache read completes, up to 100 additional removed URL keys prevent delayed cache data from undoing an observed removal; overflow skips that late merge rather than retaining more history. Saves preserve all unseen raw entries and unknown metadata. A dedicated abortable worker keeps settings HTTP away from rendering and message writes; session generation and request matching reject stale results. Terminal session failures and accepted READY clear pending reads/writes and disable synchronization until a fresh read; retained account-local metadata and the monotonic request counter survive same-account reconnect. Interrupted star writes are never replayed. An initial cache arriving after an explicit star or removal-history overflow is conservatively skipped to avoid undoing user actions. There is no polling or automatic write retry. Video source metadata may be cached but never requests an image preview; logout clears synchronization state and the existing account cache.
+GIF favorite synchronization retains one account-scoped request and at most one 2-KiB star change. A fresh REST read accepts at most 6 MiB of JSON/base64; the complete raw favorite subtree is limited to 512 KiB, 2,048 entries, and 4 KiB per wire entry. Unsafe/truncated/duplicate or over-budget catalogs cannot be patched. The raw subtree exists only in the worker during the request, never in SQLite or rendering. At most 2,048 safe remote favorites (4 MiB admitted allocated projection) reach the UI, so a plain refresh no longer cuts off older favorites at a hundred. Merging the retained local fallback reserves its distinct entries before filling remote slots and keeps the existing 2,048-item and 2-KiB-per-item bounds; up to 2,048 prior remote URL keys, each at most 512 bytes, distinguish server removals from pre-existing local favorites. Until the initial local-cache read completes, up to 2,048 additional removed URL keys prevent delayed cache data from undoing an observed removal; overflow skips that late merge rather than retaining more history. Saves preserve all unseen raw entries and unknown metadata. A dedicated abortable worker keeps settings HTTP away from rendering and message writes; session generation and request matching reject stale results. Terminal session failures and accepted READY clear pending reads/writes and disable synchronization until a fresh read; retained account-local metadata and the monotonic request counter survive same-account reconnect. Interrupted star writes are never replayed. An initial cache arriving after an explicit star or removal-history overflow is conservatively skipped to avoid undoing user actions. There is no polling or automatic write retry. Video source metadata may be cached but never requests an image preview; logout clears synchronization state and the existing account cache.
 
 Custom server emoji catalogs live only in session navigation memory: at most 1,000 entries
 and 256 KiB allocated data per server, including names and role lists, within the shared
@@ -1072,6 +1072,11 @@ reset releases the cache. No catalog strings or image pixels are duplicated.
 
 Channel obfuscation and accepted READY removals invalidate inaccessible history using the existing
 account-wide ClearHistory operation; readable-to-unsupported channel changes count as removal.
+A gateway resync after READY is not a removal: it used to wipe the account's cached history on every
+reconnect, sleep/wake or network blip, while the replacement READY snapshot already re-derives what
+stays readable and cached history still hydrates only behind current navigation and permission
+decisions. Revocations that arrive as permission, unavailability or thread-removal events, or as a
+readable-to-unsupported change, still queue the clear.
 This deliberately trades a broader history refetch for no new per-channel deletion API. Cache
 hydration requires the current request, a pending empty loading view, a loaded text channel and
 matching message channel IDs. Late disk/HTTP responses cannot refill a revoked view. Drafts remain
@@ -1381,7 +1386,7 @@ retains bounded validated attachment URL metadata; no account credential is sent
 The credential-free reader refuses redirects and content encoding and validates
 each response against the declared attachment length. The player has no separate
 20 MiB encoded-file ceiling; the shared original-attachment URL validator still
-requires at most 100 MiB, and nonzero lengths must fit the platform's address space. Reads
+requires at most 1 GiB, and nonzero lengths must fit the platform's address space. Reads
 use one 16 KiB HTTP range cache with a 15-second request timeout. The server must
 support ranges for files larger than that cache. Audio stays in RAM: one second
 of stereo f32 PCM (at most 768,000 bytes), bounded decoder/transport buffers,
@@ -1498,7 +1503,9 @@ not blanket session-bus access. No Discord identifiers, presence or secrets ente
 
 Close keeps the process running only with an available tray. X11 supports hiding;
 native Wayland receives a compositor-controlled minimize request and is not falsely
-marked hidden. Show and Quit restore first; Quit defers to a UI pass so existing
+marked hidden. niri and Sway (detected by `NIRI_SOCKET`/`SWAYSOCK`) ignore that request,
+so Close there follows the ordinary exit checks and the custom title bar omits Minimize.
+Show and Quit restore first; Quit defers to a UI pass so existing
 unsaved-work and cleanup checks can run. Cancelling Quit restores close-to-tray behavior.
 
 While local game sharing is enabled, one cancellable account-settings operation reads
@@ -1528,7 +1535,7 @@ There is no status history. Demo changes never publish, persist, or call Discord
 Native video decoding is memory-only. One lazy worker handles the latest requested attachment,
 with a replaceable pending request and cancellation fencing. The network source retains
 up to eight 256 KiB ranges (2 MiB, including an in-flight range); responses are checked for exact range/total/body lengths and reject
-redirects and content encoding. Encoded attachment size is capped at 100 MiB.
+redirects and content encoding. Encoded attachment size is capped at 1 GiB.
 Source resolution is negotiated separately from the playback surface: larger sources are scaled
 by the native backend before entering application queues. This does not increase the decoded
 frame budgets. macOS reuses one additional bounded NV12 destination for native scaling;
@@ -1751,9 +1758,9 @@ Channel/session changes fence late results; session reset releases the snapshot.
 No author lookup results are persisted and no complete guild directory is fetched.
 
 On macOS, formats rejected by the native decoder can use an installed FFmpeg helper.
-This explicit-playback fallback stages one input (100 MiB maximum) and converted MP4
-in a randomized mode-0700 temporary directory. Conversion has a two-minute deadline,
-a 100 MiB output acceptance limit and an OS-enforced 128 MiB per-file ceiling.
+This explicit-playback fallback stages one input (1 GiB maximum) and converted MP4
+in a randomized mode-0700 temporary directory. Conversion has a deadline of two minutes per started 100 MiB of staged input (capped at thirty minutes),
+a 1 GiB output acceptance limit and an OS-enforced 1 GiB per-file ceiling.
 Cancellation kills/reaps the helper; normal cleanup unlinks both files before playback,
 while the native decoder retains an open descriptor. Forced termination or filesystem
 errors may leave temporary files. No URLs, credentials or media diagnostics reach the
@@ -1777,9 +1784,9 @@ IDs and file selections are never persisted. Private/ephemeral responses are a
 session-only list of at most 16 messages / 512 KiB, each at most 256 KiB, released
 on navigation, disconnect or session change. They bypass the channel timeline,
 notifications and disk writes; the disk adapter rejects ephemeral records.
-Native modal attachments reuse the bounded upload worker (10 files / 500 MB total),
+Native modal attachments reuse the bounded upload worker (10 files / 1 GB total),
 with explicit selection and no automatic write retry. Each of at most five form
-file fields stages at most 10 files / 500 MB before the combined submission bound
+file fields stages at most 10 files / 1 GB before the combined submission bound
 is enforced; paths and contents never enter diagnostics or model/UI form data.
 
 ### Slash command catalogs and inputs
@@ -2112,7 +2119,7 @@ access loss and target state changes retire obsolete work without an optimistic
 state or additional failure/retry queue.
 
 GIF stars in attachment and gallery widgets retain a per-frame copy of at most
-100 admitted favorite URL keys (512 bytes each) and one at-most-2-KiB pending GIF
+2,048 admitted favorite URL keys (512 bytes each) and one at-most-2-KiB pending GIF
 action in the account UI. Account reset clears both. Wire URL metadata is bounded
 by its enclosing 4-KiB entry rather than an additional 1-KiB string restriction;
 the native projection retains its existing URL and allocated-byte limits.

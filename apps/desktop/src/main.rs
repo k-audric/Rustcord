@@ -549,6 +549,7 @@ fn main() -> eframe::Result {
 		gpu_preference,
 		graphics_api,
 		transparency_available,
+		hide_title_bar,
 		hide_window_decorations,
 		window_geometry,
 		custom_title_bar,
@@ -560,6 +561,7 @@ fn main() -> eframe::Result {
 			value.gpu_preference,
 			value.graphics_api,
 			value.transparency_blur,
+			value.hide_title_bar,
 			value.hide_window_decorations || value.custom_title_bar,
 			value.window_geometry,
 			cfg!(target_os = "linux") && value.custom_title_bar,
@@ -605,8 +607,9 @@ fn main() -> eframe::Result {
 					.with_titlebar_shown(false)
 					.with_fullsize_content_view(true)
 			} else if cfg!(target_os = "windows") {
-				// The app paints its own caption strip and buttons; see `ui::design::window_controls`.
-				builder.with_decorations(false)
+				// The app paints its own caption strip and buttons unless the native title bar
+				// is enabled; see `ui::design::window_controls`.
+				builder.with_decorations(hide_title_bar)
 			} else if cfg!(target_os = "linux") {
 				builder.with_decorations(!hide_window_decorations)
 			} else {
@@ -1387,6 +1390,18 @@ fn access_candidates(state: &State, event: &Event) -> Vec<model::Id> {
 		.map(|c| c.id)
 		.collect()
 }
+/// Events that permanently revoke access to cached history, so the account-wide clear that
+/// follows is justified. A gateway resync revokes nothing: a reconnect READY replaces navigation
+/// and permissions, and real removals still reach the clear through `access_candidates`.
+/// Treating a routine reconnect as invalidation wiped the whole local cache on every sleep/wake
+/// or network blip.
+fn wipes_history(state: &State, event: &Event) -> bool {
+	matches!(event, Event::PermissionsChanged | Event::Unavailable(_))
+		|| matches!(event, Event::RecipientRemoved { user, .. } if state.user.as_ref().is_some_and(|owner| owner.id == *user))
+		|| matches!(event, Event::Reactions(client_core::reactions::Event::Read {channel,result:Err(Failure::Forbidden),..}) if state.selected==Some(*channel))
+		|| matches!(event, Event::HistoryFailed { channel, request, failure: Failure::Forbidden }
+			if state.selected == Some(*channel) && state.request == state.history_request(*request) && state.history_pending)
+}
 fn user_action_notice(event: &Event) -> Option<(ui::design::Level, &'static str)> {
 	let Event::UserAction(client_core::user_actions::Event::Written { action, result, .. }) = event
 	else {
@@ -2124,7 +2139,15 @@ impl Desktop {
 		// Name the adapter actually in use; a mismatch with the preference is the useful
 		// detail in a graphics bug report.
 		if let Some(render_state) = cc.wgpu_render_state.as_ref() {
-			messaging.gpu_adapter = gpu::describe(&render_state.adapter.get_info());
+			let info = render_state.adapter.get_info();
+			messaging.gpu_adapter = gpu::describe(&info);
+			if gpu::requires_native_title_bar(&info) {
+				messaging.native_title_bar_required = true;
+				eprintln!(
+					"[Rustcord] Using native Windows title bar for {} to avoid OpenGL window offset",
+					messaging.gpu_adapter
+				);
+			}
 			gpu_video::install(render_state);
 		}
 		let startup = startup::Startup::new(&cc.egui_ctx, &runtime, &mut messaging, demo);
@@ -2160,7 +2183,7 @@ impl Desktop {
 			);
 			messaging.toasts.push(
 				ui::design::Level::Warning,
-				"Attachments must total at most 500 MB; account limits may be lower",
+				"Attachments must total at most 1 GB; account limits may be lower",
 			);
 			messaging
 				.toasts
@@ -2183,6 +2206,11 @@ impl Desktop {
 			// Saved or unreadable preferences may already count as an answer.
 			messaging.steady_refresh_rate = false;
 			messaging.steady_refresh_prompted = false;
+		}
+		// `--demo-native-title-bar`: previews the driver-required native title bar state offline.
+		#[cfg(feature = "demo")]
+		if demo && std::env::args().any(|arg| arg == "--demo-native-title-bar") {
+			messaging.native_title_bar_required = true;
 		}
 		// `--demo-call-stream`: the direct-message peer shares a synthetic screen this device is
 		// watching, so the stream stage renders offline without any capture or network.
@@ -2687,6 +2715,7 @@ impl Desktop {
 			&& app_settings.current.hide_window_decorations
 			&& !messaging.custom_title_bar;
 		let custom_title_bar = messaging.custom_title_bar;
+		ui::design::set_minimize_available(!platform::compositor::ignores_minimize());
 		app_settings.current.hide_window_decorations = messaging.hide_window_decorations;
 		app_settings.current.custom_title_bar = messaging.custom_title_bar;
 		#[cfg(target_os = "windows")]
@@ -2695,6 +2724,10 @@ impl Desktop {
 			// Let the shader mask handle the larger corner radius without DWM's 8px border clamp.
 			window.set_corner_preference(CornerPreference::DoNotRound);
 			window.set_border_color(None);
+			let native_title_bar = messaging.uses_native_title_bar();
+			if window.is_decorated() != native_title_bar {
+				window.set_decorations(native_title_bar);
+			}
 			align_undecorated_surface(&window);
 			if let Err(error) = platform::window_effects::enable_transparent_surface(&window) {
 				eprintln!("Transparent window surface: {error}");
@@ -3346,6 +3379,7 @@ impl Desktop {
 				platform::tray::VoiceState::Unmuted
 			};
 			tray.set_voice_state(voice_state);
+			tray.set_light_background(self.system_theme.dark() == Some(false));
 			let account = self
 				.state
 				.user
@@ -3432,15 +3466,13 @@ impl Desktop {
 				Command::Cut => Some(egui::Event::Cut),
 				Command::Copy => Some(egui::Event::Copy),
 				Command::Paste => {
-					// Like eframe's Cmd+V: the text, then the key release the composer also
-					// reads to paste files and images.
-					if let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text())
-						&& !text.is_empty()
-					{
-						let text = text.replace("\r\n", "\n");
-						ctx.input_mut(|input| input.events.push(egui::Event::Paste(text)));
-					}
-					Some(key(egui::Key::V, egui::Modifiers::NONE, false))
+					// The same path as Ctrl+V: egui-winit reads the clipboard when it
+					// serves the request and delivers `Event::Paste`/`PasteImage` to the
+					// next frame. Reading arboard here, like earlier versions, could use
+					// a stale XWayland-bridge view of the selection, and a synthetic key
+					// release would race that delivered event by one frame.
+					ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+					None
 				}
 				Command::ZoomIn => {
 					self.messaging.step_zoom(ctx, 5);
@@ -5862,13 +5894,7 @@ impl Desktop {
 			};
 			let mut removed_channels = access_candidates(&self.state, &event.event);
 			removed_channels.retain(|id| self.state.can_read_history(*id));
-			let invalidate = matches!(
-				event.event,
-				Event::Resync | Event::PermissionsChanged | Event::Unavailable(_)
-			) || matches!(&event.event, Event::RecipientRemoved { user, .. } if self.state.user.as_ref().is_some_and(|owner| owner.id == *user))
-				|| matches!(&event.event, Event::Reactions(client_core::reactions::Event::Read {channel,result:Err(Failure::Forbidden),..}) if self.state.selected==Some(*channel))
-				|| matches!(&event.event, Event::HistoryFailed { channel, request, failure: Failure::Forbidden }
-                if self.state.selected == Some(*channel) && self.state.request == self.state.history_request(*request) && self.state.history_pending);
+			let invalidate = wipes_history(&self.state, &event.event);
 			let history_changed = changes_active_history(&self.state, &event.event);
 			if history_changed {
 				match &event.event {
@@ -6265,7 +6291,8 @@ impl Desktop {
 	/// Clips the finished frame to rounded window corners on undecorated Windows/Linux windows.
 	#[cfg(any(target_os = "linux", target_os = "windows"))]
 	fn round_window_corners(&self, ctx: &egui::Context, frame: &eframe::Frame) {
-		let active = cfg!(target_os = "windows") || self.messaging.uses_custom_title_bar();
+		let active = (cfg!(target_os = "windows") && !self.messaging.uses_native_title_bar())
+			|| self.messaging.uses_custom_title_bar();
 		if !active || viewport_is_square(ctx) || !self.window_transparent {
 			return;
 		}
@@ -6354,7 +6381,11 @@ impl Desktop {
 		let monitor = self.window.current_monitor()?;
 		// A plugin window size keeps its own minimum until the user's placement returns.
 		if !self.plugin_size.active() {
-			app_settings::update_window_minimum(&self.window, &monitor, &mut self.window_minimum);
+			app_settings::update_window_minimum(
+				self.window.as_ref(),
+				&monitor,
+				&mut self.window_minimum,
+			);
 		}
 		let millihertz = monitor.refresh_rate_millihertz()?;
 		(1_000..=1_000_000)
@@ -7419,7 +7450,7 @@ impl eframe::App for Desktop {
 		if self.login.is_some() {
 			let p = ui::design::palette(ui);
 			let show_controls = (ui::design::window_controls_width(&ctx) > 0.0
-				&& !self.messaging.hide_title_bar)
+				&& !self.messaging.uses_native_title_bar())
 				|| self.messaging.uses_custom_title_bar();
 			egui::Panel::top("login-header")
 				.exact_size(platform::LOGIN_HEADER_HEIGHT)
@@ -7440,7 +7471,7 @@ impl eframe::App for Desktop {
 					if self.uses_in_app_window_drag() {
 						ui::design::window_drag(ui, strip);
 					}
-					if !self.messaging.hide_title_bar {
+					if !self.messaging.uses_native_title_bar() {
 						ui::design::traffic_light_controls(ui, strip);
 					}
 					ui.horizontal_centered(|ui| {
@@ -8112,18 +8143,22 @@ impl eframe::App for Desktop {
 			}
 		}
 		#[cfg(target_os = "windows")]
-		if self.window.is_decorated() != self.messaging.hide_title_bar {
-			self.window.set_decorations(self.messaging.hide_title_bar);
-			align_undecorated_surface(&self.window);
+		{
+			let native_title_bar = self.messaging.uses_native_title_bar();
+			if self.window.is_decorated() != native_title_bar {
+				self.window.set_decorations(native_title_bar);
+				align_undecorated_surface(&self.window);
+			}
 		}
 		#[cfg(target_os = "macos")]
-		if let Err(error) =
-			platform::window::set_native_title_bar(&self.window, self.messaging.hide_title_bar)
-		{
+		if let Err(error) = platform::window::set_native_title_bar(
+			&self.window,
+			self.messaging.uses_native_title_bar(),
+		) {
 			self.messaging.hide_title_bar = false;
 			self.state.status = error;
 		}
-		if !self.messaging.hide_title_bar {
+		if !self.messaging.uses_native_title_bar() {
 			frame.set_traffic_lights_position(&ctx, egui::Rangef::new(0.0, title_bar_height), 12.0);
 		}
 		self.sync_customization(&ctx);
@@ -8305,7 +8340,8 @@ impl eframe::App for Desktop {
 		}
 		ui::design::window_resize_if(
 			&ctx,
-			cfg!(target_os = "windows") || self.messaging.uses_custom_title_bar(),
+			(cfg!(target_os = "windows") && !self.messaging.uses_native_title_bar())
+				|| self.messaging.uses_custom_title_bar(),
 		);
 		#[cfg(any(target_os = "linux", target_os = "windows"))]
 		self.round_window_corners(&ctx, frame);
@@ -8324,6 +8360,31 @@ fn plaintext_login_dir() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	#[test]
+	fn gateway_resync_keeps_cached_history_while_revoked_access_still_clears_it() {
+		let mut state = test_support::demo_state();
+		// A reconnect after READY revokes nothing, so it must not erode the account's cache.
+		assert!(!wipes_history(&state, &Event::Resync));
+		assert!(!wipes_history(&state, &Event::Resumed));
+		// Access loss keeps the account-wide clear that real removals already queue.
+		assert!(wipes_history(&state, &Event::PermissionsChanged));
+		assert!(wipes_history(&state, &Event::Unavailable(model::Id(7))));
+		let channel = state.selected.unwrap();
+		state.history_pending = true;
+		let request = state.request;
+		let forbidden = |channel, request| Event::HistoryFailed {
+			channel,
+			request,
+			failure: Failure::Forbidden,
+		};
+		assert!(wipes_history(&state, &forbidden(channel, request)));
+		// A forbidden read of another conversation, or one nobody awaits, is not a revocation.
+		state.selected = Some(model::Id(8));
+		assert!(!wipes_history(&state, &forbidden(channel, request)));
+		state.selected = Some(channel);
+		state.history_pending = false;
+		assert!(!wipes_history(&state, &forbidden(channel, request)));
+	}
 	#[test]
 	fn minimizing_keeps_attachment_audio_playing() {
 		use MediaStop::{Everything, Nothing, VideoOnly};

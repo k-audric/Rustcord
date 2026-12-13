@@ -421,9 +421,10 @@ impl ResumeState {
 /// How long a recovery heartbeat may wait for its acknowledgement before the socket is replaced.
 #[cfg(not(test))]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Short in tests, so the silent-socket case does not spend its deadline waiting.
+/// Short in tests, so the silent-socket case does not spend its deadline waiting. Loaded CI
+/// runners stalled the synthetic server past 500 ms before it acknowledged a healthy probe.
 #[cfg(test)]
-const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Default)]
 struct Heartbeat {
 	awaiting_since: Option<Instant>,
@@ -3377,7 +3378,7 @@ async fn run_session(
 										member_diagnostics.record("guild refresh received");
 										let permissions=owner_id.map(|owner|permissions::guild(packet.d.get().as_bytes(),owner)).transpose().map_err(|_|Failure::ProtocolAt("Gateway guild refresh: invalid permission metadata"))?;
 										let topics=discord_protocol::ready::guild_channel_topics(packet.d.get().as_bytes());
-										let mut guild: GuildDto = decode(packet.d.get().as_bytes()).map_err(|_| Failure::ProtocolAt("Gateway guild refresh: unsupported guild payload"))?;
+										let mut guild: GuildDto = decode_gateway(packet.d.get().as_bytes()).map_err(|_| Failure::ProtocolAt("Gateway guild refresh: unsupported guild payload"))?;
 										if guild.channels.len() + calls.allowed.len() > MAX_NAV { return Err(Failure::Capacity); }
 										if !known_guilds.contains(&guild.id) {
 											if known_guilds.len() >= MAX_NAV { return Err(Failure::Capacity); }

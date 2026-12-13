@@ -554,12 +554,11 @@ impl CommandPalette {
 			}
 			return None;
 		}
-		let ime_frame = ctx.input(|input| {
-			input
-				.events
-				.iter()
-				.any(|event| matches!(event, egui::Event::Ime(_)))
-		});
+		// Idle Wayland/Fcitx emits empty preedits; only real composition or a dismiss
+		// of one should block navigation. Capture the prior composing state before updating
+		// `self.composing` so Enter in the dismissal frame does not activate a row.
+		let ime_frame =
+			self.composing || ctx.input(|input| input.events.iter().any(crate::ime_updates_text));
 		ctx.input(|input| {
 			for event in &input.events {
 				match event {

@@ -463,14 +463,14 @@ impl Desktop {
 				if self.uses_in_app_window_drag() {
 					ui::design::window_drag(ui, strip);
 				}
-				if !self.messaging.hide_title_bar {
+				if !self.messaging.uses_native_title_bar() {
 					ui::design::traffic_light_controls(ui, strip);
 				}
 				egui::Frame::NONE
 					.inner_margin(egui::Margin {
 						left: (16.0 + self.traffic_light_inset(ui.ctx())) as i8,
 						right: if (ui::design::window_controls_width(ui.ctx()) > 0.0
-							&& !self.messaging.hide_title_bar)
+							&& !self.messaging.uses_native_title_bar())
 							|| self.messaging.uses_custom_title_bar()
 						{
 							0
@@ -497,7 +497,7 @@ impl Desktop {
 									egui::Layout::right_to_left(egui::Align::Center),
 									|ui| {
 										if (ui::design::window_controls_width(ui.ctx()) > 0.0
-											&& !self.messaging.hide_title_bar)
+											&& !self.messaging.uses_native_title_bar())
 											|| self.messaging.uses_custom_title_bar()
 										{
 											ui::design::window_controls(ui);
@@ -554,11 +554,11 @@ impl Desktop {
 		if cfg!(target_os = "linux") {
 			self.messaging.uses_custom_title_bar()
 		} else {
-			!self.messaging.hide_title_bar
+			!self.messaging.uses_native_title_bar()
 		}
 	}
 	pub(super) fn traffic_light_inset(&self, ctx: &egui::Context) -> f32 {
-		if self.messaging.hide_title_bar {
+		if self.messaging.uses_native_title_bar() {
 			0.0
 		} else {
 			ui::design::traffic_light_inset(ctx)
@@ -579,7 +579,7 @@ impl Desktop {
 						if self.uses_in_app_window_drag() {
 							ui::design::window_drag(ui, strip);
 						}
-						if !self.messaging.hide_title_bar {
+						if !self.messaging.uses_native_title_bar() {
 							ui::design::traffic_light_controls(ui, strip);
 						}
 						ui.horizontal_centered(|ui| {
@@ -598,7 +598,7 @@ impl Desktop {
 								egui::Layout::right_to_left(egui::Align::Center),
 								|ui| {
 									if (ui::design::window_controls_width(ui.ctx()) > 0.0
-										&& !self.messaging.hide_title_bar)
+										&& !self.messaging.uses_native_title_bar())
 										|| self.messaging.uses_custom_title_bar()
 									{
 										ui::design::window_controls(ui);

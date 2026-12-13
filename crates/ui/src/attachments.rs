@@ -597,7 +597,7 @@ pub(crate) fn show_subset(
 									})
 									.inner
 									.on_hover_text(crate::i18n::translate(
-										"attachments-download-button-choose-where-to-save-this-file-up-to-100-mib",
+										"attachments-download-button-choose-where-to-save-this-file-up-to-1-gib",
 									))
 									.on_disabled_hover_text(crate::i18n::translate_if_key(
 										if demo {
@@ -711,6 +711,7 @@ fn open_original(
 #[derive(Default)]
 pub struct DownloadUi {
 	pub(crate) gif_favorites: Vec<String>,
+	pub(crate) gif_favorites_revision: u64,
 	pub(crate) gif_favorite_request: Option<model::Gif>,
 	pub request: Option<Attachment>,
 	pub copy_request: Option<Attachment>,
@@ -908,7 +909,7 @@ fn download_button(
 			)),
 		)
 		.on_hover_text(crate::i18n::translate(
-			"attachments-download-button-choose-where-to-save-this-file-up-to-100-mib",
+			"attachments-download-button-choose-where-to-save-this-file-up-to-1-gib",
 		))
 		.on_disabled_hover_text(crate::i18n::translate_if_key(if demo {
 			"attachments-download-button-downloads-are-disabled-for-synthetic-attachments"

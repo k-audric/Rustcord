@@ -323,13 +323,7 @@ impl MessagingUi {
 			&& !self.ime_active
 			&& !egui::Popup::is_any_open(ctx)
 			&& ctx.memory(|memory| memory.top_modal_layer().is_none() || self.settings.open)
-			&& ctx.input(|input| {
-				input.focused
-					&& !input
-						.events
-						.iter()
-						.any(|event| matches!(event, egui::Event::Ime(_)))
-			})
+			&& ctx.input(|input| input.focused && !input.events.iter().any(crate::ime_updates_text))
 			&& ctx.input_mut(|input| {
 				self.keybinds
 					.chords(model::KeybindAction::ShowShortcuts)
@@ -991,8 +985,17 @@ impl MessagingUi {
 		#[cfg(any(target_os = "windows", target_os = "macos"))]
 		{
 			let label = language.text("general-hide-title-bar");
-			let description = language.text("general-hide-title-bar-description");
-			design::switch(ui, &label, Some(&description), &mut self.hide_title_bar);
+			let description = language.text(if self.native_title_bar_required {
+				"general-hide-title-bar-driver-required"
+			} else {
+				"general-hide-title-bar-description"
+			});
+			let mut shown = self.uses_native_title_bar();
+			ui.add_enabled_ui(!self.native_title_bar_required, |ui| {
+				if design::switch(ui, &label, Some(&description), &mut shown).changed() {
+					self.hide_title_bar = shown;
+				}
+			});
 			design::card_divider(ui);
 		}
 		ui.add_enabled_ui(self.tray_available, |ui| {
