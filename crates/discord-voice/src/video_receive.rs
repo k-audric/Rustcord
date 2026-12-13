@@ -1005,10 +1005,7 @@ impl Backend {
 						user,
 						// The sender's CVO turn is authoritative, as in libwebrtc. Live decoders
 						// report coded orientation, never a display turn, so it replaces theirs.
-						picture: platform::video::Picture {
-							rotation,
-							..frame.borrow()
-						},
+						picture: platform::video::Picture { rotation, ..frame },
 					});
 				}
 			});
