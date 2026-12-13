@@ -312,6 +312,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = 合成附件无�
 # Context: open_original
 attachments-open-original-open-original = 打开原始文件…
 # Context: pending_card
+attachments-mark-spoiler = 将附件标记为剧透
+attachments-remove-spoiler = 取消附件剧透标记
+attachments-spoiler-label = 剧透
 attachments-pending-card-remove-attachment = 移除附件
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = 无法显示原尺寸预览
@@ -2269,7 +2272,7 @@ reading-chat-reading-settings-compact-message-spacing = 紧凑消息
 # Context: chat_reading_settings
 reading-chat-reading-settings-tighter-gaps-between-message-groups = 名称显示在消息旁且不用头像，消息与分隔线间距更紧。
 # Context: chat_reading_settings
-reading-chat-reading-settings-visible-chat-gifs-play-automatically = 画面中可见的 GIF 会自动播放。
+reading-chat-reading-settings-visible-chat-gifs-play-automatically = 画面中可见的 GIF 会自动播放。关闭后，将鼠标悬停在 GIF 上或打开它时才会播放。
 # Context: layout_settings
 reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = 窗口宽敞时频道与对话清单的宽度。
 # Context: layout_settings
@@ -4090,6 +4093,7 @@ user-menu-contents-add-note = 添加备注
 user-menu-contents-block = 屏蔽
 # Context: contents
 user-menu-contents-close-dm = 关闭私信
+user-menu-contents-remove-from-group = 从群组中移除
 # Context: contents
 user-menu-contents-edit-friend-nickname = 编辑好友昵称
 # Context: contents
@@ -5041,6 +5045,11 @@ moderation-confirm-ban = 封禁
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = 此插件暂时没有可显示的内容。
+
+group-add-title = 添加朋友到私信
+group-add-subtitle = 选择要添加到此群组的朋友。
+group-add-full = 此群组已达到 10 人上限。
+group-add-confirm = 添加朋友
 
 # Context: appearance_settings
 settings-appearance-window-and-motion = 窗口与动效

@@ -90,6 +90,7 @@ async fn login_metadata(
 				}))
 				.await
 				.unwrap();
+			while let Some(Ok(_)) = socket.next().await {}
 		};
 		let client = run_inner(
 			Arc::new(

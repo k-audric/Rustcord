@@ -311,6 +311,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = Niedostępne dla 
 # Context: open_original
 attachments-open-original-open-original = Otwórz oryginał…
 # Context: pending_card
+attachments-mark-spoiler = Oznacz załącznik jako spoiler
+attachments-remove-spoiler = Usuń oznaczenie spoilera
+attachments-spoiler-label = Spoiler
 attachments-pending-card-remove-attachment = Usuń załącznik
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Podgląd w pełnym rozmiarze jest niedostępny
@@ -2238,7 +2241,7 @@ reading-chat-reading-settings-compact-message-spacing = Kompaktowe odstępy wiad
 # Context: chat_reading_settings
 reading-chat-reading-settings-tighter-gaps-between-message-groups = Mniejsze odstępy między grupami wiadomości mieszczą więcej wiadomości na ekranie.
 # Context: chat_reading_settings
-reading-chat-reading-settings-visible-chat-gifs-play-automatically = Widoczne GIF-y czatu odtwarzają się automatycznie.
+reading-chat-reading-settings-visible-chat-gifs-play-automatically = Widoczne GIF-y czatu odtwarzają się automatycznie. Po wyłączeniu GIF odtwarza się, gdy najedziesz na niego kursorem lub go otworzysz.
 # Context: layout_settings
 reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Szerokość listy kanałów i rozmów w szerokich oknach.
 # Context: layout_settings
@@ -4061,6 +4064,7 @@ user-menu-contents-add-note = Dodaj notatkę
 user-menu-contents-block = Blok
 # Context: contents
 user-menu-contents-close-dm = Zamknij DM
+user-menu-contents-remove-from-group = Usuń z grupy
 # Context: contents
 user-menu-contents-edit-friend-nickname = Edytuj pseudonim znajomego
 # Context: contents
@@ -4946,6 +4950,11 @@ moderation-confirm-ban = Zbanuj
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = Ta wtyczka nie ma jeszcze nic do pokazania.
+
+group-add-title = Dodaj znajomych do DM
+group-add-subtitle = Wybierz znajomego, którego chcesz dodać do tej grupy.
+group-add-full = Ta grupa osiągnęła limit 10 osób.
+group-add-confirm = Dodaj znajomego
 
 # Context: appearance_settings
 settings-appearance-window-and-motion = Okno i ruch

@@ -294,21 +294,99 @@ pub struct MentionSource<'a> {
 	pub channel: Id,
 }
 
-fn member(state: &State, channel: Id, id: Id) -> Option<&model::Member> {
-	state
-		.members
-		.as_ref()
-		.filter(|list| list.channel == channel)
-		.and_then(|list| {
-			list.slots
-				.iter()
-				.flatten()
-				.filter_map(|slot| match slot {
-					model::MemberSlot::Person(m) => Some(m),
-					_ => None,
-				})
-				.find(|member| member.user.id == id)
+fn member_in(list: &model::MemberList, id: Id) -> Option<&model::Member> {
+	list.slots
+		.iter()
+		.flatten()
+		.filter_map(|slot| match slot {
+			model::MemberSlot::Person(m) => Some(m),
+			_ => None,
 		})
+		.find(|member| member.user.id == id)
+}
+
+fn member(state: &State, channel: Id, id: Id) -> Option<&model::Member> {
+	let list = state.members.as_ref()?;
+	if list.channel == channel {
+		return member_in(list, id);
+	}
+	let guild = state.channels.iter().find(|c| c.id == channel)?.guild?;
+	if list.guild != Some(guild) {
+		return None;
+	}
+	member_in(list, id)
+}
+
+struct HistoryNicknames<'a> {
+	by_user: std::collections::HashMap<Id, &'a str>,
+}
+
+impl<'a> HistoryNicknames<'a> {
+	fn new(state: &'a State, channel: Id) -> Self {
+		let mut by_user = std::collections::HashMap::new();
+		for message in state
+			.timeline
+			.iter()
+			.rev()
+			.filter(|message| message.channel == channel && !message.author.webhook)
+		{
+			if let Some(nick) = message
+				.author_nick
+				.as_deref()
+				.filter(|nick| !nick.is_empty())
+			{
+				by_user.entry(message.author.id).or_insert(nick);
+			}
+		}
+		Self { by_user }
+	}
+
+	fn get(&self, id: Id) -> Option<&'a str> {
+		self.by_user.get(&id).copied()
+	}
+}
+
+fn nickname_with<'a>(
+	state: &'a State,
+	channel: Id,
+	id: Id,
+	history: Option<&HistoryNicknames<'a>>,
+) -> Option<&'a str> {
+	if let Some(guild) = state.channel(channel).and_then(|channel| channel.guild) {
+		if let Some(nick) = state.guild_member_nick_state(guild, id) {
+			return nick;
+		}
+	} else {
+		if let Some(member) = member(state, channel, id) {
+			return member.nick.as_deref().filter(|nick| !nick.is_empty());
+		}
+		let search = &state.member_search[0];
+		if state.can_view(channel)
+			&& search
+				.request
+				.as_ref()
+				.is_some_and(|request| request.channel == channel)
+			&& let Some(member) = search.rows.iter().find(|member| member.user.id == id)
+		{
+			return member.nick.as_deref().filter(|nick| !nick.is_empty());
+		}
+	}
+	match history {
+		Some(history) => history.get(id),
+		None => state
+			.timeline
+			.iter()
+			.rev()
+			.filter(|message| {
+				message.channel == channel && !message.author.webhook && message.author.id == id
+			})
+			.find_map(|message| {
+				message
+					.author_nick
+					.as_deref()
+					.filter(|nick| !nick.is_empty())
+			}),
+	}
 }
 
 pub fn find_user<'a>(
@@ -363,21 +441,19 @@ pub fn find_user<'a>(
 }
 
 pub fn mention_label(id: Id, mentions: &[User], source: Option<&MentionSource<'_>>) -> String {
-	if let Some(source) = source {
-		if let Some(guild) = source
-			.state
-			.channel(source.channel)
-			.and_then(|channel| channel.guild)
-		{
-			if let Some(nick) = source.state.guild_member_nick(guild, id) {
-				return format!("@{nick}");
-			}
-		} else if let Some(nick) = member(source.state, source.channel, id)
-			.and_then(|member| member.nick.as_deref())
-			.filter(|nick| !nick.is_empty())
-		{
-			return format!("@{nick}");
-		}
+	mention_label_with(id, mentions, source, None)
+}
+
+fn mention_label_with<'a>(
+	id: Id,
+	mentions: &[User],
+	source: Option<&MentionSource<'a>>,
+	history: Option<&HistoryNicknames<'a>>,
+) -> String {
+	if let Some(source) = source
+		&& let Some(nick) = nickname_with(source.state, source.channel, id, history)
+	{
+		return format!("@{nick}");
 	}
 	match find_user(id, mentions, source) {
 		Some(user) => format!(
@@ -703,13 +779,16 @@ impl Menu {
 			}
 			Kind::User => {
 				let recency = recent_user_ranks(state, channel, users);
+				let history = HistoryNicknames::new(state, channel);
+				let source = MentionSource { state, channel };
 				let mut ranked = users
 					.iter()
 					.filter_map(|user| {
-						let label = mention_label(
+						let label = mention_label_with(
 							user.id,
 							std::slice::from_ref(user),
-							Some(&MentionSource { state, channel }),
+							Some(&source),
+							Some(&history),
 						);
 						let name = label.strip_prefix('@').unwrap_or(&label);
 						rank(&query, name, user.id)
@@ -2455,6 +2534,131 @@ mod tests {
 			mention_label(target, &message.mentions, Some(&src)),
 			"@GlobalTarget"
 		);
+	}
+
+	#[test]
+	fn mentions_use_the_guild_nickname_beyond_the_loaded_member_window() {
+		let mut state = test_support::demo_state();
+		state.demo = false;
+		let channel = state.selected.unwrap();
+		let guild = state.channel(channel).unwrap().guild;
+		let other = state
+			.channels
+			.iter()
+			.find(|c| c.guild == guild && c.id != channel)
+			.map(|c| c.id)
+			.expect("a sibling guild channel");
+		let person = |id: Id, name: &str| {
+			let mut user = test_support::message(1, Id(1)).author;
+			user.id = id;
+			user.name = name.to_owned();
+			user
+		};
+		let member = |id: Id, nick: Option<&str>| model::Member {
+			user: person(id, &format!("Display{id}")),
+			roles: vec![],
+			nick: nick.map(str::to_owned),
+			status: None,
+			custom_status: None,
+			activities: vec![],
+			clients: Default::default(),
+		};
+		let nicknamed = Id(30101);
+		state.members = Some(model::MemberList {
+			guild,
+			channel: other,
+			request: 1,
+			start: 0,
+			total: 1,
+			lazy: false,
+			freshness: model::Freshness::Fresh,
+			groups: vec![],
+			ranges: vec![],
+			slots: vec![Some(model::MemberSlot::Person(member(
+				nicknamed,
+				Some("Server Nick"),
+			)))],
+		});
+		let source = MentionSource {
+			state: &state,
+			channel,
+		};
+		assert_eq!(mention_label(nicknamed, &[], Some(&source)), "@Server Nick");
+		let author = Id(30202);
+		let mut message = test_support::message(700, channel);
+		message.author = person(author, "DisplayAuthor");
+		message.author_nick = Some("History Nick".into());
+		state.timeline.insert(message, false, false).unwrap();
+		let source = MentionSource {
+			state: &state,
+			channel,
+		};
+		assert_eq!(mention_label(author, &[], Some(&source)), "@History Nick");
+	}
+
+	#[test]
+	fn an_empty_nickname_keeps_the_newest_named_message() {
+		let mut state = test_support::demo_state();
+		state.demo = false;
+		let channel = state.selected.unwrap();
+		let id = Id(30404);
+		let mut author = test_support::message(1, channel).author;
+		author.id = id;
+		author.name = "Display".into();
+		let mut older = test_support::message(50001, channel);
+		older.author = author.clone();
+		older.author_nick = Some("Server Nick".into());
+		state.timeline.insert(older, false, false).unwrap();
+		let mut newer = test_support::message(50002, channel);
+		newer.author = author;
+		newer.author_nick = Some(String::new());
+		state.timeline.insert(newer, false, false).unwrap();
+		let source = MentionSource {
+			state: &state,
+			channel,
+		};
+		assert_eq!(mention_label(id, &[], Some(&source)), "@Server Nick");
+	}
+
+	#[test]
+	fn a_removed_server_nickname_is_not_resurrected_from_history() {
+		let mut state = test_support::demo_state();
+		state.demo = false;
+		let channel = state.selected.unwrap();
+		let guild = state.channel(channel).unwrap().guild;
+		let id = Id(30303);
+		let mut author = test_support::message(1, channel).author;
+		author.id = id;
+		author.name = "Display".into();
+		let mut message = test_support::message(40003, channel);
+		message.author = author.clone();
+		message.author_nick = Some("Old Nick".into());
+		state.timeline.insert(message, false, false).unwrap();
+		state.members = Some(model::MemberList {
+			guild,
+			channel,
+			request: 1,
+			start: 0,
+			total: 1,
+			lazy: false,
+			freshness: model::Freshness::Fresh,
+			groups: vec![],
+			ranges: vec![],
+			slots: vec![Some(model::MemberSlot::Person(model::Member {
+				user: author.clone(),
+				roles: vec![],
+				nick: None,
+				status: None,
+				custom_status: None,
+				activities: vec![],
+				clients: Default::default(),
+			}))],
+		});
+		let source = MentionSource {
+			state: &state,
+			channel,
+		};
+		assert_eq!(mention_label(id, &[], Some(&source)), "@Display");
 	}
 }
 

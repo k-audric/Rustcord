@@ -2,7 +2,7 @@
 //! Registering a plain key or mouse button would take it from every other app, so like
 //! Discord's input hook this only watches: the key still reaches the focused app.
 use super::NativeInput;
-use model::keybinds::{ALT, CTRL, PRIMARY, SHIFT, is_mouse_button};
+use model::keybinds::{ALT, CTRL, PRIMARY, SHIFT, is_mouse_button, is_side_modifier};
 use model::{KeyChord, KeybindAction};
 use std::sync::{
 	Arc,
@@ -54,6 +54,7 @@ struct Watch<C> {
 	codes: Vec<C>,
 	modifiers: u8,
 	mouse: bool,
+	side: bool,
 }
 
 pub(super) struct Poller {
@@ -105,6 +106,7 @@ impl Poller {
 							codes,
 							modifiers: chord.modifiers,
 							mouse: is_mouse_button(&chord.key),
+							side: is_side_modifier(&chord.key),
 						})
 					})
 					.collect();
@@ -158,21 +160,18 @@ impl Poller {
 		})
 	}
 
-	/// Whether this poller owns the chord even while Rustcord is focused. Keyboard keys are left
-	/// to focused input there, which knows when the user is typing.
 	pub(super) fn owns_focused(&self, action: KeybindAction, chord: &KeyChord) -> bool {
-		is_mouse_button(&chord.key)
+		focus_independent(&chord.key)
 			&& self
 				.chords
 				.iter()
 				.any(|(watched, current)| *watched == action && current == chord)
 	}
 
-	/// Mute/deafen bits for mouse toggles, so focused input does not toggle them twice.
 	pub(super) fn toggle_mask(&self) -> u8 {
 		self.chords
 			.iter()
-			.filter(|(_, chord)| is_mouse_button(&chord.key))
+			.filter(|(_, chord)| focus_independent(&chord.key))
 			.fold(0, |mask, (action, _)| {
 				mask | match action {
 					KeybindAction::ToggleMute => 1,
@@ -181,6 +180,10 @@ impl Poller {
 				}
 			})
 	}
+}
+
+fn focus_independent(key: &str) -> bool {
+	is_mouse_button(key) || is_side_modifier(key)
 }
 
 impl Drop for Poller {
@@ -224,12 +227,14 @@ fn step<C: Copy + PartialEq>(
 	for (watch, held) in watched.iter().zip(&held) {
 		let input = &mut result[watch.group];
 		input.down |= held;
-		input.eligible |= watch.mouse || !focused;
+		input.eligible |= watch.mouse || watch.side || !focused;
 	}
 	let matching: Vec<&Watch<C>> = watched
 		.iter()
 		.zip(&held)
-		.filter(|(watch, held)| **held && modifiers_match(watch.modifiers, modifiers))
+		.filter(|(watch, held)| {
+			**held && (watch.side || modifiers_match(watch.modifiers, modifiers))
+		})
 		.map(|(watch, _)| watch)
 		.collect();
 	for watch in &matching {
@@ -296,6 +301,11 @@ fn modifiers_match(bits: u8, held: Modifiers) -> bool {
 	command_matches && (bits & SHIFT == 0 || held.shift) && held.alt == (bits & ALT != 0)
 }
 
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn left_ctrl_real(was: bool, left_ctrl: bool, right_alt: bool) -> bool {
+	left_ctrl && (was || !right_alt)
+}
+
 #[cfg(target_os = "windows")]
 mod os {
 	use super::Modifiers;
@@ -303,7 +313,9 @@ mod os {
 
 	pub(super) type Code = VIRTUAL_KEY;
 
-	pub(super) struct Keys;
+	pub(super) struct Keys {
+		left_ctrl: bool,
+	}
 
 	pub(super) fn supported(name: &str) -> bool {
 		!codes(name).is_empty()
@@ -311,16 +323,22 @@ mod os {
 
 	impl Keys {
 		pub(super) fn open() -> Option<Self> {
-			Some(Self)
+			Some(Self { left_ctrl: false })
 		}
 
 		pub(super) fn codes(&self, name: &str) -> Vec<Code> {
 			codes(name)
 		}
 
-		pub(super) fn refresh(&mut self) {}
+		pub(super) fn refresh(&mut self) {
+			self.left_ctrl =
+				super::left_ctrl_real(self.left_ctrl, key_down(VK_LCONTROL), key_down(VK_RMENU));
+		}
 
 		pub(super) fn down(&self, code: Code) -> bool {
+			if code == VK_LCONTROL {
+				return self.left_ctrl;
+			}
 			key_down(code)
 		}
 
@@ -363,6 +381,12 @@ mod os {
 			"MouseMiddle" => &[VK_MBUTTON],
 			"MouseExtra1" => &[VK_XBUTTON1],
 			"MouseExtra2" => &[VK_XBUTTON2],
+			"ControlLeft" => &[VK_LCONTROL],
+			"ControlRight" => &[VK_RCONTROL],
+			"ShiftLeft" => &[VK_LSHIFT],
+			"ShiftRight" => &[VK_RSHIFT],
+			"AltLeft" => &[VK_LMENU],
+			"AltRight" => &[VK_RMENU],
 			"ArrowDown" => &[VK_DOWN],
 			"ArrowLeft" => &[VK_LEFT],
 			"ArrowRight" => &[VK_RIGHT],
@@ -432,14 +456,20 @@ mod os {
 	/// A `CGKeyCode`, or a `CGMouseButton` tagged with [`MOUSE`].
 	pub(super) type Code = u32;
 	const MOUSE: Code = 1 << 16;
+	const FLAG: Code = 1 << 17;
 	/// `kCGEventSourceStateHIDSystemState`: the hardware state, whichever app is focused.
 	const HID_SYSTEM: i32 = 1;
+	const SHIFT: u64 = 0x2_0000;
+	const CONTROL: u64 = 0x4_0000;
+	const ALTERNATE: u64 = 0x8_0000;
+	const COMMAND: u64 = 0x10_0000;
 
 	#[link(name = "CoreGraphics", kind = "framework")]
 	#[allow(unsafe_code)]
 	unsafe extern "C" {
 		fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
 		fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
+		fn CGEventSourceFlagsState(state: i32) -> u64;
 		fn CGPreflightListenEventAccess() -> bool;
 		fn CGRequestListenEventAccess() -> bool;
 	}
@@ -456,7 +486,9 @@ mod os {
 		}
 	}
 
-	pub(super) struct Keys;
+	pub(super) struct Keys {
+		flags: u64,
+	}
 
 	pub(super) fn supported(name: &str) -> bool {
 		!codes(name).is_empty()
@@ -464,17 +496,23 @@ mod os {
 
 	impl Keys {
 		pub(super) fn open() -> Option<Self> {
-			Some(Self)
+			Some(Self { flags: 0 })
 		}
 
 		pub(super) fn codes(&self, name: &str) -> Vec<Code> {
 			codes(name)
 		}
 
-		pub(super) fn refresh(&mut self) {}
+		#[allow(unsafe_code)]
+		pub(super) fn refresh(&mut self) {
+			self.flags = unsafe { CGEventSourceFlagsState(HID_SYSTEM) };
+		}
 
 		#[allow(unsafe_code)]
 		pub(super) fn down(&self, code: Code) -> bool {
+			if code & FLAG != 0 {
+				return self.flags & u64::from(code & !FLAG) != 0;
+			}
 			// SAFETY: both are pure queries of the HID system state taking plain integers.
 			unsafe {
 				if code & MOUSE != 0 {
@@ -486,12 +524,11 @@ mod os {
 		}
 
 		pub(super) fn modifiers(&self) -> Modifiers {
-			let either = |left, right| self.down(left) || self.down(right);
 			Modifiers {
-				ctrl: either(0x3B, 0x3E),
-				shift: either(0x38, 0x3C),
-				alt: either(0x3A, 0x3D),
-				meta: either(0x37, 0x36),
+				ctrl: self.flags & CONTROL != 0,
+				shift: self.flags & SHIFT != 0,
+				alt: self.flags & ALTERNATE != 0,
+				meta: self.flags & COMMAND != 0,
 			}
 		}
 	}
@@ -531,6 +568,12 @@ mod os {
 			"MouseMiddle" => &[MOUSE | 2],
 			"MouseExtra1" => &[MOUSE | 3],
 			"MouseExtra2" => &[MOUSE | 4],
+			"ControlLeft" => &[FLAG | 0x0001],
+			"ControlRight" => &[FLAG | 0x2000],
+			"ShiftLeft" => &[FLAG | 0x0002],
+			"ShiftRight" => &[FLAG | 0x0004],
+			"AltLeft" => &[FLAG | 0x0020],
+			"AltRight" => &[FLAG | 0x0040],
 			"ArrowLeft" => &[0x7B],
 			"ArrowRight" => &[0x7C],
 			"ArrowDown" => &[0x7D],
@@ -569,6 +612,24 @@ mod os {
 			_ => &[],
 		};
 		codes.to_vec()
+	}
+
+	#[cfg(test)]
+	mod tests {
+		use super::*;
+
+		#[test]
+		fn side_modifiers_follow_device_flags() {
+			let down = |flags, name| Keys { flags }.down(codes(name)[0]);
+			let right_shift = 0x2_0104;
+			assert!(down(right_shift, "ShiftRight") && !down(right_shift, "ShiftLeft"));
+			let left_shift = 0x2_0102;
+			assert!(down(left_shift, "ShiftLeft") && !down(left_shift, "ShiftRight"));
+			let flags = 0x8_0140;
+			assert!(down(flags, "AltRight") && !down(flags, "AltLeft"));
+			let modifiers = Keys { flags }.modifiers();
+			assert!(modifiers.alt && !modifiers.shift && !modifiers.ctrl && !modifiers.meta);
+		}
 	}
 }
 
@@ -696,6 +757,12 @@ mod os {
 		}
 		let syms: &[u32] = match name {
 			"ArrowDown" => &[XK_Down],
+			"ControlLeft" => &[XK_Control_L],
+			"ControlRight" => &[XK_Control_R],
+			"ShiftLeft" => &[XK_Shift_L],
+			"ShiftRight" => &[XK_Shift_R],
+			"AltLeft" => &[XK_Alt_L],
+			"AltRight" => &[XK_Alt_R, XK_ISO_Level3_Shift],
 			"ArrowLeft" => &[XK_Left],
 			"ArrowRight" => &[XK_Right],
 			"ArrowUp" => &[XK_Up],
@@ -747,6 +814,7 @@ mod tests {
 			codes: vec![code],
 			modifiers,
 			mouse,
+			side: false,
 		}
 	}
 
@@ -843,6 +911,51 @@ mod tests {
 		assert_eq!(
 			tracker.advance(&[input(true, true, false), input(true, true, false)]),
 			vec![(1, false)]
+		);
+	}
+
+	#[test]
+	fn side_modifiers_hold_through_other_modifiers_and_work_focused() {
+		let side = Watch {
+			side: true,
+			..watch(0, 5, 0, false)
+		};
+		let watched = [side, watch(1, 1, 0, false)];
+		let down = |code| code == 5;
+		for held in [
+			Modifiers {
+				ctrl: true,
+				..Modifiers::default()
+			},
+			Modifiers {
+				ctrl: true,
+				shift: true,
+				alt: true,
+				meta: false,
+			},
+		] {
+			assert_eq!(
+				step(&watched, 2, true, down, held)[0],
+				input(true, true, true)
+			);
+		}
+	}
+
+	#[test]
+	fn altgr_never_presses_left_ctrl_and_real_holds_survive_it() {
+		let run = |samples: &[(bool, bool)]| {
+			samples
+				.iter()
+				.scan(false, |was, &(left_ctrl, right_alt)| {
+					*was = left_ctrl_real(*was, left_ctrl, right_alt);
+					Some(*was)
+				})
+				.collect::<Vec<_>>()
+		};
+		assert_eq!(run(&[(true, true), (false, false)]), [false, false]);
+		assert_eq!(
+			run(&[(true, false), (true, true), (true, false), (false, false)]),
+			[true, true, true, false]
 		);
 	}
 }

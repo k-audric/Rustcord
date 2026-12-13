@@ -3717,6 +3717,7 @@ pub struct ProfileSession {
 	pub(crate) own_status: String,
 	/// Why no call can start this frame, whichever channel; set by the view before drawing.
 	pub(crate) calls_blocked: Option<&'static str>,
+	pub(crate) viewer_open: bool,
 	open: Option<User>,
 	anchor: Option<(Id, Pos2)>,
 	trigger: Option<Rect>,
@@ -3725,6 +3726,7 @@ pub struct ProfileSession {
 	message_draft: String,
 	message_pending: bool,
 	message_ime: bool,
+	message_autofocus: bool,
 	/// Last laid-out composer height, so the scrollable details leave room for it.
 	message_height: f32,
 	bio_identity: Option<egui::Id>,
@@ -3750,6 +3752,7 @@ impl ProfileSession {
 		self.message_draft = String::new();
 		self.message_pending = false;
 		self.message_ime = false;
+		self.message_autofocus = true;
 		self.bio_identity = None;
 		self.bio_revealed = 0;
 	}
@@ -3910,6 +3913,7 @@ impl ProfileSession {
 		self.badges.close();
 		self.reset_card_input();
 		self.full = false;
+		self.viewer_open = false;
 		self.note_requested = None;
 		self.open = None;
 		self.anchor = None;
@@ -3976,6 +3980,14 @@ fn message_input(
 ) -> Option<Action> {
 	let id = egui::Id::unique(("profile-message-input", state.generation, user.id));
 	let enabled = state.can_open_user_dm(user) && !session.message_pending;
+	if session.message_autofocus && enabled {
+		if ui.input(|input| input.pointer.any_pressed() || input.pointer.any_click()) {
+			ui.ctx().request_repaint();
+		} else {
+			session.message_autofocus = false;
+			ui.ctx().memory_mut(|memory| memory.request_focus(id));
+		}
+	}
 	let focused = ui.ctx().memory(|memory| memory.has_focus(id));
 	let ime_this_frame = session.message_ime
 		|| (focused && ui.input(|input| input.events.iter().any(crate::ime_updates_text)));
@@ -6052,6 +6064,8 @@ fn card_view(
 			.then(|| i.pointer.interact_pos())
 			.flatten()
 	});
+	let viewer_open = session.viewer_open;
+	let pressed = pressed.filter(|_| !viewer_open);
 	let in_panel = |pos: Pos2| panel.is_some_and(|panel| panel.contains(pos));
 	let in_badges = |pos: Pos2| badge_rects.iter().any(|r: &Rect| r.contains(pos));
 	// Clicking outside a badge menu closes the menu, not the card beneath it.
@@ -6068,6 +6082,7 @@ fn card_view(
 	}
 	// Escape closes the side panel before the card.
 	let panel_escape = mutuals.is_some()
+		&& !viewer_open
 		&& ui
 			.ctx()
 			.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -6082,6 +6097,7 @@ fn card_view(
 	});
 	// Escape closes an open badge menu before the card.
 	let badge_escape = badge_panels
+		&& !viewer_open
 		&& !panel_escape
 		&& ui
 			.ctx()
@@ -6090,6 +6106,7 @@ fn card_view(
 		session.badges.close_top();
 	}
 	let escape = !docked
+		&& !viewer_open
 		&& opening.is_none()
 		&& !menu_open
 		&& !panel_escape
@@ -6649,6 +6666,44 @@ mod tests {
 		));
 		assert_eq!(session.message_draft, "keep this unsent");
 		assert!(!session.message_pending);
+	}
+
+	#[test]
+	fn profile_message_input_takes_focus_after_the_opening_click_only_once() {
+		let state = test_support::demo_state();
+		let mut user = test_support::message(1, Id(22)).author;
+		user.id = Id(991);
+		assert!(state.can_open_user_dm(&user));
+		let mut session = ProfileSession::default();
+		session.reconcile_card_input(state.generation, user.id);
+		let ctx = egui::Context::default();
+		let id = egui::Id::unique(("profile-message-input", state.generation, user.id));
+		let elsewhere = egui::pos2(390.0, 190.0);
+		let button = |pressed| {
+			vec![
+				egui::Event::PointerMoved(elsewhere),
+				egui::Event::PointerButton {
+					pos: elsewhere,
+					button: egui::PointerButton::Primary,
+					pressed,
+					modifiers: egui::Modifiers::NONE,
+				},
+			]
+		};
+		let frame = |session: &mut ProfileSession, events| {
+			ctx.run_ui(input(vec2(400.0, 200.0), events), |ui| {
+				let theme = Theme::new(&design::palette(ui), None);
+				message_input(ui, &user, &state, session, &theme);
+			})
+			.drop_without_applying_deltas();
+			ctx.memory(|memory| memory.has_focus(id))
+		};
+		assert!(!frame(&mut session, button(true)));
+		assert!(!frame(&mut session, button(false)));
+		assert!(frame(&mut session, vec![]));
+		frame(&mut session, button(true));
+		frame(&mut session, button(false));
+		assert!(!frame(&mut session, vec![]));
 	}
 
 	#[test]

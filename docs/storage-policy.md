@@ -641,10 +641,12 @@ failed restore. Queue, payload and database bounds are unchanged.
 
 Community extensions (September 12): packages and grants are stored under the
 application data directory's `extensions` subtree. Plugin data/grants are
-account-isolated; declarative themes are device preferences. Up to eight installed
-themes remain available in Colour preset; switching only changes the bounded
-64-byte active theme identifier and retains the packages. Installation,
-validation, invocation storage and removal run on a bounded background worker.
+account-isolated; declarative themes are device preferences. Each installation scope budgets
+128 MiB for serialized package records. An existing over-budget scope can still receive
+non-growing replacements. Directory enumeration is bounded to 1,024 entries per scope.
+Installed themes remain available in Colour preset; switching only changes the bounded
+64-byte active theme identifier and retains the packages. Installation, validation,
+invocation storage and removal run on a bounded background worker.
 Disabling removes Rustcord's package and extension data, and failed cleanup is
 reported and retried. Logout removes the account's plugin data. Imported
 original files and source repositories are never deleted. No credentials belong
@@ -860,6 +862,11 @@ initially 100. System mixer settings are unchanged. Two callback atomics hold ac
 no audio is retained. Preview levels remain session-only.
 
 Loaded thread navigation shares the 4,000-entry account navigation and 4 MiB normalized navigation budgets. Incoming thread syncs additionally cap combined parent/thread entries at 4,000 and normalized snapshot metadata at 2 MiB; wire JSON remains capped at 4 MiB. Removed-member arrays are capped at 4,000 and are discarded after checking the owner. Navigation/member lists are session-only; selected thread messages/drafts reuse existing account history/draft storage. Actual accepted thread removals enqueue the existing account-wide history clear, preserving drafts; ignored, empty-scope and rename-only events do not clear disk history. This coarse invalidation trades refetch cost for simpler deletion, without new tables or workers.
+
+Draft undo snapshots stay in memory for the active composer. They use egui's
+bounded undo stack and are discarded when the conversation or session changes.
+Undo can restore submitted text to the draft without changing the pending or
+sent message. Ordinary draft persistence applies after the user restores text.
 
 The owner explicitly withdrew the no-storage policy on 2026-09-09. Local files, SQLite, saved drafts, settings and caches are permitted. The implementation persists **history with embeds, attachments and mentioned users; avatar/server-icon/banner/preview images; drafts; appearance; reading/layout preferences; and the login token**. Normal window size and supported outer position are retained in the bounded device-local app_preferences singleton.
 

@@ -316,6 +316,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = 테스트용 첨�
 # Context: open_original
 attachments-open-original-open-original = 원본 열기…
 # Context: pending_card
+attachments-mark-spoiler = 첨부 파일을 스포일러로 표시
+attachments-remove-spoiler = 첨부 파일의 스포일러 표시 해제
+attachments-spoiler-label = 스포일러
 attachments-pending-card-remove-attachment = 첨부 파일 제거
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = 전체 크기 미리보기를 사용할 수 없음
@@ -924,6 +927,8 @@ emoji-picker-search-emoji = 딱 맞는 이모지 찾기
 # Context: popup
 emoji-picker-search-emoji-label = 이름으로 이모지 검색
 # Context: popup
+emoji-picker-search-favorites = 즐겨찾기 검색
+emoji-picker-search-favorites-label = 즐겨찾기 GIF 검색
 emoji-picker-search-gifs-label = KLIPY에서 GIF 검색
 # Context: popup
 emoji-picker-search-klipy = KLIPY 검색
@@ -1602,6 +1607,7 @@ keybinds-custom-section-add-extra-shortcuts-for-any-action-each-key-or-mouse-but
 keybinds-custom-section-custom-bindings = 사용자 지정 단축키
 # Context: row
 keybinds-row-global = 전역
+keybinds-side-modifier-needs-global = 이 키를 사용하려면 전역 단축키 활성화를 켜세요.
 # Context: row
 keybinds-row-reset = 초기화
 # Context: show_voice
@@ -2275,7 +2281,7 @@ reading-chat-reading-settings-compact-message-spacing = 간결한 메시지
 # Context: chat_reading_settings
 reading-chat-reading-settings-tighter-gaps-between-message-groups = 아바타 없이 메시지 옆에 이름을 표시하고 메시지와 구분선 간격을 줄입니다.
 # Context: chat_reading_settings
-reading-chat-reading-settings-visible-chat-gifs-play-automatically = 화면에 보이는 채팅 GIF를 자동으로 재생합니다.
+reading-chat-reading-settings-visible-chat-gifs-play-automatically = 화면에 보이는 채팅 GIF를 자동으로 재생합니다. 끄면 GIF에 마우스를 올리거나 열었을 때 재생됩니다.
 # Context: layout_settings
 reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = 넓은 창에서 채널 및 대화 목록의 너비입니다.
 # Context: layout_settings
@@ -4085,6 +4091,7 @@ user-menu-contents-add-note = 메모 추가
 user-menu-contents-block = 차단
 # Context: contents
 user-menu-contents-close-dm = DM 닫기
+user-menu-contents-remove-from-group = 그룹에서 제거
 # Context: contents
 user-menu-contents-edit-friend-nickname = 친구 별명 편집
 # Context: contents
@@ -5202,6 +5209,11 @@ native-login-web-open = Discord 로그인 페이지 열기
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = 이 플러그인은 아직 표시할 항목이 없습니다.
+
+group-add-title = DM에 친구 추가
+group-add-subtitle = 이 그룹에 추가할 친구를 선택하세요.
+group-add-full = 이 그룹은 최대 인원인 10명에 도달했습니다.
+group-add-confirm = 친구 추가
 
 # Context: appearance_settings
 settings-appearance-window-and-motion = 창 및 모션

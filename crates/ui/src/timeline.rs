@@ -1495,6 +1495,9 @@ fn grouped(previous: Option<&Message>, message: &Message, boundary: Option<Id>) 
 	previous.is_some_and(|previous| {
 		previous.author.id == message.author.id
 			&& previous.author.account_label() == message.author.account_label()
+			&& (!message.author.webhook
+				|| (previous.author.name == message.author.name
+					&& previous.author.avatar == message.author.avatar))
 			&& (previous.author.kind == model::AccountKind::VerifiedBot)
 				== (message.author.kind == model::AccountKind::VerifiedBot)
 			&& message.reply_to.is_none()
@@ -3111,8 +3114,18 @@ impl TimelineView {
 	pub(super) fn preview_image_viewer(&mut self, message: Id, attachment: Id) {
 		self.pending_viewer = Some((message, attachment));
 	}
+	#[cfg(test)]
+	pub(super) fn read_at_live_edge(&mut self, channel: Id, held: bool) {
+		self.channel = Some(channel);
+		self.following = true;
+		self.at_current_latest = true;
+		self.hold_read_ack = held;
+	}
 	pub(super) fn viewing_latest(&self, channel: Id) -> bool {
 		self.channel == Some(channel) && self.following && self.at_current_latest
+	}
+	pub(super) fn reads_arrivals(&self, channel: Id) -> bool {
+		self.viewing_latest(channel) && !self.hold_read_ack
 	}
 	pub(crate) fn has_open_viewer(&self) -> bool {
 		self.viewing.is_some() || self.embed_viewing.is_some() || self.component_viewing.is_some()
@@ -5036,6 +5049,7 @@ impl TimelineView {
 													&mut self.formatted,
 													avatars,
 													&mut self.opening,
+													&mut self.channel_reference,
 													&mut self.download,
 													profile,
 													state,
@@ -8857,6 +8871,18 @@ mod tests {
 		assert!(!grouped(Some(&first), &next, None));
 		assert_ne!(original_key, layout_key(&next));
 		next.author.kind = model::AccountKind::Human;
+		first.author.webhook = true;
+		next.author.webhook = true;
+		assert!(grouped(Some(&first), &next, None));
+		next.author.name = "Another proxied sender".into();
+		assert!(!grouped(Some(&first), &next, None));
+		next.author.name = first.author.name.clone();
+		next.author.avatar = Some("another-proxied-avatar".into());
+		assert!(!grouped(Some(&first), &next, None));
+		first.author.webhook = false;
+		next.author.webhook = false;
+		assert!(grouped(Some(&first), &next, None));
+		next.author.avatar = first.author.avatar.clone();
 		next.edited = true;
 		assert!(grouped(Some(&first), &next, None));
 		next.edited = false;
@@ -11820,6 +11846,7 @@ mod tests {
 					&message,
 					&mut FormatCache::default(),
 					&mut crate::avatars::Avatars::default(),
+					&mut None,
 					&mut None,
 					&mut crate::attachments::DownloadUi::default(),
 					&mut profile,

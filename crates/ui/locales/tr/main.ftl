@@ -312,6 +312,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = Sentetik ataşman
 # Context: open_original
 attachments-open-original-open-original = Orijinali aç…
 # Context: pending_card
+attachments-mark-spoiler = Eki spoiler olarak işaretle
+attachments-remove-spoiler = Spoiler işaretini kaldır
+attachments-spoiler-label = Spoiler
 attachments-pending-card-remove-attachment = Eki kaldır
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Tam boyutlu önizleme kullanılamıyor
@@ -898,6 +901,8 @@ emoji-picker-search-emoji = Mükemmel emojiyi bulun
 # Context: popup
 emoji-picker-search-emoji-label = Emojiyi ada göre ara
 # Context: popup
+emoji-picker-search-favorites = Favorilerde ara
+emoji-picker-search-favorites-label = Favori GIF'lerde ara
 emoji-picker-search-gifs-label = KLIPY'de GIF arayın
 # Context: popup
 emoji-picker-search-klipy = KLIPY'de ara
@@ -2239,7 +2244,7 @@ reading-chat-reading-settings-compact-message-spacing = Sıkı mesaj aralığı
 # Context: chat_reading_settings
 reading-chat-reading-settings-tighter-gaps-between-message-groups = Mesaj grupları arasındaki daha dar boşluklar ekrana daha fazla mesaj sığdırır.
 # Context: chat_reading_settings
-reading-chat-reading-settings-visible-chat-gifs-play-automatically = Görünür sohbet GIF'leri otomatik olarak oynatılır.
+reading-chat-reading-settings-visible-chat-gifs-play-automatically = Görünür sohbet GIF'leri otomatik olarak oynatılır. Kapalıyken bir GIF, imleci üzerine getirdiğinizde veya açtığınızda oynatılır.
 # Context: layout_settings
 reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Geniş pencerelerde kanal ve konuşma listesi genişliği.
 # Context: layout_settings
@@ -4052,6 +4057,7 @@ user-menu-contents-add-note = Not Ekle
 user-menu-contents-block = Engellemek
 # Context: contents
 user-menu-contents-close-dm = DM'yi kapat
+user-menu-contents-remove-from-group = Gruptan Çıkar
 # Context: contents
 user-menu-contents-edit-friend-nickname = Arkadaşın Takma Adını Düzenle
 # Context: contents
@@ -4930,6 +4936,11 @@ moderation-confirm-ban = Yasakla
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = Bu eklentinin henüz gösterecek bir şeyi yok.
+
+group-add-title = DM'e arkadaş ekle
+group-add-subtitle = Bu gruba eklemek için bir arkadaş seç.
+group-add-full = Bu grup 10 kişilik sınıra ulaştı.
+group-add-confirm = Arkadaş Ekle
 
 # Context: appearance_settings
 settings-appearance-window-and-motion = Pencere ve hareket

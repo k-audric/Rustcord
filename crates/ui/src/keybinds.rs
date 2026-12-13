@@ -170,20 +170,88 @@ struct ConflictNotice {
 	time: f64,
 }
 
-impl Default for ConflictNotice {
-	fn default() -> Self {
-		Self {
-			target: CaptureTarget::BuiltIn(KeybindAction::ShowShortcuts),
-			conflicting_action: KeybindAction::ShowShortcuts,
-			time: 0.0,
-		}
-	}
-}
+#[derive(Clone, Default)]
+struct ConflictNotices(Vec<ConflictNotice>);
+
+const CONFLICT_NOTICE_SECONDS: f64 = 2.5;
 
 /// Set on the frame a shortcut button starts capture, so the Enter or Space that
 /// activated it from the keyboard is not recorded as the new binding.
 #[derive(Clone, Copy, Default)]
 struct CaptureStarted;
+
+#[derive(Clone, Default, Debug)]
+struct SideCapture {
+	armed: Option<Key>,
+	held: u8,
+	tainted: bool,
+	others: Vec<Key>,
+}
+
+fn is_side_key(key: Key) -> bool {
+	model::keybinds::is_side_modifier(key.name())
+}
+
+fn side_bit(key: Key) -> u8 {
+	model::keybinds::SIDE_MODIFIERS
+		.iter()
+		.position(|name| *name == key.name())
+		.map_or(0, |index| 1 << index)
+}
+
+fn side_step(state: &mut SideCapture, event: &Event) -> Option<&'static str> {
+	match event {
+		Event::Key {
+			key,
+			pressed: true,
+			repeat: false,
+			..
+		} if is_side_key(*key) => {
+			state.tainted |= state.held != 0;
+			state.held |= side_bit(*key);
+			state.armed = (!state.tainted && state.others.is_empty()).then_some(*key);
+		}
+		Event::Key {
+			key,
+			pressed: false,
+			..
+		} if is_side_key(*key) => {
+			state.held &= !side_bit(*key);
+			let recorded = (state.armed == Some(*key)).then(|| key.name());
+			state.armed = None;
+			if state.held == 0 {
+				state.tainted = false;
+			}
+			return recorded;
+		}
+		Event::Key {
+			key,
+			pressed,
+			repeat: false,
+			..
+		} if !is_side_key(*key) => {
+			state.others.retain(|held| held != key);
+			if *pressed {
+				state.others.push(*key);
+			}
+			state.armed = None;
+		}
+		Event::PointerButton { pressed: true, .. } | Event::Copy | Event::Cut | Event::Paste(_) => {
+			state.armed = None;
+		}
+		Event::WindowFocused(false) => *state = SideCapture::default(),
+		_ => {}
+	}
+	None
+}
+
+fn side_capture_id() -> egui::Id {
+	egui::Id::unique("keybind_side_capture")
+}
+
+fn side_keys_supported() -> bool {
+	!(cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some())
+}
 
 fn capture(ui: &mut egui::Ui, bindings: &mut Keybinds, capturing: &mut Option<CaptureTarget>) {
 	let Some(target) = *capturing else {
@@ -193,11 +261,44 @@ fn capture(ui: &mut egui::Ui, bindings: &mut Keybinds, capturing: &mut Option<Ca
 		.data_mut(|data| data.remove_temp::<CaptureStarted>(capture_started_id()))
 		.is_some()
 	{
+		let (held, others) = ui.input(|input| {
+			let held = input
+				.keys_down
+				.iter()
+				.fold(0, |held, key| held | side_bit(*key));
+			let others = input
+				.keys_down
+				.iter()
+				.copied()
+				.filter(|key| !is_side_key(*key))
+				.collect();
+			(held, others)
+		});
+		let side = SideCapture {
+			held,
+			tainted: held != 0,
+			others,
+			..SideCapture::default()
+		};
+		ui.data_mut(|data| data.insert_temp(side_capture_id(), side));
 		return;
 	}
+	let action = match target {
+		CaptureTarget::BuiltIn(action) => Some(action),
+		CaptureTarget::Custom(index) => bindings.custom.get(index).map(|binding| binding.action),
+	};
+	let side_allowed = action.is_some_and(KeybindAction::is_global) && side_keys_supported();
+	let mut side = ui.data_mut(|data| {
+		data.get_temp_mut_or_default::<SideCapture>(side_capture_id())
+			.clone()
+	});
 	let mut captured = None;
 	let mut cancelled = false;
 	for event in ui.input(|input| input.events.clone()) {
+		if side_allowed && let Some(name) = side_step(&mut side, &event) {
+			captured = Some(KeyChord::new(name, 0));
+			break;
+		}
 		match event {
 			Event::Key {
 				key,
@@ -205,13 +306,15 @@ fn capture(ui: &mut egui::Ui, bindings: &mut Keybinds, capturing: &mut Option<Ca
 				repeat: false,
 				modifiers,
 				..
-			} => {
+			} if !is_side_key(key) => {
 				if key == Key::Escape {
 					cancelled = true;
 				} else if let Some(name) = key_name(key) {
 					captured = Some(KeyChord::new(name, modifier_bits(modifiers)));
 				}
-				break;
+				if cancelled || captured.is_some() {
+					break;
+				}
 			}
 			// Left and right click stay reserved for pointing, so either one cancels.
 			Event::PointerButton {
@@ -229,6 +332,7 @@ fn capture(ui: &mut egui::Ui, bindings: &mut Keybinds, capturing: &mut Option<Ca
 			_ => {}
 		}
 	}
+	ui.data_mut(|data| data.insert_temp(side_capture_id(), side));
 	if cancelled || captured.is_some() {
 		// The press that ended capture must not also act on the rest of this frame.
 		ui.input_mut(|input| {
@@ -243,23 +347,12 @@ fn capture(ui: &mut egui::Ui, bindings: &mut Keybinds, capturing: &mut Option<Ca
 	if cancelled {
 		*capturing = None;
 	} else if let Some(chord) = captured {
-		let (ignore_builtin, ignore_custom) = match target {
-			CaptureTarget::BuiltIn(action) => (Some(action), None),
-			CaptureTarget::Custom(index) => (None, Some(index)),
+		let conflict = match target {
+			CaptureTarget::BuiltIn(action) => bindings.conflict(&chord, Some(action), None),
+			CaptureTarget::Custom(index) => bindings.custom_conflict(index, &chord),
 		};
-		if let Some(other) = bindings.conflict(&chord, ignore_builtin, ignore_custom) {
-			let now = ui.input(|input| input.time);
-			ui.data_mut(|data| {
-				data.insert_temp(
-					egui::Id::unique("keybind_conflict"),
-					ConflictNotice {
-						target,
-						conflicting_action: other,
-						time: now,
-					},
-				);
-			});
-			ui.ctx().request_repaint();
+		if let Some(other) = conflict {
+			show_conflict(ui, target, other);
 		} else {
 			match target {
 				CaptureTarget::BuiltIn(action) => *bindings.chord_mut(action) = chord,
@@ -270,11 +363,30 @@ fn capture(ui: &mut egui::Ui, bindings: &mut Keybinds, capturing: &mut Option<Ca
 				}
 			}
 			ui.data_mut(|data| {
-				data.remove_temp::<ConflictNotice>(egui::Id::unique("keybind_conflict"));
+				data.remove_temp::<ConflictNotices>(egui::Id::unique("keybind_conflict"));
 			});
 		}
 		*capturing = None;
 	}
+}
+
+fn show_conflict(ui: &egui::Ui, target: CaptureTarget, conflicting_action: KeybindAction) {
+	let now = ui.input(|input| input.time);
+	ui.data_mut(|data| {
+		let mut notices: ConflictNotices = data
+			.get_temp(egui::Id::unique("keybind_conflict"))
+			.unwrap_or_default();
+		notices.0.retain(|notice| {
+			notice.target != target && now - notice.time < CONFLICT_NOTICE_SECONDS
+		});
+		notices.0.push(ConflictNotice {
+			target,
+			conflicting_action,
+			time: now,
+		});
+		data.insert_temp(egui::Id::unique("keybind_conflict"), notices);
+	});
+	ui.ctx().request_repaint();
 }
 
 fn section(
@@ -315,13 +427,14 @@ fn row(
 			egui::Layout::left_to_right(egui::Align::Center),
 			|ui| {
 				ui.label(action.label());
-				if action.is_global() && bindings.global_enabled {
+				if bindings.builtin_is_global(action) && bindings.global_enabled {
 					ui.label(
 						RichText::new(crate::i18n::translate("keybinds-row-global"))
 							.size(10.0)
 							.color(colors.accent),
 					);
 				}
+				side_needs_global_hint(ui, action, bindings.chord(action), bindings.global_enabled);
 				if let Some(msg) = &conflict_text {
 					let text_color = colors.danger.gamma_multiply(fade_alpha);
 					ui.add_space(6.0);
@@ -339,18 +452,35 @@ fn row(
 					*capturing = None;
 				}
 				ui.data_mut(|data| {
-					data.remove_temp::<ConflictNotice>(egui::Id::unique("keybind_conflict"));
+					data.remove_temp::<ConflictNotices>(egui::Id::unique("keybind_conflict"));
 				});
 			}
 			if shortcut_button(ui, bindings.chord(action), active, blink_factor).clicked() {
 				*capturing = Some(target);
 				ui.data_mut(|data| {
-					data.remove_temp::<ConflictNotice>(egui::Id::unique("keybind_conflict"));
+					data.remove_temp::<ConflictNotices>(egui::Id::unique("keybind_conflict"));
 					data.insert_temp(capture_started_id(), CaptureStarted);
 				});
 			}
 		});
 	});
+}
+
+fn side_needs_global_hint(
+	ui: &mut egui::Ui,
+	action: KeybindAction,
+	chord: &KeyChord,
+	global_enabled: bool,
+) {
+	if action.is_global() && !global_enabled && model::keybinds::is_side_modifier(&chord.key) {
+		ui.label(
+			RichText::new(crate::i18n::translate(
+				"keybinds-side-modifier-needs-global",
+			))
+			.size(11.0)
+			.color(design::palette(ui).muted),
+		);
+	}
 }
 
 /// Final card: extra bindings the user adds on top of the fixed rows above.
@@ -399,7 +529,7 @@ fn custom_section(
 					chord: KeyChord::new("", 0),
 				});
 				ui.data_mut(|data| {
-					data.remove_temp::<ConflictNotice>(egui::Id::unique("keybind_conflict"));
+					data.remove_temp::<ConflictNotices>(egui::Id::unique("keybind_conflict"));
 				});
 			}
 			remove
@@ -415,7 +545,7 @@ fn custom_section(
 			other => other,
 		};
 		ui.data_mut(|data| {
-			data.remove_temp::<ConflictNotice>(egui::Id::unique("keybind_conflict"));
+			data.remove_temp::<ConflictNotices>(egui::Id::unique("keybind_conflict"));
 		});
 	}
 }
@@ -451,6 +581,19 @@ fn custom_row(
 							);
 						}
 					});
+				let binding = &mut bindings.custom[index];
+				if !binding.action.is_global()
+					&& model::keybinds::is_side_modifier(&binding.chord.key)
+				{
+					binding.chord = KeyChord::new("", 0);
+				}
+				let chord = bindings.custom[index].chord.clone();
+				if chord != KeyChord::new("", 0)
+					&& let Some(other) = bindings.custom_conflict(index, &chord)
+				{
+					bindings.custom[index].chord = KeyChord::new("", 0);
+					show_conflict(ui, target, other);
+				}
 				if action.is_global() && bindings.global_enabled {
 					ui.label(
 						RichText::new(crate::i18n::translate("keybinds-row-global"))
@@ -458,6 +601,12 @@ fn custom_row(
 							.color(colors.accent),
 					);
 				}
+				side_needs_global_hint(
+					ui,
+					action,
+					&bindings.custom[index].chord,
+					bindings.global_enabled,
+				);
 				if let Some(msg) = &conflict_text {
 					let text_color = colors.danger.gamma_multiply(fade_alpha);
 					ui.add_space(6.0);
@@ -474,7 +623,7 @@ fn custom_row(
 			if shortcut_button(ui, &bindings.custom[index].chord, active, blink_factor).clicked() {
 				*capturing = Some(target);
 				ui.data_mut(|data| {
-					data.remove_temp::<ConflictNotice>(egui::Id::unique("keybind_conflict"));
+					data.remove_temp::<ConflictNotices>(egui::Id::unique("keybind_conflict"));
 					data.insert_temp(capture_started_id(), CaptureStarted);
 				});
 			}
@@ -485,13 +634,15 @@ fn custom_row(
 
 /// Blink strength, fade alpha and the conflict message for the row being captured.
 fn conflict_visual(ui: &egui::Ui, target: CaptureTarget) -> (f32, f32, Option<String>) {
-	let notice: Option<ConflictNotice> =
+	let notices: Option<ConflictNotices> =
 		ui.data(|data| data.get_temp(egui::Id::unique("keybind_conflict")));
-	let Some(notice) = notice.filter(|notice| notice.target == target) else {
+	let Some(notice) =
+		notices.and_then(|notices| notices.0.into_iter().find(|notice| notice.target == target))
+	else {
 		return (0.0, 0.0, None);
 	};
 	let elapsed = (ui.input(|input| input.time) - notice.time) as f32;
-	const TOTAL_DURATION: f32 = 2.5;
+	const TOTAL_DURATION: f32 = CONFLICT_NOTICE_SECONDS as f32;
 	const FADE_START: f32 = 1.0;
 	if elapsed >= TOTAL_DURATION {
 		return (0.0, 0.0, None);
@@ -548,6 +699,19 @@ fn egui_modifiers(bits: u8) -> Modifiers {
 /// Extra Shift still matches, so a symbol that needs Shift on some layouts keeps working. Extra
 /// Alt does not: Windows reports AltGr as Ctrl+Alt, and AltGr+Q must type @ rather than run
 /// a Ctrl+Q shortcut.
+pub(crate) fn works_while_typing(chord: &KeyChord) -> bool {
+	let function_key = chord
+		.key
+		.strip_prefix('F')
+		.and_then(|number| number.parse::<u8>().ok())
+		.is_some_and(|number| (1..=35).contains(&number));
+	function_key
+		|| model::keybinds::is_mouse_button(&chord.key)
+		|| chord.modifiers
+			& (model::keybinds::PRIMARY | model::keybinds::CTRL | model::keybinds::ALT)
+			!= 0
+}
+
 pub(crate) fn pressed(input: &mut InputState, chord: &KeyChord) -> bool {
 	let wanted = egui_modifiers(chord.modifiers);
 	let modifiers_match = |modifiers: Modifiers| {
@@ -777,6 +941,16 @@ pub(crate) fn display_key(name: &str) -> String {
 		"PrintScreen" => "PrtSc".into(),
 		"Menu" => "Menu".into(),
 		"Fn" => "Fn".into(),
+		"ControlLeft" if cfg!(target_os = "macos") => "Left Control".into(),
+		"ControlRight" if cfg!(target_os = "macos") => "Right Control".into(),
+		"AltLeft" if cfg!(target_os = "macos") => "Left Option".into(),
+		"AltRight" if cfg!(target_os = "macos") => "Right Option".into(),
+		"ControlLeft" => "Left Ctrl".into(),
+		"ControlRight" => "Right Ctrl".into(),
+		"ShiftLeft" => "Left Shift".into(),
+		"ShiftRight" => "Right Shift".into(),
+		"AltLeft" => "Left Alt".into(),
+		"AltRight" => "Right Alt".into(),
 		"MouseMiddle" => "Mouse 3".into(),
 		"MouseExtra1" => "Mouse 4".into(),
 		"MouseExtra2" => "Mouse 5".into(),
@@ -1246,5 +1420,292 @@ mod tests {
 		assert_eq!(capturing, None);
 		assert!(!escape_remaining);
 		assert_eq!(bindings, Keybinds::default());
+	}
+
+	fn key(key: Key, pressed: bool, modifiers: Modifiers) -> Event {
+		Event::Key {
+			key,
+			physical_key: None,
+			pressed,
+			repeat: false,
+			modifiers,
+		}
+	}
+
+	fn record_after(
+		action: KeybindAction,
+		before: Vec<Event>,
+		frames: Vec<Vec<Event>>,
+	) -> (Keybinds, bool) {
+		let mut bindings = Keybinds::default();
+		let mut capturing = None;
+		let ctx = egui::Context::default();
+		capture_frame(&ctx, before, &mut bindings, &mut capturing);
+		capturing = Some(CaptureTarget::BuiltIn(action));
+		ctx.data_mut(|data| data.insert_temp(capture_started_id(), CaptureStarted));
+		capture_frame(&ctx, Vec::new(), &mut bindings, &mut capturing);
+		for events in frames {
+			capture_frame(&ctx, events, &mut bindings, &mut capturing);
+		}
+		(bindings, capturing.is_some())
+	}
+
+	fn record(action: KeybindAction, frames: Vec<Vec<Event>>) -> (Keybinds, bool) {
+		record_after(action, Vec::new(), frames)
+	}
+
+	#[test]
+	fn lone_side_modifier_records_on_release() {
+		let down = key(Key::ControlRight, true, Modifiers::CTRL);
+		let up = key(Key::ControlRight, false, Modifiers::NONE);
+		for frames in [
+			vec![vec![down.clone()], vec![up.clone()]],
+			vec![vec![down.clone(), up.clone()]],
+		] {
+			let (bindings, still) = record(KeybindAction::PushToTalk, frames);
+			if !side_keys_supported() {
+				assert!(still);
+				assert_eq!(bindings, Keybinds::default());
+				continue;
+			}
+			assert!(!still);
+			assert_eq!(
+				bindings.chord(KeybindAction::PushToTalk),
+				&KeyChord::new("ControlRight", 0)
+			);
+			assert_eq!(
+				chord_parts(bindings.chord(KeybindAction::PushToTalk))
+					.last()
+					.map(String::as_str),
+				Some(if cfg!(target_os = "macos") {
+					"Right Control"
+				} else {
+					"Right Ctrl"
+				})
+			);
+		}
+		let (bindings, still) = record(KeybindAction::Bold, vec![vec![down], vec![up]]);
+		assert!(still);
+		assert_eq!(bindings, Keybinds::default());
+	}
+
+	#[test]
+	fn side_modifier_does_not_record_with_other_input() {
+		let ctrl = |pressed| {
+			key(
+				Key::ControlLeft,
+				pressed,
+				if pressed {
+					Modifiers::CTRL
+				} else {
+					Modifiers::NONE
+				},
+			)
+		};
+		let (bindings, still) = record(
+			KeybindAction::PushToTalk,
+			vec![
+				vec![ctrl(true)],
+				vec![key(Key::K, true, Modifiers::CTRL)],
+				vec![ctrl(false)],
+			],
+		);
+		assert!(!still);
+		assert_eq!(
+			bindings.chord(KeybindAction::PushToTalk),
+			&KeyChord::new("K", modifier_bits(Modifiers::CTRL))
+		);
+		let shift = |pressed| key(Key::ShiftRight, pressed, Modifiers::NONE);
+		let alt = |pressed| key(Key::AltLeft, pressed, Modifiers::NONE);
+		for frames in [
+			vec![
+				vec![ctrl(true)],
+				vec![shift(true)],
+				vec![shift(false)],
+				vec![ctrl(false)],
+			],
+			vec![
+				vec![ctrl(true)],
+				vec![shift(true)],
+				vec![shift(false)],
+				vec![alt(true)],
+				vec![alt(false)],
+			],
+			vec![vec![ctrl(true)], vec![Event::Copy], vec![ctrl(false)]],
+			vec![
+				vec![ctrl(true)],
+				vec![Event::WindowFocused(false)],
+				vec![ctrl(false)],
+			],
+			vec![vec![ctrl(false)]],
+		] {
+			let (bindings, still) = record(KeybindAction::PushToTalk, frames);
+			assert!(still);
+			assert_eq!(bindings, Keybinds::default());
+		}
+		for before in [vec![ctrl(true)], vec![key(Key::A, true, Modifiers::NONE)]] {
+			let (bindings, still) = record_after(
+				KeybindAction::PushToTalk,
+				before,
+				vec![vec![shift(true)], vec![shift(false)]],
+			);
+			assert!(still);
+			assert_eq!(bindings, Keybinds::default());
+		}
+	}
+
+	#[test]
+	fn focus_loss_forgets_side_keys_released_elsewhere() {
+		let shift = |pressed| key(Key::ShiftRight, pressed, Modifiers::NONE);
+		let (bindings, still) = record(
+			KeybindAction::PushToTalk,
+			vec![
+				vec![key(Key::ControlLeft, true, Modifiers::CTRL)],
+				vec![Event::WindowFocused(false)],
+				vec![Event::WindowFocused(true)],
+				vec![shift(true)],
+				vec![shift(false)],
+			],
+		);
+		if side_keys_supported() {
+			assert!(!still);
+			assert_eq!(
+				bindings.chord(KeybindAction::PushToTalk),
+				&KeyChord::new("ShiftRight", 0)
+			);
+		}
+	}
+
+	#[test]
+	fn side_recording_follows_event_order_within_a_frame() {
+		let rctrl = |pressed| key(Key::ControlRight, pressed, Modifiers::NONE);
+		let other = |pressed| key(Key::F35, pressed, Modifiers::NONE);
+		for (frames, recorded) in [
+			(vec![vec![rctrl(true), rctrl(false), other(true)]], true),
+			(
+				vec![vec![other(true), rctrl(true), rctrl(false), other(false)]],
+				false,
+			),
+			(
+				vec![
+					vec![other(true), other(false)],
+					vec![rctrl(true)],
+					vec![rctrl(false)],
+				],
+				true,
+			),
+		] {
+			let (bindings, still) = record(KeybindAction::PushToTalk, frames);
+			let recorded = recorded && side_keys_supported();
+			assert_eq!(still, !recorded);
+			assert_eq!(
+				bindings.chord(KeybindAction::PushToTalk) == &KeyChord::new("ControlRight", 0),
+				recorded
+			);
+		}
+	}
+
+	#[test]
+	fn custom_mute_row_repeat_and_custom_section_notices() {
+		let mut bindings = Keybinds::default();
+		let mute_chord = bindings.toggle_mute.clone();
+		bindings.custom = [
+			KeybindAction::ToggleDeafen,
+			KeybindAction::Bold,
+			KeybindAction::ToggleMute,
+		]
+		.map(|action| CustomBinding {
+			action,
+			chord: KeyChord::new("", 0),
+		})
+		.to_vec();
+		for index in 0..bindings.custom.len() {
+			let mut capturing = Some(CaptureTarget::Custom(index));
+			capture_frame(
+				&egui::Context::default(),
+				vec![Event::Key {
+					key: Key::M,
+					physical_key: None,
+					pressed: true,
+					repeat: false,
+					modifiers: egui_modifiers(mute_chord.modifiers),
+				}],
+				&mut bindings,
+				&mut capturing,
+			);
+			assert_eq!(capturing, None);
+		}
+		let recorded: Vec<bool> = bindings
+			.custom
+			.iter()
+			.map(|binding| binding.chord == mute_chord)
+			.collect();
+		assert_eq!(recorded, [false, false, true]);
+	}
+
+	fn custom_section_frame(bindings: &mut Keybinds) -> egui::Context {
+		let ctx = egui::Context::default();
+		let mut capturing = None;
+		let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+			custom_section(ui, bindings, &mut capturing);
+		});
+		output.textures_delta.clear();
+		ctx
+	}
+
+	fn conflict_notices(ctx: &egui::Context) -> Vec<(CaptureTarget, KeybindAction)> {
+		let notices: Option<ConflictNotices> =
+			ctx.data(|data| data.get_temp(egui::Id::unique("keybind_conflict")));
+		notices
+			.map(|notices| notices.0)
+			.unwrap_or_default()
+			.into_iter()
+			.map(|notice| (notice.target, notice.conflicting_action))
+			.collect()
+	}
+
+	#[test]
+	fn custom_rows_on_the_other_default_voice_chord_are_cleared_each_with_a_notice() {
+		let defaults = Keybinds::default();
+		let mut bindings = Keybinds {
+			custom: vec![
+				CustomBinding {
+					action: KeybindAction::ToggleDeafen,
+					chord: defaults.toggle_mute.clone(),
+				},
+				CustomBinding {
+					action: KeybindAction::ToggleMute,
+					chord: defaults.toggle_deafen.clone(),
+				},
+			],
+			..Default::default()
+		};
+		let ctx = custom_section_frame(&mut bindings);
+
+		assert_eq!(bindings.custom[0].chord, KeyChord::new("", 0));
+		assert_eq!(bindings.custom[1].chord, KeyChord::new("", 0));
+		assert_eq!(
+			conflict_notices(&ctx),
+			[
+				(CaptureTarget::Custom(0), KeybindAction::ToggleMute),
+				(CaptureTarget::Custom(1), KeybindAction::ToggleDeafen),
+			]
+		);
+	}
+
+	#[test]
+	fn custom_mute_row_keeps_the_in_app_default_mute_chord() {
+		let mute = Keybinds::default().toggle_mute;
+		let mut bindings = Keybinds {
+			custom: vec![CustomBinding {
+				action: KeybindAction::ToggleMute,
+				chord: mute.clone(),
+			}],
+			..Default::default()
+		};
+		let ctx = custom_section_frame(&mut bindings);
+
+		assert_eq!(bindings.custom[0].chord, mute);
+		assert_eq!(conflict_notices(&ctx), []);
 	}
 }

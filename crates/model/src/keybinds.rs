@@ -46,8 +46,24 @@ pub fn is_mouse_button(name: &str) -> bool {
 	matches!(name, "MouseMiddle" | "MouseExtra1" | "MouseExtra2")
 }
 
+pub const SIDE_MODIFIERS: [&str; 6] = [
+	"ControlLeft",
+	"ControlRight",
+	"ShiftLeft",
+	"ShiftRight",
+	"AltLeft",
+	"AltRight",
+];
+
+pub fn is_side_modifier(name: &str) -> bool {
+	SIDE_MODIFIERS.contains(&name)
+}
+
 /// Upper bound on user-defined extra bindings, keeping saved preferences small.
 pub const MAX_CUSTOM_BINDINGS: usize = 32;
+
+const DEFAULT_TOGGLE_MUTE: (&str, u8) = ("M", PRIMARY | SHIFT);
+const DEFAULT_TOGGLE_DEAFEN: (&str, u8) = ("D", PRIMARY | SHIFT);
 
 /// Discord's push-to-talk release delay range and default, in milliseconds.
 pub const MAX_PUSH_TO_TALK_RELEASE_MS: u16 = 2000;
@@ -311,8 +327,8 @@ impl Default for Keybinds {
 			spoiler: KeyChord::new("P", PRIMARY | SHIFT),
 			push_to_talk: KeyChord::new("V", 0),
 			push_to_mute: KeyChord::new("", 0),
-			toggle_mute: KeyChord::new("M", PRIMARY | SHIFT),
-			toggle_deafen: KeyChord::new("D", PRIMARY | SHIFT),
+			toggle_mute: KeyChord::new(DEFAULT_TOGGLE_MUTE.0, DEFAULT_TOGGLE_MUTE.1),
+			toggle_deafen: KeyChord::new(DEFAULT_TOGGLE_DEAFEN.0, DEFAULT_TOGGLE_DEAFEN.1),
 			copy_issue_diagnostics: KeyChord::new("", 0),
 			push_to_talk_release_ms: DEFAULT_PUSH_TO_TALK_RELEASE_MS,
 			custom: Vec::new(),
@@ -406,6 +422,28 @@ impl Keybinds {
 			)
 	}
 
+	pub fn builtin_is_global(&self, action: KeybindAction) -> bool {
+		let default = match action {
+			KeybindAction::ToggleMute => DEFAULT_TOGGLE_MUTE,
+			KeybindAction::ToggleDeafen => DEFAULT_TOGGLE_DEAFEN,
+			_ => return action.is_global(),
+		};
+		let chord = self.chord(action);
+		(chord.key.as_str(), chord.modifiers) != default
+	}
+
+	pub fn global_chords(&self, action: KeybindAction) -> impl Iterator<Item = &KeyChord> {
+		std::iter::once(self.chord(action))
+			.filter(move |chord| self.builtin_is_global(action) && chord.is_valid())
+			.chain(
+				self.custom
+					.iter()
+					.filter(move |binding| action.is_global() && binding.action == action)
+					.map(|binding| &binding.chord)
+					.filter(|chord| chord.is_valid()),
+			)
+	}
+
 	/// First action already bound to `chord`, ignoring one built-in action and one custom row.
 	pub fn conflict(
 		&self,
@@ -426,6 +464,15 @@ impl Keybinds {
 					})
 					.map(|(_, binding)| binding.action)
 			})
+	}
+
+	pub fn custom_conflict(&self, index: usize, chord: &KeyChord) -> Option<KeybindAction> {
+		let ignore_builtin = self
+			.custom
+			.get(index)
+			.map(|binding| binding.action)
+			.filter(|action| action.is_global() && !self.builtin_is_global(*action));
+		self.conflict(chord, ignore_builtin, Some(index))
 	}
 
 	/// The release delay within Discord's range.
@@ -520,5 +567,83 @@ mod tests {
 			})
 			.collect();
 		assert!(!bindings.is_valid());
+	}
+
+	#[test]
+	fn default_mute_and_deafen_stay_in_app_while_rebound_and_custom_chords_are_global() {
+		let global = |bindings: &Keybinds, action: KeybindAction| {
+			bindings
+				.global_chords(action)
+				.cloned()
+				.collect::<Vec<KeyChord>>()
+		};
+		let mut bindings = Keybinds::default();
+		for action in [KeybindAction::ToggleMute, KeybindAction::ToggleDeafen] {
+			assert!(global(&bindings, action).is_empty());
+			assert!(!bindings.builtin_is_global(action));
+			assert_eq!(bindings.chords(action).count(), 1);
+		}
+		assert_eq!(
+			global(&bindings, KeybindAction::PushToTalk),
+			vec![KeyChord::new("V", 0)]
+		);
+
+		let default_mute = bindings.toggle_mute.clone();
+		bindings.custom = vec![
+			CustomBinding {
+				action: KeybindAction::ToggleMute,
+				chord: default_mute.clone(),
+			},
+			CustomBinding {
+				action: KeybindAction::Bold,
+				chord: KeyChord::new("F9", 0),
+			},
+		];
+		assert_eq!(
+			global(&bindings, KeybindAction::ToggleMute),
+			vec![default_mute]
+		);
+		assert!(global(&bindings, KeybindAction::Bold).is_empty());
+
+		bindings.toggle_mute = KeyChord::new("F13", 0);
+		assert!(bindings.builtin_is_global(KeybindAction::ToggleMute));
+		assert_eq!(global(&bindings, KeybindAction::ToggleMute).len(), 2);
+	}
+
+	fn with_custom_row(action: KeybindAction, chord: &KeyChord) -> Keybinds {
+		Keybinds {
+			custom: vec![CustomBinding {
+				action,
+				chord: chord.clone(),
+			}],
+			..Default::default()
+		}
+	}
+
+	#[test]
+	fn custom_deafen_row_clashes_with_the_default_mute_chord() {
+		let mute = Keybinds::default().toggle_mute;
+		let bindings = with_custom_row(KeybindAction::ToggleDeafen, &mute);
+		assert_eq!(
+			bindings.custom_conflict(0, &mute),
+			Some(KeybindAction::ToggleMute)
+		);
+	}
+
+	#[test]
+	fn custom_mute_row_clashes_with_the_default_deafen_chord() {
+		let deafen = Keybinds::default().toggle_deafen;
+		let bindings = with_custom_row(KeybindAction::ToggleMute, &deafen);
+		assert_eq!(
+			bindings.custom_conflict(0, &deafen),
+			Some(KeybindAction::ToggleDeafen)
+		);
+	}
+
+	#[test]
+	fn custom_mute_row_may_repeat_the_in_app_default_mute_chord() {
+		let mute = Keybinds::default().toggle_mute;
+		let bindings = with_custom_row(KeybindAction::ToggleMute, &mute);
+		assert_eq!(bindings.custom_conflict(0, &mute), None);
 	}
 }

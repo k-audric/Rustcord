@@ -62,6 +62,10 @@ pub enum Action {
 		assigned: bool,
 	},
 	Shortcut(Intent),
+	RemoveFromGroup {
+		channel: model::Id,
+		user: model::Id,
+	},
 	/// Opens the timeout, kick or ban confirmation for a server member.
 	Moderate {
 		guild: model::Id,
@@ -94,6 +98,7 @@ pub(super) fn prepare(action: Action, state: &mut State) -> Option<Command> {
 		Action::AcceptFriend(user) => state.resolve_friend_request(user, true),
 		Action::MarkRead(channel) => state.prepare_mark_channel_read(channel),
 		Action::CloseDm(channel) => state.close_dm(channel),
+		Action::RemoveFromGroup { channel, user } => state.remove_group_recipient(channel, user),
 		Action::Block { user, blocked } => state.set_user_blocked(user, blocked),
 		Action::Ignore { user, ignored } => state.set_user_ignored(user, ignored),
 		Action::Mute { channel, muted } => state.set_dm_muted(channel, muted),
@@ -827,6 +832,33 @@ pub(crate) fn contents_with_voice(
 				design::copy_text(ui.ctx(), user.id.to_string(), "Copied user ID");
 				ui.ctx()
 					.open_url(egui::OpenUrl::new_tab(crate::profiles::REPORT_URL));
+				ui.close();
+			}
+			if let Some(group) = place
+				.channel(state)
+				.filter(|id| state.selected == Some(*id))
+				.and_then(|id| state.channel(id))
+				.filter(|group| {
+					group.guild.is_none()
+						&& group.kind == 3
+						&& group.recipients.iter().any(|member| member.id == user.id)
+				})
+				&& ui
+					.add_enabled_ui(enabled && !state.group_action_pending(), |ui| {
+						context_menu::action(
+							ui,
+							Leading::None,
+							&crate::i18n::translate("user-menu-contents-remove-from-group"),
+							true,
+						)
+					})
+					.inner
+					.clicked()
+			{
+				*action = Some(Action::RemoveFromGroup {
+					channel: group.id,
+					user: user.id,
+				});
 				ui.close();
 			}
 		}

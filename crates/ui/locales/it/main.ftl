@@ -311,6 +311,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = Non disponibile p
 # Context: open_original
 attachments-open-original-open-original = Apri originale...
 # Context: pending_card
+attachments-mark-spoiler = Contrassegna l’allegato come spoiler
+attachments-remove-spoiler = Rimuovi il contrassegno spoiler
+attachments-spoiler-label = Spoiler
 attachments-pending-card-remove-attachment = Rimuovi l'allegato
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Anteprima a grandezza intera non disponibile
@@ -2238,7 +2241,7 @@ reading-chat-reading-settings-compact-message-spacing = Spaziatura compatta dei 
 # Context: chat_reading_settings
 reading-chat-reading-settings-tighter-gaps-between-message-groups = Spazi ridotti tra i gruppi di messaggi mostrano più messaggi sullo schermo.
 # Context: chat_reading_settings
-reading-chat-reading-settings-visible-chat-gifs-play-automatically = Le GIF di chat visibili vengono riprodotte automaticamente.
+reading-chat-reading-settings-visible-chat-gifs-play-automatically = Le GIF di chat visibili vengono riprodotte automaticamente. Se è disattivato, una GIF si riproduce quando ci passi sopra con il puntatore o la apri.
 # Context: layout_settings
 reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Larghezza dell'elenco dei canali e delle conversazioni in finestre ampie.
 # Context: layout_settings
@@ -4058,6 +4061,7 @@ user-menu-contents-add-note = Aggiungi nota
 user-menu-contents-block = Bloccare
 # Context: contents
 user-menu-contents-close-dm = Chiudi DM
+user-menu-contents-remove-from-group = Rimuovi dal gruppo
 # Context: contents
 user-menu-contents-edit-friend-nickname = Modifica il soprannome dell'amico
 # Context: contents
@@ -4944,6 +4948,11 @@ moderation-confirm-ban = Banna
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = Questo plugin non ha ancora nulla da mostrare.
+
+group-add-title = Aggiungi amici alla DM
+group-add-subtitle = Scegli un amico da aggiungere a questo gruppo.
+group-add-full = Questo gruppo ha raggiunto il limite di 10 persone.
+group-add-confirm = Aggiungi amico
 
 # Context: appearance_settings
 settings-appearance-window-and-motion = Finestra e movimento

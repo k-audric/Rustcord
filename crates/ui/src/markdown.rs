@@ -593,6 +593,15 @@ impl FormatCache {
 		self.get_part(id, 0, source)
 	}
 	pub fn get_part(&mut self, message: Id, part: u16, source: &str) -> &Formatted {
+		self.get_part_styled(message, part, source, false)
+	}
+	pub(crate) fn get_part_styled(
+		&mut self,
+		message: Id,
+		part: u16,
+		source: &str,
+		strong: bool,
+	) -> &Formatted {
 		let id = (message, part);
 		self.clock += 1;
 		if self
@@ -610,7 +619,12 @@ impl FormatCache {
 			while !source.is_char_boundary(end) {
 				end -= 1;
 			}
-			let parsed = Formatted::parse(source);
+			let mut parsed = Formatted::parse(source);
+			if strong {
+				for (_, style) in &mut parsed.spans {
+					style.strong = true;
+				}
+			}
 			let source = source[..end].to_owned();
 			self.bytes += source.capacity() + parsed.bytes();
 			self.entries.insert(id, (source, parsed, self.clock));
@@ -751,7 +765,7 @@ pub(super) fn discord_chat_link(input: &str) -> Option<ChatLink> {
 	})
 }
 
-fn copy_link(ui: &mut egui::Ui, url: &str) {
+pub(crate) fn copy_link(ui: &mut egui::Ui, url: &str) {
 	if crate::context_menu::action(
 		ui,
 		crate::context_menu::Leading::Icon(crate::icons::Icon::Link),
@@ -1726,6 +1740,7 @@ impl Formatted {
 		self.show_with_images(
 			ui,
 			opening,
+			&mut None,
 			users,
 			None,
 			profile,
@@ -1738,6 +1753,7 @@ impl Formatted {
 		&self,
 		ui: &mut egui::Ui,
 		opening: &mut Option<String>,
+		channel: &mut Option<Id>,
 		users: &[model::User],
 		source: Option<&crate::mentions::MentionSource<'_>>,
 		profile: &mut crate::profiles::ProfileSession,
@@ -1753,7 +1769,7 @@ impl Formatted {
 			users,
 			source,
 			profile,
-			(&[], &mut None, guilds, &[]),
+			(&[], channel, guilds, &[]),
 			(images, demo, &mut revealed),
 			&mut surface,
 			card_surface,
@@ -4480,6 +4496,17 @@ mod tests {
 				.collect::<String>(),
 			"🛑 <:white_check_mark:1316064437991641259>"
 		);
+		let mut cache = FormatCache::default();
+		let field_name = cache.get_part_styled(model::Id(1), 32, "5* Rating :flag_fi:", true);
+		assert_eq!(
+			field_name
+				.spans
+				.iter()
+				.map(|(text, _)| text.as_str())
+				.collect::<String>(),
+			"5* Rating \u{1f1eb}\u{1f1ee}"
+		);
+		assert!(field_name.spans.iter().all(|(_, style)| style.strong));
 		let ctx = egui::Context::default();
 		let output = ctx.run_ui(Default::default(), |ui| {
 			let mut job = egui::text::LayoutJob::default();

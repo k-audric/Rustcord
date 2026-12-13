@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, Weak};
 
 const READY: &str = "Global voice keybinds are enabled.";
 const DISABLED: &str = "Global keybinds are off. Shortcuts work while Rustcord is focused.";
+const NO_GLOBAL: &str =
+	"No voice keybinds are set to work globally. They work while Rustcord is focused.";
 #[cfg(target_os = "linux")]
 const WAYLAND_PENDING: &str = "Approve the global voice keybinds in your desktop's dialog.";
 #[cfg(target_os = "linux")]
@@ -251,7 +253,7 @@ impl Hotkeys {
 				})
 				.flat_map(|action| {
 					keybinds
-						.chords(action)
+						.global_chords(action)
 						.cloned()
 						.map(move |chord| (action, chord))
 				})
@@ -281,7 +283,7 @@ impl Hotkeys {
 		};
 
 		#[cfg(target_os = "linux")]
-		if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+		if !next.is_empty() && std::env::var_os("WAYLAND_DISPLAY").is_some() {
 			let pending = self.portal_pending.clone();
 			let registered = self.portal_registered.clone();
 			let chords = self.portal_chords.clone();
@@ -473,23 +475,37 @@ impl Hotkeys {
 	}
 
 	pub fn status(&self) -> &'static str {
-		if self.bindings.is_none() {
-			return DISABLED;
+		if let Some(status) = configured_status(self.bindings.as_deref()) {
+			return status;
 		}
 		#[cfg(target_os = "linux")]
 		if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-			return match self.portal_status.load(Ordering::Relaxed) {
-				1 => WAYLAND_PENDING,
-				2 => READY,
-				4 => MODIFIER_REQUIRED,
-				_ => WAYLAND_UNAVAILABLE,
-			};
+			return wayland_status(self.portal_status.load(Ordering::Relaxed));
 		}
 		#[cfg(target_os = "macos")]
 		if self.listen_access == Some(false) {
 			return INPUT_MONITORING;
 		}
 		self.status
+	}
+}
+
+fn configured_status(bindings: Option<&[(KeybindAction, KeyChord)]>) -> Option<&'static str> {
+	match bindings {
+		None => Some(DISABLED),
+		Some([]) => Some(NO_GLOBAL),
+		Some(_) => None,
+	}
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_status(code: u8) -> &'static str {
+	match code {
+		1 => WAYLAND_PENDING,
+		2 => READY,
+		4 => MODIFIER_REQUIRED,
+		5 => INVALID,
+		_ => WAYLAND_UNAVAILABLE,
 	}
 }
 
@@ -570,7 +586,7 @@ async fn portal(
 			&& !is_standalone_global_key(&chord.key)
 	});
 	if shortcuts.is_empty() {
-		status.store(if modifier_required { 4 } else { 3 }, Ordering::Relaxed);
+		status.store(if modifier_required { 4 } else { 5 }, Ordering::Relaxed);
 		wake();
 		return Ok(true);
 	}
@@ -930,6 +946,29 @@ mod tests {
 
 	#[cfg(target_os = "linux")]
 	#[test]
+	fn bindings_the_portal_cannot_take_are_not_reported_as_a_portal_failure() {
+		let runtime = tokio::runtime::Builder::new_current_thread()
+			.build()
+			.expect("runtime");
+		let status = Arc::new(AtomicU8::new(1));
+		let result = runtime.block_on(portal(
+			vec![(KeybindAction::PushToTalk, KeyChord::default())],
+			Arc::new(AtomicU8::new(0)),
+			Arc::new(AtomicU8::new(0)),
+			Arc::new(Mutex::new(Vec::new())),
+			(
+				Arc::new(std::sync::atomic::AtomicU64::new(0)),
+				Arc::new(std::sync::atomic::AtomicU64::new(0)),
+			),
+			status.clone(),
+			Arc::new(|| {}),
+		));
+		assert!(matches!(result, Ok(true)));
+		assert_eq!(wayland_status(status.load(Ordering::Relaxed)), INVALID);
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
 	fn portal_triggers_use_xkb_keysyms() {
 		use model::keybinds::{ALT, CTRL, PRIMARY, SHIFT};
 		for (key, keysym) in [
@@ -1021,6 +1060,27 @@ mod tests {
 		assert!(native_hotkey(&KeyChord::new("F24", 0)).is_some());
 		// Mouse buttons have no native hotkey code.
 		assert!(native_hotkey(&KeyChord::new("MouseExtra1", 0)).is_none());
+	}
+
+	#[test]
+	fn no_global_chords_is_reported_instead_of_the_platform_status() {
+		assert_eq!(configured_status(Some(&[])), Some(NO_GLOBAL));
+	}
+
+	#[test]
+	fn global_keybinds_off_is_reported_as_disabled() {
+		assert_eq!(configured_status(None), Some(DISABLED));
+	}
+
+	#[cfg(windows)]
+	#[test]
+	fn default_binds_report_no_global_keybinds() {
+		let runtime = tokio::runtime::Builder::new_current_thread()
+			.build()
+			.expect("runtime");
+		let mut hotkeys = Hotkeys::new(|| {});
+		hotkeys.sync(&Keybinds::default(), false, &runtime);
+		assert_eq!(hotkeys.status(), NO_GLOBAL);
 	}
 
 	#[test]

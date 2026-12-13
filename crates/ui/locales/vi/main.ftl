@@ -316,6 +316,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = Không có sẵn 
 # Context: open_original
 attachments-open-original-open-original = Mở bản gốc…
 # Context: pending_card
+attachments-mark-spoiler = Đánh dấu tệp đính kèm là nội dung tiết lộ
+attachments-remove-spoiler = Bỏ đánh dấu nội dung tiết lộ
+attachments-spoiler-label = Nội dung tiết lộ
 attachments-pending-card-remove-attachment = Xóa tệp đính kèm
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Không thể xem trước kích thước đầy đủ
@@ -924,6 +927,8 @@ emoji-picker-search-emoji = Tìm biểu tượng cảm xúc hoàn hảo
 # Context: popup
 emoji-picker-search-emoji-label = Tìm kiếm biểu tượng cảm xúc theo tên
 # Context: popup
+emoji-picker-search-favorites = Tìm kiếm mục yêu thích
+emoji-picker-search-favorites-label = Tìm kiếm ảnh GIF yêu thích
 emoji-picker-search-gifs-label = Tìm kiếm ảnh GIF trên KLIPY
 # Context: popup
 emoji-picker-search-klipy = Tìm kiếm KLIPY
@@ -1632,6 +1637,7 @@ keybinds-custom-section-add-extra-shortcuts-for-any-action-each-key-or-mouse-but
 keybinds-custom-section-custom-bindings = Ràng buộc tùy chỉnh
 # Context: row
 keybinds-row-global = TOÀN CẦU
+keybinds-side-modifier-needs-global = Bật Kích hoạt tổ hợp phím chung để dùng phím này.
 # Context: row
 keybinds-row-reset = Đặt lại
 # Context: show_voice
@@ -2319,7 +2325,7 @@ reading-chat-reading-settings-compact-message-spacing = Tin nhắn nhỏ gọn
 # Context: chat_reading_settings
 reading-chat-reading-settings-tighter-gaps-between-message-groups = Hiển thị tên bên cạnh tin nhắn không có hình đại diện, với khoảng cách giữa tin nhắn và dải phân cách chặt chẽ hơn.
 # Context: chat_reading_settings
-reading-chat-reading-settings-visible-chat-gifs-play-automatically = GIF trò chuyện hiển thị tự động phát.
+reading-chat-reading-settings-visible-chat-gifs-play-automatically = GIF trò chuyện hiển thị tự động phát. Khi tắt, GIF sẽ phát khi bạn di chuột lên hoặc mở nó.
 # Context: layout_settings
 reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Chiều rộng danh sách kênh và cuộc hội thoại trong cửa sổ rộng.
 # Context: layout_settings
@@ -4146,6 +4152,7 @@ user-menu-contents-add-note = Thêm ghi chú
 user-menu-contents-block = Chặn
 # Context: contents
 user-menu-contents-close-dm = Đóng tin nhắn trực tiếp
+user-menu-contents-remove-from-group = Xóa khỏi nhóm
 # Context: contents
 user-menu-contents-edit-friend-nickname = Chỉnh sửa biệt danh bạn bè
 # Context: contents
@@ -5238,6 +5245,11 @@ native-login-web-open = Mở trang đăng nhập của Discord
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = Plugin này chưa có gì để hiển thị.
+
+group-add-title = Thêm bạn vào tin nhắn trực tiếp
+group-add-subtitle = Chọn một người bạn để thêm vào nhóm này.
+group-add-full = Nhóm này đã đạt giới hạn 10 người.
+group-add-confirm = Thêm bạn
 
 # Context: appearance_settings
 settings-appearance-window-and-motion = Cửa sổ & chuyển động

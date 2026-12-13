@@ -380,6 +380,7 @@ pub fn super_properties() -> String {
 pub enum MessageContext {
 	ChatInput,
 	Forwarding,
+	AddFriendsToDm,
 }
 
 /// `X-Context-Properties` header value: standard base64 of `{"location":"…"}`.
@@ -387,6 +388,7 @@ pub fn context_properties(context: MessageContext) -> String {
 	let location = match context {
 		MessageContext::ChatInput => "chat_input",
 		MessageContext::Forwarding => "forwarding",
+		MessageContext::AddFriendsToDm => "Add Friends to DM",
 	};
 	base64(format!("{{\"location\":\"{location}\"}}").as_bytes())
 }

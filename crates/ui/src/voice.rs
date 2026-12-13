@@ -1033,13 +1033,15 @@ impl MessagingUi {
 								clip.min.x = clip.min.x.max(bounds.left());
 								clip.max.x = clip.max.x.min(bounds.right());
 								ui.set_clip_rect(clip);
+								let role_colors =
+									state.member_role_colors(entry.guild, entry.participant.user);
 								crate::name_styles::in_row(hovered, || {
 									crate::name_styles::label(
 										ui,
 										user.and_then(crate::name_styles::style),
 										name,
 										egui::TextStyle::Body.resolve(ui.style()),
-										None,
+										role_colors,
 										if hovered {
 											colors.hover
 										} else {

@@ -76,6 +76,8 @@ pub(crate) fn body_id() -> egui::Id {
 pub struct Staged<'a> {
 	pub files: &'a [(String, u64)],
 	pub textures: &'a [Option<egui::TextureHandle>],
+	pub spoilers: &'a [bool],
+	pub toggle_spoiler: &'a mut Option<usize>,
 	/// Set to ask the desktop shell for the native file chooser.
 	pub choose: &'a mut bool,
 	/// Set to the index of a card the user removed.
@@ -178,7 +180,9 @@ impl ForumUi {
 						let mut posts: Vec<&Channel> = state.forum_posts(forum);
 						let unlisted = posts.is_empty();
 						if self.sort == Sort::Created {
-							posts.sort_by_key(|post| std::cmp::Reverse(post.id));
+							posts.sort_by_key(|post| {
+								(!state.post_pinned(post.id), std::cmp::Reverse(post.id))
+							});
 						}
 						let active: Vec<_> =
 							posts.into_iter().filter(|post| matches(post)).collect();
@@ -698,12 +702,18 @@ impl ForumUi {
 								}
 								let body_selection =
 									crate::text_menu::selection_for_menu(ui.ctx(), body_id());
+								let char_limit =
+									MAX_CONTENT + model::message_options::PREFIX_ALLOWANCE;
+								crate::composer_text::paste_link_on_selection(
+									ui.ctx(),
+									body_id(),
+									&draft.body,
+									char_limit,
+								);
 								let mut body = ui.add(
 									egui::TextEdit::multiline(&mut draft.body)
 										.id(body_id())
-										.char_limit(
-											MAX_CONTENT + model::message_options::PREFIX_ALLOWANCE,
-										)
+										.char_limit(char_limit)
 										.frame(egui::Frame::NONE)
 										.hint_text(
 											RichText::new(crate::i18n::translate(
@@ -944,6 +954,22 @@ fn media_box(
 								tile.right_top() + egui::vec2(-26.0, 4.0),
 								egui::Vec2::splat(22.0),
 							);
+							let spoiler = staged.spoilers.get(index).copied().unwrap_or_default();
+							let toggle = remove.translate(egui::vec2(-24.0, 0.0));
+							let mut toggle_ui = ui.new_child(
+								egui::UiBuilder::new()
+									.id_salt(("spoiler", index))
+									.max_rect(toggle),
+							);
+							if staged.busy {
+								toggle_ui.disable();
+							}
+							let toggle_response =
+								crate::attachments::spoiler_toggle(&mut toggle_ui, 22.0, spoiler);
+							tray_focused |= toggle_response.has_focus();
+							if toggle_response.clicked() {
+								*staged.toggle_spoiler = Some(index);
+							}
 							let button = ui.interact(
 								remove,
 								tray_id.with(("remove", index)),
@@ -1059,6 +1085,10 @@ fn add_tile(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
 /// One chosen file: its image, or its file-type icon.
 fn media_tile(ui: &egui::Ui, rect: egui::Rect, staged: &Staged<'_>, index: usize) {
 	let colors = design::palette(ui);
+	if staged.spoilers.get(index).copied().unwrap_or_default() {
+		crate::attachments::spoiler_cover(ui, rect);
+		return;
+	}
 	match staged.textures.get(index).and_then(Option::as_ref) {
 		Some(texture) => {
 			crate::emoji_picker::paint_cover(ui, rect, (texture.id(), texture.resolution()), 10);
@@ -2154,11 +2184,14 @@ mod tests {
 		choose: bool,
 		remove: Option<usize>,
 		clear: bool,
+		toggle_spoiler: Option<usize>,
 	}
 	fn staged(scratch: &mut Scratch) -> Staged<'_> {
 		Staged {
 			files: &[],
 			textures: &[],
+			spoilers: &[],
+			toggle_spoiler: &mut scratch.toggle_spoiler,
 			choose: &mut scratch.choose,
 			remove: &mut scratch.remove,
 			clear: &mut scratch.clear,
@@ -2212,6 +2245,8 @@ mod tests {
 					let mut staged = Staged {
 						files: &files,
 						textures: &textures,
+						spoilers: &[],
+						toggle_spoiler: &mut scratch.toggle_spoiler,
 						choose: &mut scratch.choose,
 						remove: &mut scratch.remove,
 						clear: &mut scratch.clear,
@@ -2490,6 +2525,7 @@ mod tests {
 					}],
 					more: false,
 					previews: Vec::new(),
+					pinned: Vec::new(),
 				}),
 			);
 			forum.query.clear();

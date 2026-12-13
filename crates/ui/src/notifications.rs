@@ -441,6 +441,14 @@ impl MessagingUi {
 								continue;
 							};
 							let in_call = Some(channel.id) == call;
+							if !in_call
+								&& Some(channel.id) == state.selected
+								&& ui.is_enabled()
+								&& ui.input(|i| i.focused)
+								&& self.timeline.reads_arrivals(channel.id)
+							{
+								continue;
+							}
 							let response = if channel.kind == 3 {
 								self.avatars
 									.show_group_rail(ui, channel, RAIL_AVATAR, state.demo)
@@ -587,6 +595,62 @@ mod tests {
 		assert_eq!(view.guild, None);
 		assert_eq!(state.selected, None);
 		assert!(!view.search.open);
+	}
+
+	#[test]
+	fn rail_omits_the_direct_conversation_read_at_its_live_edge() {
+		let mut state = test_support::notification_demo_state();
+		state.selected = Some(Id(22));
+		let name = state.channel(Id(22)).unwrap().name.clone();
+		let ctx = egui::Context::default();
+		ctx.enable_accesskit();
+		let mut view = MessagingUi::default();
+		let listed = |view: &mut MessagingUi, state: &mut State, focused: bool, enabled: bool| {
+			let output = ctx.run_ui(
+				egui::RawInput {
+					screen_rect: Some(egui::Rect::from_min_size(
+						egui::Pos2::ZERO,
+						egui::vec2(800.0, 700.0),
+					)),
+					focused,
+					..Default::default()
+				},
+				|ui| {
+					if !enabled {
+						ui.disable();
+					}
+					view.notification_rail(ui, state, &mut vec![]);
+				},
+			);
+			let listed = output
+				.platform_output
+				.accesskit_update
+				.iter()
+				.flat_map(|update| update.nodes.iter())
+				.filter_map(|(_, node)| node.label())
+				.any(|label| label.contains(&name));
+			output.drop_without_applying_deltas();
+			listed
+		};
+		assert!(
+			listed(&mut view, &mut state, true, true),
+			"scrolled away from the latest message, the unread DM stays listed"
+		);
+		view.timeline.read_at_live_edge(Id(22), false);
+		assert!(!listed(&mut view, &mut state, true, true));
+		assert!(
+			listed(&mut view, &mut state, false, true),
+			"an unfocused window does not acknowledge, so the DM stays listed"
+		);
+		assert!(
+			listed(&mut view, &mut state, true, false),
+			"an open settings dialog stops the read, so the DM stays listed"
+		);
+		view.timeline.read_at_live_edge(Id(22), true);
+		assert!(
+			listed(&mut view, &mut state, true, true),
+			"a held read keeps its unread section, so the DM stays listed"
+		);
 	}
 
 	/// Checks that the hidden-request-counts tweak removes the request count from the Home

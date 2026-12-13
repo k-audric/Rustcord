@@ -69,6 +69,7 @@ fn link(
 		}
 		response
 			.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, ui.is_enabled(), label));
+		response.context_menu(|ui| crate::markdown::copy_link(ui, &target));
 		if response
 			.on_hover_cursor(egui::CursorIcon::PointingHand)
 			.on_hover_text(format!(
@@ -121,6 +122,7 @@ fn text(
 	part: (u16, &str),
 	cache: &mut FormatCache,
 	opening: &mut Option<String>,
+	channel: &mut Option<model::Id>,
 	profile: &mut crate::profiles::ProfileSession,
 	card_surface: crate::design::MessageCardSurface,
 	media: (
@@ -129,14 +131,16 @@ fn text(
 		&[model::Guild],
 		&crate::mentions::MentionSource<'_>,
 	),
+	strong: bool,
 ) {
 	let (images, demo, guilds, source) = media;
-	let formatted = cache.get_part(message.id, part.0, part.1);
+	let formatted = cache.get_part_styled(message.id, part.0, part.1, strong);
 	ui.scope(|ui| {
 		ui.spacing_mut().item_spacing.y = 4.0;
 		formatted.show_with_images(
 			ui,
 			opening,
+			channel,
 			&message.mentions,
 			Some(source),
 			profile,
@@ -317,6 +321,7 @@ struct EmbedRender<'a> {
 	message: &'a Message,
 	cache: &'a mut FormatCache,
 	opening: &'a mut Option<String>,
+	channel: &'a mut Option<model::Id>,
 	profile: &'a mut crate::profiles::ProfileSession,
 	card_surface: crate::design::MessageCardSurface,
 	images: &'a mut Avatars,
@@ -409,9 +414,11 @@ impl EmbedRender<'_> {
 				(part, description),
 				self.cache,
 				self.opening,
+				self.channel,
 				self.profile,
 				self.card_surface,
 				(self.images, self.demo, self.guilds, self.source),
+				false,
 			);
 		}
 	}
@@ -423,20 +430,23 @@ impl EmbedRender<'_> {
 		part: u16,
 		field: &model::EmbedField,
 	) {
-		let colors = crate::design::palette(ui);
-		// Namespace widget ids by field index so adjacent fields don't collide.
 		ui.push_id(field_index, |ui| {
 			ui.spacing_mut().item_spacing.y = 2.0;
-			if !field.name.is_empty() {
-				let name = crate::markdown::expand_plain_shortcodes(&field.name);
-				ui.add(
-					egui::Label::new(
-						crate::design::semibold(ui, name.into_owned(), 13.5)
-							.color(colors.text_strong),
-					)
-					.wrap()
-					.selectable(true),
-				);
+			if !field.name.trim().is_empty() {
+				ui.push_id("name", |ui| {
+					text(
+						ui,
+						self.message,
+						(part + 32 + field_index as u16, &field.name),
+						self.cache,
+						self.opening,
+						self.channel,
+						self.profile,
+						self.card_surface,
+						(self.images, self.demo, self.guilds, self.source),
+						true,
+					);
+				});
 			}
 			if !field.value.is_empty() {
 				text(
@@ -445,9 +455,11 @@ impl EmbedRender<'_> {
 					(part + 1 + field_index as u16, &field.value),
 					self.cache,
 					self.opening,
+					self.channel,
 					self.profile,
 					self.card_surface,
 					(self.images, self.demo, self.guilds, self.source),
+					false,
 				);
 			}
 		});
@@ -877,6 +889,7 @@ pub fn show(
 	cache: &mut FormatCache,
 	images: &mut Avatars,
 	opening: &mut Option<String>,
+	channel: &mut Option<model::Id>,
 	download: &mut DownloadUi,
 	profile: &mut crate::profiles::ProfileSession,
 	state: &client_core::State,
@@ -1055,6 +1068,7 @@ pub fn show(
 									message,
 									cache,
 									opening,
+									channel,
 									profile,
 									card_surface,
 									images,
@@ -1096,6 +1110,7 @@ pub fn show(
 									message,
 									cache,
 									opening,
+									channel,
 									profile,
 									card_surface,
 									images,
@@ -1244,6 +1259,8 @@ pub fn show(
 												url,
 											)
 										});
+										response
+											.context_menu(|ui| crate::markdown::copy_link(ui, url));
 										if response
 											.on_hover_text(url)
 											.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1447,6 +1464,7 @@ mod tests {
 					&mut FormatCache::default(),
 					&mut images,
 					&mut None,
+					&mut None,
 					&mut DownloadUi::default(),
 					&mut crate::profiles::ProfileSession::default(),
 					&client_core::State::default(),
@@ -1533,7 +1551,95 @@ mod tests {
 	}
 
 	#[test]
-	fn untitled_card_source_author_and_provider_dispatch_their_own_urls() {
+	fn channel_mention_in_an_embed_description_reports_its_destination() {
+		fn containing(shape: &egui::Shape, needle: &str) -> Option<egui::Rect> {
+			match shape {
+				egui::Shape::Text(text) if text.galley.job.text.contains(needle) => {
+					Some(text.galley.rect.translate(text.pos.to_vec2()))
+				}
+				egui::Shape::Vec(shapes) => {
+					shapes.iter().find_map(|shape| containing(shape, needle))
+				}
+				_ => None,
+			}
+		}
+
+		let ctx = egui::Context::default();
+		crate::design::apply(&ctx);
+		let mut message = test_support::message(1, model::Id(2));
+		message.content.clear();
+		message.embeds = vec![Embed {
+			kind: "rich".into(),
+			description: Some("Channel: <#20>".into()),
+			..Default::default()
+		}];
+		let state = test_support::demo_state();
+		let mut cache = FormatCache::default();
+		let mut images = Avatars::default();
+		let mut opening = None;
+		let mut channel = None;
+		let mut download = DownloadUi::default();
+		let mut profile = crate::profiles::ProfileSession::default();
+		let mut clock = 0.0;
+		let mut draw = |events: Vec<egui::Event>| {
+			clock += 1.0;
+			ctx.run_ui(
+				egui::RawInput {
+					screen_rect: Some(egui::Rect::from_min_size(
+						egui::Pos2::ZERO,
+						egui::vec2(520.0, 460.0),
+					)),
+					time: Some(clock),
+					events,
+					..Default::default()
+				},
+				|ui| {
+					show(
+						ui,
+						&message,
+						&mut cache,
+						&mut images,
+						&mut opening,
+						&mut channel,
+						&mut download,
+						&mut profile,
+						&state,
+						crate::design::MessageCardSurface::Conversation,
+						true,
+					);
+				},
+			)
+		};
+		let first = draw(vec![]);
+		let pill = first
+			.shapes
+			.iter()
+			.find_map(|shape| containing(&shape.shape, "getting-started"))
+			.expect("the channel pill renders its name");
+		let click = pill.center();
+		first.drop_without_applying_deltas();
+		let second = draw(vec![
+			egui::Event::PointerMoved(click),
+			egui::Event::PointerButton {
+				pos: click,
+				button: egui::PointerButton::Primary,
+				pressed: true,
+				modifiers: egui::Modifiers::NONE,
+			},
+			egui::Event::PointerButton {
+				pos: click,
+				button: egui::PointerButton::Primary,
+				pressed: false,
+				modifiers: egui::Modifiers::NONE,
+			},
+		]);
+		second.drop_without_applying_deltas();
+		drop(draw);
+		assert_eq!(channel, Some(model::Id(20)));
+	}
+
+	#[test]
+	fn untitled_card_source_author_and_provider_open_and_copy_their_own_urls() {
 		fn text_center(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
 			match shape {
 				egui::Shape::Text(text) if text.galley.job.text == label => {
@@ -1577,7 +1683,7 @@ mod tests {
 					..Default::default()
 				}];
 				let ctx = egui::Context::default();
-				let mut opening = None;
+				let opening = std::cell::RefCell::new(None);
 				let mut cache = FormatCache::default();
 				let mut images = Avatars::default();
 				let mut frame = |events| {
@@ -1596,7 +1702,8 @@ mod tests {
 								&message,
 								&mut cache,
 								&mut images,
-								&mut opening,
+								&mut opening.borrow_mut(),
+								&mut None,
 								&mut DownloadUi::default(),
 								&mut crate::profiles::ProfileSession::default(),
 								&client_core::State::default(),
@@ -1626,7 +1733,52 @@ mod tests {
 					])
 					.drop_without_applying_deltas();
 				}
-				assert_eq!(opening.as_deref(), Some(url), "{label}, footer={footer}");
+				assert_eq!(
+					opening.borrow().as_deref(),
+					Some(url),
+					"{label}, footer={footer}"
+				);
+				opening.replace(None);
+				for pressed in [true, false] {
+					frame(vec![
+						egui::Event::PointerMoved(pos),
+						egui::Event::PointerButton {
+							pos,
+							button: egui::PointerButton::Secondary,
+							pressed,
+							modifiers: egui::Modifiers::NONE,
+						},
+					])
+					.drop_without_applying_deltas();
+				}
+				let copy_label = crate::i18n::translate("attachments-media-menu-copy-link");
+				let output = frame(vec![]);
+				let copy = output
+					.shapes
+					.iter()
+					.find_map(|shape| text_center(&shape.shape, &copy_label))
+					.unwrap_or_else(|| panic!("no copy action for {label}, footer={footer}"));
+				output.drop_without_applying_deltas();
+				let mut copied = None;
+				for pressed in [true, false] {
+					let output = frame(vec![
+						egui::Event::PointerMoved(copy),
+						egui::Event::PointerButton {
+							pos: copy,
+							button: egui::PointerButton::Primary,
+							pressed,
+							modifiers: egui::Modifiers::NONE,
+						},
+					]);
+					for command in &output.platform_output.commands {
+						if let egui::OutputCommand::CopyText(text) = command {
+							copied = Some(text.clone());
+						}
+					}
+					output.drop_without_applying_deltas();
+				}
+				assert_eq!(copied.as_deref(), Some(url), "{label}, footer={footer}");
+				assert!(opening.borrow().is_none(), "{label}, footer={footer}");
 			}
 		}
 	}
@@ -1688,6 +1840,7 @@ mod tests {
 									&mut cache,
 									&mut images,
 									&mut opening,
+									&mut None,
 									&mut download,
 									&mut profile,
 									&client_core::State::default(),
@@ -1994,6 +2147,7 @@ mod tests {
 						&mut cache,
 						&mut images,
 						&mut opening,
+						&mut None,
 						&mut download,
 						&mut profile,
 						&state,
@@ -2111,16 +2265,14 @@ mod tests {
 				.iter()
 				.any(|(text, _)| text == ":white_check_mark: Escaped")
 		);
-		assert!(
-			texts
-				.iter()
-				.any(|(text, _)| text == "Link https://example.org/:x:")
-		);
+		assert!(texts.iter().any(|(text, _)| text.trim_end() == "Link"));
 		assert!(texts.iter().any(|(text, _)| text == "🛑 Stopped"));
-		assert!(
+		assert_eq!(
 			texts
 				.iter()
-				.any(|(text, _)| text == "https://example.org/:x:")
+				.filter(|(text, _)| text == "https://example.org/:x:")
+				.count(),
+			2
 		);
 	}
 }
@@ -2251,6 +2403,7 @@ fn author_name(
 		response.widget_info(|| {
 			egui::WidgetInfo::labeled(egui::Role::Link, ui.is_enabled(), &author.name)
 		});
+		response.context_menu(|ui| crate::markdown::copy_link(ui, &url));
 		if response.hovered() {
 			ui.painter().hline(
 				response.rect.x_range(),
