@@ -312,6 +312,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = Недоступ�
 # Context: open_original
 attachments-open-original-open-original = Открыть оригинал…
 # Context: pending_card
+attachments-mark-spoiler = Пометить вложение как спойлер
+attachments-remove-spoiler = Снять пометку спойлера
+attachments-spoiler-label = Спойлер
 attachments-pending-card-remove-attachment = Удалить вложение
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Полноразмерный просмотр недоступен
@@ -4062,6 +4065,7 @@ user-menu-contents-add-note = Добавить примечание
 user-menu-contents-block = Блокировать
 # Context: contents
 user-menu-contents-close-dm = Закрыть DM
+user-menu-contents-remove-from-group = Удалить из группы
 # Context: contents
 user-menu-contents-edit-friend-nickname = Изменить псевдоним друга
 # Context: contents
@@ -4954,6 +4958,11 @@ moderation-confirm-ban = Забанить
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = Плагину пока нечего показать.
+
+group-add-title = Добавить друзей в ЛС
+group-add-subtitle = Выберите друга, которого нужно добавить в эту группу.
+group-add-full = Эта группа достигла лимита в 10 человек.
+group-add-confirm = Добавить друга
 
 # Context: appearance_settings
 settings-appearance-window-and-motion = Окно и анимации

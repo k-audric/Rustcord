@@ -1860,6 +1860,67 @@ impl State {
 			.filter(|current| current == &next_id)
 	}
 
+	pub(crate) fn remove_dm_recipient(&mut self, channel: Id, user: Id) {
+		let Some(index) = self
+			.channel_index(channel)
+			.filter(|&index| self.channels[index].guild.is_none())
+		else {
+			return;
+		};
+		self.channels[index].recipients.retain(|u| u.id != user);
+		for (id, participants) in &mut self.voice.dm_participants {
+			if *id == channel {
+				participants.retain(|p| p.user != user);
+			}
+		}
+		for (id, ringing) in &mut self.voice.dm_ringing {
+			if *id == channel {
+				ringing.retain(|id| *id != user);
+			}
+		}
+		if let Some(call) = &mut self.voice.active
+			&& call.channel == channel
+		{
+			call.participants.retain(|p| p.user != user);
+			if call.watching == Some(user) {
+				call.watching = None;
+			}
+		}
+		if self.selected == Some(channel) && self.members.is_some() {
+			let _ = self.request_members();
+		}
+	}
+
+	pub(crate) fn apply_dm_recipient_added(&mut self, channel: Id, user: User) -> bool {
+		let Some(index) = self
+			.channel_index(channel)
+			.filter(|&index| self.channels[index].guild.is_none())
+		else {
+			return true;
+		};
+		let previous = self.channels[index].clone();
+		let c = &mut self.channels[index];
+		if let Some(old) = c.recipients.iter_mut().find(|u| u.id == user.id) {
+			*old = user;
+		} else if c.recipients.len() < 64 {
+			c.recipients.push(user);
+		} else {
+			self.fail(auth::Failure::Capacity);
+			return false;
+		}
+		self.navigation_index.bytes.set(None);
+		if self.navigation_bytes() + self.permissions.bytes() > model::account::MAX_BYTES {
+			self.channels[index] = previous;
+			self.navigation_index.bytes.set(None);
+			self.fail(auth::Failure::Capacity);
+			return false;
+		}
+		if self.selected == Some(channel) && self.members.is_some() {
+			let _ = self.request_members();
+		}
+		true
+	}
+
 	pub fn request_members(&mut self) -> Option<Command> {
 		let index = self.channel_index(self.selected?)?;
 		let channel_id = self.channels[index].id;
@@ -3920,35 +3981,14 @@ impl State {
 				Ok(())
 			}
 			Event::RecipientAdded { channel, user } => {
-				if let Some(index) = self
-					.channel_index(channel)
-					.filter(|&index| self.channels[index].guild.is_none())
-				{
-					let previous = self.channels[index].clone();
-					let c = &mut self.channels[index];
-					if let Some(old) = c.recipients.iter_mut().find(|u| u.id == user.id) {
-						*old = user;
-					} else if c.recipients.len() < 64 {
-						c.recipients.push(user);
-					} else {
-						self.fail(auth::Failure::Capacity);
-						return;
-					}
-					if self.navigation_bytes() + self.permissions.bytes()
-						> model::account::MAX_BYTES
-					{
-						self.channels[index] = previous;
-						self.navigation_index.bytes.set(None);
-						self.fail(auth::Failure::Capacity);
-						return;
-					}
-					if self.selected == Some(channel) && self.members.is_some() {
-						let _ = self.request_members();
-					}
+				self.observe_group_recipient(channel, user.id, true);
+				if !self.apply_dm_recipient_added(channel, user) {
+					return;
 				}
 				Ok(())
 			}
 			Event::RecipientRemoved { channel, user } => {
+				self.observe_group_recipient(channel, user, false);
 				if self.user.as_ref().is_some_and(|u| u.id == user) {
 					self.end_voice_channel(channel);
 					self.read_state.forget(channel);
@@ -3964,34 +4004,7 @@ impl State {
 					}
 					return;
 				}
-				if let Some(index) = self
-					.channel_index(channel)
-					.filter(|&index| self.channels[index].guild.is_none())
-				{
-					let c = &mut self.channels[index];
-					c.recipients.retain(|u| u.id != user);
-					for (id, participants) in &mut self.voice.dm_participants {
-						if *id == channel {
-							participants.retain(|p| p.user != user);
-						}
-					}
-					for (id, ringing) in &mut self.voice.dm_ringing {
-						if *id == channel {
-							ringing.retain(|id| *id != user);
-						}
-					}
-					if let Some(call) = &mut self.voice.active
-						&& call.channel == channel
-					{
-						call.participants.retain(|p| p.user != user);
-						if call.watching == Some(user) {
-							call.watching = None;
-						}
-					}
-					if self.selected == Some(channel) && self.members.is_some() {
-						let _ = self.request_members();
-					}
-				}
+				self.remove_dm_recipient(channel, user);
 				Ok(())
 			}
 			Event::MemberPresence { .. }
@@ -4364,6 +4377,8 @@ impl State {
 				Ok(())
 			}
 			Event::Message(mut m) => {
+				let channel = m.channel;
+				let category_unread_before = self.category_message_unread(channel);
 				if self.timeline.get(m.id).is_some_and(|old| {
 					old.edited_at
 						.is_none_or(|at| m.edited_at.is_some_and(|new| new >= at))
@@ -4403,7 +4418,7 @@ impl State {
 						.and_then(|old| old.reactions.clone());
 				}
 				self.confirm(&m);
-				if deletion.is_err() {
+				let result = if deletion.is_err() {
 					deletion
 				} else if self.selected == Some(m.channel)
                     && self.can_view(m.channel)
@@ -4415,7 +4430,11 @@ impl State {
 					self.timeline.insert(m, true, false)
 				} else {
 					Ok(())
+				};
+				if let Some(before) = category_unread_before {
+					self.refresh_category_activity(channel, before);
 				}
+				result
 			}
 			Event::Patch(mut p) => {
 				if !matches!(p.content, Patch::Absent)

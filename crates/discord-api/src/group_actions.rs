@@ -1,4 +1,5 @@
-use crate::{DiscordApi, Failure};
+use crate::{DiscordApi, Extras, Failure};
+use client_core::fingerprint::MessageContext;
 use client_core::group_actions::Action;
 use model::{ChannelPatch, Patch};
 use wreq::Method;
@@ -13,10 +14,52 @@ impl DiscordApi {
 			return Err(Failure::Protocol);
 		}
 		let channel = action.channel();
+		if let Action::AddRecipient { user, .. } = action {
+			let body = self
+				.request_with_content(
+					Method::PUT,
+					&format!("/channels/{channel}/recipients/{user}"),
+					None,
+					1024,
+					Extras {
+						context: Some(MessageContext::AddFriendsToDm),
+						..Default::default()
+					},
+				)
+				.await
+				.map_err(|failure| {
+					if failure == Failure::Capacity {
+						Failure::Ambiguous
+					} else {
+						failure
+					}
+				})?;
+			return body.is_empty().then_some(None).ok_or(Failure::Ambiguous);
+		}
+		if let Action::RemoveRecipient { user, .. } = action {
+			let body = self
+				.request_with_content(
+					Method::DELETE,
+					&format!("/channels/{channel}/recipients/{user}"),
+					None,
+					1024,
+					Extras::default(),
+				)
+				.await
+				.map_err(|failure| {
+					if failure == Failure::Capacity {
+						Failure::Ambiguous
+					} else {
+						failure
+					}
+				})?;
+			return body.is_empty().then_some(None).ok_or(Failure::Ambiguous);
+		}
 		let leaving = matches!(action, Action::Leave(_));
 		let renaming = matches!(&action, Action::Edit { name: Some(_), .. });
 		let payload = match action {
 			Action::Leave(_) => None,
+			Action::AddRecipient { .. } | Action::RemoveRecipient { .. } => unreachable!(),
 			Action::Edit { name, icon, .. } => {
 				let mut body = serde_json::json!({});
 				if let Some(name) = name {
@@ -173,7 +216,66 @@ mod tests {
 				true,
 			),
 			(Action::Leave(Id(10)), "DELETE", None, 500, r#"{}"#, false),
+			(
+				Action::AddRecipient {
+					channel: Id(10),
+					user: Id(22),
+				},
+				"PUT",
+				None,
+				204,
+				"",
+				true,
+			),
+			(
+				Action::AddRecipient {
+					channel: Id(10),
+					user: Id(22),
+				},
+				"PUT",
+				None,
+				403,
+				"{}",
+				false,
+			),
+			(
+				Action::AddRecipient {
+					channel: Id(10),
+					user: Id(22),
+				},
+				"PUT",
+				None,
+				200,
+				"{}",
+				false,
+			),
+			(
+				Action::RemoveRecipient {
+					channel: Id(10),
+					user: Id(22),
+				},
+				"DELETE",
+				None,
+				204,
+				"",
+				true,
+			),
+			(
+				Action::RemoveRecipient {
+					channel: Id(10),
+					user: Id(22),
+				},
+				"DELETE",
+				None,
+				403,
+				"{}",
+				false,
+			),
 		] {
+			let recipient_route = matches!(
+				action,
+				Action::AddRecipient { .. } | Action::RemoveRecipient { .. }
+			);
 			let server = async {
 				let (mut socket, _) = listener.accept().await.unwrap();
 				let mut bytes = Vec::new();
@@ -196,9 +298,25 @@ mod tests {
 						if bytes.len() < end + 4 + len {
 							continue;
 						}
-						assert!(
-							headers.starts_with(&format!("{method} /channels/10 HTTP/1.1\r\n"))
-						);
+						if method == "PUT" {
+							assert!(
+								headers.starts_with("PUT /channels/10/recipients/22 HTTP/1.1\r\n")
+							);
+							assert!(headers.lines().any(|header| {
+								header.split_once(": ").is_some_and(|(name, value)| {
+									name.eq_ignore_ascii_case("x-context-properties")
+										&& value == "eyJsb2NhdGlvbiI6IkFkZCBGcmllbmRzIHRvIERNIn0="
+								})
+							}));
+						} else if recipient_route {
+							assert!(headers.starts_with(&format!(
+								"{method} /channels/10/recipients/22 HTTP/1.1\r\n"
+							)));
+						} else {
+							assert!(
+								headers.starts_with(&format!("{method} /channels/10 HTTP/1.1\r\n"))
+							);
+						}
 						assert_eq!(
 							if len == 0 {
 								None

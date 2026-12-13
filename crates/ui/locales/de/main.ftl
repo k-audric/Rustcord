@@ -311,6 +311,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = Für synthetische
 # Context: open_original
 attachments-open-original-open-original = Original öffnen…
 # Context: pending_card
+attachments-mark-spoiler = Anhang als Spoiler markieren
+attachments-remove-spoiler = Spoilermarkierung entfernen
+attachments-spoiler-label = Spoiler
 attachments-pending-card-remove-attachment = Anhang entfernen
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = Vorschau in voller Größe nicht verfügbar
@@ -4058,6 +4061,7 @@ user-menu-contents-add-note = Notiz hinzufügen
 user-menu-contents-block = Block
 # Context: contents
 user-menu-contents-close-dm = DM schließen
+user-menu-contents-remove-from-group = Aus Gruppe entfernen
 # Context: contents
 user-menu-contents-edit-friend-nickname = Spitzname des Freundes bearbeiten
 # Context: contents
@@ -4949,6 +4953,11 @@ moderation-confirm-ban = Bannen
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = Dieses Plugin hat noch nichts anzuzeigen.
+
+group-add-title = Freunde zur DM hinzufügen
+group-add-subtitle = Wähle einen Freund aus, der zu dieser Gruppe hinzugefügt werden soll.
+group-add-full = Diese Gruppe hat das Limit von 10 Personen erreicht.
+group-add-confirm = Freund hinzufügen
 
 # Context: appearance_settings
 settings-appearance-window-and-motion = Fenster & Bewegung

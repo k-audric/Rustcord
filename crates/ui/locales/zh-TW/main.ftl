@@ -312,6 +312,9 @@ attachments-media-menu-unavailable-for-synthetic-attachments = 合成附件無�
 # Context: open_original
 attachments-open-original-open-original = 開啟原始檔案…
 # Context: pending_card
+attachments-mark-spoiler = 將附件標記為暴雷內容
+attachments-remove-spoiler = 取消附件的暴雷標記
+attachments-spoiler-label = 暴雷內容
 attachments-pending-card-remove-attachment = 移除附件
 # Context: pending_viewer
 attachments-pending-viewer-full-size-unavailable = 無法顯示原尺寸預覽
@@ -4090,6 +4093,7 @@ user-menu-contents-add-note = 新增備註
 user-menu-contents-block = 封鎖
 # Context: contents
 user-menu-contents-close-dm = 關閉私訊
+user-menu-contents-remove-from-group = 從群組中移除
 # Context: contents
 user-menu-contents-edit-friend-nickname = 編輯朋友暱稱
 # Context: contents
@@ -5041,6 +5045,11 @@ moderation-confirm-ban = 停權
 ## crates/ui/src/interface_ui.rs
 # Context: interface_tree
 interface-ui-empty = 此擴充功能目前沒有可顯示的內容。
+
+group-add-title = 新增朋友到私訊
+group-add-subtitle = 選擇要新增到此群組的朋友。
+group-add-full = 此群組已達 10 人上限。
+group-add-confirm = 新增朋友
 
 # Context: appearance_settings
 settings-appearance-window-and-motion = 視窗與動態效果
