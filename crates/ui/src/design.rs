@@ -666,7 +666,8 @@ pub fn has_window_background(ui: &egui::Ui) -> bool {
 			palettes[usize::from(ui.visuals().dark_mode)]
 				.background
 				.unwrap_or_default()
-				.target == extensions::BackgroundTarget::Window
+				.target
+				== extensions::BackgroundTarget::Window
 		})
 }
 
@@ -3620,7 +3621,8 @@ pub fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<
 			ui.painter()
 				.layout_no_wrap(label.clone(), font.clone(), p.text)
 				.size()
-				.x + 28.0
+				.x
+				+ 28.0
 		})
 		.collect();
 	const TRACK_RADIUS: u8 = 11;

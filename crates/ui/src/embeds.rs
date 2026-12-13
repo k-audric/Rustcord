@@ -1038,7 +1038,8 @@ pub fn show(
 							let part = 1 + index as u16 * 64;
 							let (provider, author, title, description) = embed_header_parts(embed);
 							let has_header_text = provider.is_some()
-								|| author.is_some() || title.is_some()
+								|| author.is_some()
+								|| title.is_some()
 								|| description.is_some();
 							let side_thumb = embed.thumbnail.as_ref().filter(|_| {
 								large.is_none() && content_w >= 300.0 && has_header_text
@@ -1181,7 +1182,8 @@ pub fn show(
 								}
 							}
 							if side_thumb.is_none()
-								&& large.is_none() && let Some(image) = &embed.thumbnail
+								&& large.is_none()
+								&& let Some(image) = &embed.thumbnail
 							{
 								section_gap(ui, &mut has_above, 10.0);
 								image_preview(

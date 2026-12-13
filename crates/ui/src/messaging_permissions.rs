@@ -180,7 +180,8 @@ impl MessagingUi {
 						"messaging-permissions-messaging-permissions-settings-try-again",
 					),
 				)
-				.clicked() && let Some(command) = state.request_messaging_permissions()
+				.clicked()
+				&& let Some(command) = state.request_messaging_permissions()
 			{
 				commands.push(command);
 			}

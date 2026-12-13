@@ -151,21 +151,22 @@ impl State {
 		{
 			return None;
 		}
-		let candidates: Vec<&Sticker> =
-			self.stickers
-				.packs
-				.iter()
-				.flat_map(|pack| &pack.stickers)
-				.filter(|sticker| {
-					sticker.guild_id.is_none()
-						&& sticker.available
-						&& sticker.valid() && (sticker.name.eq_ignore_ascii_case("wave")
+		let candidates: Vec<&Sticker> = self
+			.stickers
+			.packs
+			.iter()
+			.flat_map(|pack| &pack.stickers)
+			.filter(|sticker| {
+				sticker.guild_id.is_none()
+					&& sticker.available
+					&& sticker.valid()
+					&& (sticker.name.eq_ignore_ascii_case("wave")
 						|| sticker.tags.split(',').any(|tag| {
 							let tag = tag.trim();
 							tag.eq_ignore_ascii_case("wave") || tag.eq_ignore_ascii_case("welcome")
 						}))
-				})
-				.collect();
+			})
+			.collect();
 		if !candidates.is_empty() {
 			return Some(candidates[(message.id.0 as usize) % candidates.len()].clone());
 		}

@@ -2308,7 +2308,8 @@ async fn run_session(
 						}
 						let same_list = active_members.as_ref().is_some_and(|active| {
 							(members_deadline.is_some() || active.synced)
-								&& !subscription.thread && !active.subscription.thread
+								&& !subscription.thread
+								&& !active.subscription.thread
 								&& subscription.guild == active.subscription.guild
 								&& subscription.list_id == active.subscription.list_id
 						});
@@ -4581,7 +4582,8 @@ mod tests {
 					events
 						.iter()
 						.filter(|event| **event == "disconnected")
-						.count() >= 2
+						.count()
+						>= 2
 				);
 				assert_eq!(
 					events

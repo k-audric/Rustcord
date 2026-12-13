@@ -382,7 +382,8 @@ impl Editor {
 					ui,
 					&crate::i18n::translate("profile-edit-show-reload-profile"),
 				)
-				.clicked() && let Some(command) = state.load_own_profile()
+				.clicked()
+				&& let Some(command) = state.load_own_profile()
 			{
 				commands.push(command);
 			}
@@ -563,7 +564,8 @@ impl Editor {
 									&crate::i18n::translate("profile-edit-show-save-changes"),
 									design::ButtonKind::Primary,
 								)
-								.clicked() && let Some(command) = state.save_own_profile(changes)
+								.clicked()
+									&& let Some(command) = state.save_own_profile(changes)
 								{
 									self.submitted = Some(state.own_profile.request);
 									self.saved = false;
@@ -969,8 +971,8 @@ impl Editor {
 							changed && valid && state.can_save_server_profile(guild),
 							|ui| {
 								if design::button(ui, "Save Changes", design::ButtonKind::Primary)
-									.clicked() && let Some(command) =
-									state.save_server_profile(guild, edit)
+									.clicked()
+									&& let Some(command) = state.save_server_profile(guild, edit)
 								{
 									self.server_submitted = Some(state.server_profile.request);
 									self.server_saved = false;

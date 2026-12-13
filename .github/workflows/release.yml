@@ -138,7 +138,7 @@ jobs:
         with:
           name: release-manifests
           path: .
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
       - uses: actions/setup-node@v4

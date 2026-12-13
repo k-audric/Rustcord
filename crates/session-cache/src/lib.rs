@@ -320,19 +320,20 @@ impl Timeline {
 		Ok(())
 	}
 	fn refresh_reply_previews(&mut self, target_id: Id, preview: &model::ReplyPreview) {
-		let sources: Vec<Id> =
-			self.messages
-				.iter()
-				.filter_map(|(&id, row)| {
-					row.as_ref()
-						.filter(|source| {
-							matches!(source.kind, 19 | 23)
-								&& !source.reply_deleted && source.reply_to == Some(target_id)
-								&& source.reply_preview.as_deref() != Some(preview)
-						})
-						.map(|_| id)
-				})
-				.collect();
+		let sources: Vec<Id> = self
+			.messages
+			.iter()
+			.filter_map(|(&id, row)| {
+				row.as_ref()
+					.filter(|source| {
+						matches!(source.kind, 19 | 23)
+							&& !source.reply_deleted
+							&& source.reply_to == Some(target_id)
+							&& source.reply_preview.as_deref() != Some(preview)
+					})
+					.map(|_| id)
+			})
+			.collect();
 		for source_id in sources {
 			let retained = self.row_bytes();
 			let Some(source) = self.messages.get_mut(&source_id).and_then(Option::as_mut) else {
@@ -365,7 +366,8 @@ impl Timeline {
 						.reply_to
 						.is_some_and(|target| target.0 != 0 && target < message.id)
 					&& preview.valid()
-			}) && message.content.len() <= 64 * 1024
+			})
+			&& message.content.len() <= 64 * 1024
 			&& model::valid_mentions(&message.mentions)
 			&& model::valid_mention_roles(&message.mention_roles)
 			&& message.author_roles.capacity() <= model::permissions::MAX_MEMBER_ROLES
@@ -629,35 +631,41 @@ fn patch_bytes(patch: &MessagePatch) -> usize {
 		+ match &patch.poll {
 			Patch::Value(Some(poll)) => poll.bytes(),
 			_ => 0,
-		} + content
+		}
+		+ content
 		+ match &patch.sticker_items {
 			Patch::Value(s) => model::sticker_bytes(s),
 			_ => 0,
-		} + match &patch.components {
-		Patch::Value(c) => model::component_bytes(c),
-		_ => 0,
-	} + match &patch.reactions {
-		Patch::Value(r) => {
-			model::reaction_bytes(r)
-				+ r.capacity().saturating_sub(r.len()) * size_of::<model::Reaction>()
 		}
-		_ => 0,
-	} + match &patch.mentions {
-		Patch::Value(users) => model::mention_bytes(users),
-		_ => 0,
-	} + match &patch.embeds {
-		Patch::Value(value) => {
-			model::embed_bytes(value)
-				+ value.capacity().saturating_sub(value.len()) * size_of::<model::Embed>()
+		+ match &patch.components {
+			Patch::Value(c) => model::component_bytes(c),
+			_ => 0,
 		}
-		_ => 0,
-	} + match &patch.attachments {
-		Patch::Value(value) => {
-			model::attachment_bytes(value)
-				+ value.capacity().saturating_sub(value.len()) * size_of::<model::Attachment>()
+		+ match &patch.reactions {
+			Patch::Value(r) => {
+				model::reaction_bytes(r)
+					+ r.capacity().saturating_sub(r.len()) * size_of::<model::Reaction>()
+			}
+			_ => 0,
 		}
-		_ => 0,
-	}
+		+ match &patch.mentions {
+			Patch::Value(users) => model::mention_bytes(users),
+			_ => 0,
+		}
+		+ match &patch.embeds {
+			Patch::Value(value) => {
+				model::embed_bytes(value)
+					+ value.capacity().saturating_sub(value.len()) * size_of::<model::Embed>()
+			}
+			_ => 0,
+		}
+		+ match &patch.attachments {
+			Patch::Value(value) => {
+				model::attachment_bytes(value)
+					+ value.capacity().saturating_sub(value.len()) * size_of::<model::Attachment>()
+			}
+			_ => 0,
+		}
 }
 // Reuse ordinary edit allocations, but do not retain a large field after it shrinks.
 // The fourfold / 1 KiB hysteresis avoids reallocating on small or oscillating edits.

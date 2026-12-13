@@ -295,7 +295,8 @@ impl MessagingUi {
 
 	fn updates_page_active(&self, demo: bool) -> bool {
 		self.updates.supported
-			|| demo || self.updates.flatpak
+			|| demo
+			|| self.updates.flatpak
 			|| self.updates.linux_update_cmd.is_some()
 	}
 
@@ -328,11 +329,12 @@ impl MessagingUi {
 						.events
 						.iter()
 						.any(|event| matches!(event, egui::Event::Ime(_)))
-			}) && ctx.input_mut(|input| {
-			self.keybinds
-				.chords(model::KeybindAction::ShowShortcuts)
-				.any(|chord| crate::keybinds::pressed(input, chord))
-		}) {
+			})
+			&& ctx.input_mut(|input| {
+				self.keybinds
+					.chords(model::KeybindAction::ShowShortcuts)
+					.any(|chord| crate::keybinds::pressed(input, chord))
+			}) {
 			self.settings.open = true;
 			self.settings.page = Page::Keybinds;
 			self.settings.query.clear();
@@ -1024,7 +1026,8 @@ impl MessagingUi {
 				Some(&description),
 				&mut self.hide_window_decorations,
 			)
-			.changed() && self.hide_window_decorations
+			.changed()
+				&& self.hide_window_decorations
 			{
 				self.custom_title_bar = false;
 			}
@@ -1356,7 +1359,8 @@ impl MessagingUi {
 						};
 						let response = preset_swatch(ui, variant, &label, &swatch, selected);
 						if response.on_hover_text(&label).clicked()
-							&& !selected && !self.extensions.busy
+							&& !selected
+							&& !self.extensions.busy
 						{
 							if let Some(variant) = variant {
 								design::set_variant(variant);

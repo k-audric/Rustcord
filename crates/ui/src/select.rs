@@ -415,7 +415,8 @@ fn normalize_control_click(input: &mut RawInput, control_primary: &mut bool) {
 			pressed,
 			modifiers,
 			..
-		} = event && *button == PointerButton::Primary
+		} = event
+			&& *button == PointerButton::Primary
 		{
 			if *pressed {
 				*control_primary = modifiers.ctrl;

@@ -233,7 +233,8 @@ impl State {
 			.entries
 			.iter()
 			.filter(|entry| entry.speculative)
-			.count() >= MAX_SPECULATIVE
+			.count()
+			>= MAX_SPECULATIVE
 		{
 			self.evict_resident(true);
 		}

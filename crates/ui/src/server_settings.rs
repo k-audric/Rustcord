@@ -960,7 +960,8 @@ impl Editor {
 				.on_hover_text(crate::i18n::translate(
 					"server-settings-page-body-reload-server-settings",
 				))
-				.clicked() && let Some(command) = state.load_server_settings(guild)
+				.clicked()
+				&& let Some(command) = state.load_server_settings(guild)
 			{
 				commands.push(command);
 			}
@@ -977,7 +978,8 @@ impl Editor {
 				"server-settings-page-body-load-server-settings",
 				design::ButtonKind::Outline,
 			)
-			.clicked() && let Some(command) = state.load_server_settings(guild)
+			.clicked()
+				&& let Some(command) = state.load_server_settings(guild)
 			{
 				commands.push(command);
 			}

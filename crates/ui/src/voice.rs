@@ -169,8 +169,8 @@ impl MessagingUi {
 						StageFocus::LocalScreen => {
 							self.screen.context
 								== Some((state.generation, call.channel, call.request))
-								&& self.screen.busy && (self.screen.preview.is_some()
-								|| self.screen.preview_paused)
+								&& self.screen.busy
+								&& (self.screen.preview.is_some() || self.screen.preview_paused)
 						}
 						StageFocus::Stream(user) => call.watching == Some(*user),
 						StageFocus::Participant(_) => false,
@@ -482,7 +482,8 @@ impl MessagingUi {
 							.user
 							.as_ref()
 							.is_some_and(|own| own.id == participant.user))
-			}) && self.voice_speaking.contains(&participant.user)
+			})
+			&& self.voice_speaking.contains(&participant.user)
 	}
 
 	/// Everyone in a voice channel the account can view, as the client shows them: the
@@ -1167,8 +1168,10 @@ impl MessagingUi {
 								.as_ref()
 								.is_some_and(|user| user.id == entry.participant.user);
 							let can_watch = !is_own
-								&& !watching && (connected
-								|| (state.voice.active.is_none() && state.can_call(entry.channel)));
+								&& !watching
+								&& (connected
+									|| (state.voice.active.is_none()
+										&& state.can_call(entry.channel)));
 							let url = state
 								.voice
 								.preview
@@ -3737,7 +3740,8 @@ impl MessagingUi {
 			];
 		}
 		if ui.is_enabled()
-			&& !demo && self.voice_camera_device_status.is_empty()
+			&& !demo
+			&& self.voice_camera_device_status.is_empty()
 			&& !self.voice_camera_devices_loading
 		{
 			self.voice_camera_device_status = "Looking for cameras...";
@@ -4779,11 +4783,13 @@ impl MessagingUi {
 		};
 		let actions_shown = room >= media + BAR_GAP + actions + BAR_GAP + HANG_UP;
 		let width = media
-			+ BAR_GAP + if actions_shown {
-			actions + BAR_GAP
-		} else {
-			0.0
-		} + HANG_UP;
+			+ BAR_GAP
+			+ if actions_shown {
+				actions + BAR_GAP
+			} else {
+				0.0
+			}
+			+ HANG_UP;
 		let left = (bar.center().x - width * 0.5)
 			.min(bar.right() - STAGE_MARGIN - side - BAR_GAP - width)
 			.max(bar.left() + STAGE_MARGIN);
@@ -8078,7 +8084,8 @@ mod tests {
 			.iter_mut()
 			.find(|role| role.id == guild)
 			.unwrap()
-			.bits = p::VIEW_CHANNEL | p::CONNECT | p::MUTE_MEMBERS | p::DEAFEN_MEMBERS | p::MOVE_MEMBERS;
+			.bits =
+			p::VIEW_CHANNEL | p::CONNECT | p::MUTE_MEMBERS | p::DEAFEN_MEMBERS | p::MOVE_MEMBERS;
 		for id in [Id(25), Id(37)] {
 			state.permissions.channels.insert(
 				id,
@@ -8632,7 +8639,9 @@ mod tests {
 									target_os = "windows",
 									target_os = "macos",
 									target_os = "linux"
-								)) && width == 240.0 && frame == 0
+								))
+								&& width == 240.0
+								&& frame == 0
 						);
 						assert!(messaging.voice_camera_preview.is_none());
 						messaging.voice_refresh_cameras = false;

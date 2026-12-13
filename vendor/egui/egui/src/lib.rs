@@ -403,6 +403,7 @@ mod drag_and_drop;
 mod embedded_view;
 pub(crate) mod grid;
 pub mod gui_zoom;
+mod highlight_state;
 mod hit_test;
 mod id;
 mod id_salt;
@@ -507,10 +508,13 @@ pub use self::{
     embedded_view::{EmbeddedView, EmbeddedViewOutput, EmbeddedViewPlacement},
     epaint::text::TextWrapMode,
     grid::Grid,
+    highlight_state::HighlightState,
     hit_test::WidgetHits,
     id::{Id, IdMap, IdSet},
     id_salt::{AsIdSalt, IdSalt, IdSaltMap, IdSaltSet},
-    input_state::{InputOptions, InputState, MultiTouchInfo, PointerState, SurrenderFocusOn},
+    input_state::{
+        InputOptions, InputState, MultiTouchInfo, PointerState, ScrollAnchor, SurrenderFocusOn,
+    },
     interaction::InteractionSnapshot,
     layers::{LayerId, Order},
     layout::Layout,
@@ -520,7 +524,10 @@ pub use self::{
     plugin::Plugin,
     response::{InnerResponse, Response},
     sense::Sense,
-    style::{CodeVisuals, FontSelection, Spacing, Style, TextStyle, Visuals},
+    style::{
+        CodeVisuals, DelayedHighlight, FadeOut, FontSelection, Spacing, Style, TableStyle,
+        TextStyle, Visuals,
+    },
     text::{Galley, TextFormat},
     ui::Ui,
     ui_builder::{IdSource, UiBuilder},

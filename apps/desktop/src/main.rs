@@ -571,7 +571,8 @@ fn main() -> eframe::Result {
 	#[cfg(target_os = "windows")]
 	let icon = include_bytes!("../../../packaging/windows/rustcord.png").as_slice();
 	#[cfg(target_os = "linux")]
-	let icon = include_bytes!("../../../packaging/linux/hicolor/256x256/apps/rustcord.png").as_slice();
+	let icon =
+		include_bytes!("../../../packaging/linux/hicolor/256x256/apps/rustcord.png").as_slice();
 	let windows_rounded = cfg!(target_os = "windows");
 	let options = eframe::NativeOptions {
 		viewport: {
@@ -3292,7 +3293,8 @@ impl Desktop {
 				)
 			};
 			#[cfg(not(target_os = "linux"))]
-			let tray = platform::tray::Tray::new(self.window.clone(), move || wake.request_repaint());
+			let tray =
+				platform::tray::Tray::new(self.window.clone(), move || wake.request_repaint());
 			match tray {
 				Ok(tray) => self.tray = Some(tray),
 				Err(error) => self.tray_error = Some(error),
@@ -3803,11 +3805,12 @@ impl Desktop {
 					self.messaging.discord_activity_sharing,
 					self.messaging.discord_activity_sharing_busy,
 					self.messaging.discord_activity_sharing_retry,
-				) || previous
-			!= (
-				self.messaging.own_game.clone(),
-				self.messaging.game_activity_status,
-			) {
+				)
+			|| previous
+				!= (
+					self.messaging.own_game.clone(),
+					self.messaging.game_activity_status,
+				) {
 			ctx.request_repaint();
 		}
 	}
@@ -5875,18 +5878,19 @@ impl Desktop {
 			if event.generation == self.state.generation
 				&& (invalidate
 					|| event.event.changes_access()
-					|| guild_ack || matches!(
-					&event.event,
-					Event::NotificationPreferences(_)
-						| Event::ChannelAction(_)
-						| Event::UserAction(_)
-						| Event::Disconnected
-						| Event::ReadState(client_core::read_state::Event::Ack { .. })
-						| Event::ReadState(client_core::read_state::Event::Result {
-							result: Ok(()),
-							..
-						})
-				)) {
+					|| guild_ack
+					|| matches!(
+						&event.event,
+						Event::NotificationPreferences(_)
+							| Event::ChannelAction(_)
+							| Event::UserAction(_)
+							| Event::Disconnected
+							| Event::ReadState(client_core::read_state::Event::Ack { .. })
+							| Event::ReadState(client_core::read_state::Event::Result {
+								result: Ok(()),
+								..
+							})
+					)) {
 				self.notifications.dismiss();
 			}
 			let data_changes = extension_data_events::Changes::capture(&self.state, &event);
@@ -6992,7 +6996,8 @@ impl eframe::App for Desktop {
 								.get(&paste.channel)
 								.map_or("", String::as_str);
 							model::message_options::content(draft).0.chars().count()
-								+ text.chars().count() > self.state.content_limit()
+								+ text.chars().count()
+								> self.state.content_limit()
 						} =>
 					{
 						// Text that cannot fit one message is attached as `message.txt`, like Discord.

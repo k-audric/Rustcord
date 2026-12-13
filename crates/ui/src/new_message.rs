@@ -79,7 +79,8 @@ impl NewMessageUi {
 				.width(440.0)
 				.show(ctx, |d| {
 					let ready = !self.selected.is_empty()
-						&& !pending && (state.demo || state.gateway_connected);
+						&& !pending
+						&& (state.demo || state.gateway_connected);
 					d.content(|ui| {
 						let colors = design::palette(ui);
 						ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -108,8 +109,8 @@ impl NewMessageUi {
 									input.request_focus();
 								}
 								if ready
-									&& input.lost_focus() && ui
-									.input(|i| i.key_pressed(egui::Key::Enter))
+									&& input.lost_focus()
+									&& ui.input(|i| i.key_pressed(egui::Key::Enter))
 								{
 									create = true;
 								}
@@ -181,7 +182,8 @@ impl NewMessageUi {
 								let stale =
 									self.queried.as_ref().is_none_or(|(query, cached, at)| {
 										*query != self.query
-											|| *cached != view || !(0.0..1.0).contains(&(now - at))
+											|| *cached != view
+											|| !(0.0..1.0).contains(&(now - at))
 									});
 								if stale {
 									let query = self.query.clone();
@@ -235,7 +237,8 @@ impl NewMessageUi {
 					});
 					d.footer(|ui| {
 						let ready = !self.selected.is_empty()
-							&& !pending && (state.demo || state.gateway_connected);
+							&& !pending
+							&& (state.demo || state.gateway_connected);
 						create = ui
 							.add_enabled_ui(ready, |ui| {
 								dialog::action(ui, "new-message-create", dialog::Action::Primary)

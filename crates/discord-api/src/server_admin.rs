@@ -91,7 +91,8 @@ impl DiscordApi {
 				if member["user"]["id"]
 					.as_str()
 					.and_then(|id| id.parse::<u64>().ok())
-					!= Some(user.0) || matches!(change, VoiceChange::Mute(muted) if member["mute"].as_bool() != Some(*muted))
+					!= Some(user.0)
+					|| matches!(change, VoiceChange::Mute(muted) if member["mute"].as_bool() != Some(*muted))
 					|| matches!(change, VoiceChange::Deafen(deafened) if member["deaf"].as_bool() != Some(*deafened))
 				{
 					return Err(Failure::Ambiguous);

@@ -1974,7 +1974,8 @@ mod tests {
 			let unix_seconds = SystemTime::now()
 				.duration_since(UNIX_EPOCH)
 				.unwrap()
-				.as_secs() - 3663;
+				.as_secs()
+				- 3663;
 			state.apply_voice(Event::ChannelStarted {
 				guild: Some(Id(10)),
 				channel: Id(20),
@@ -1989,7 +1990,8 @@ mod tests {
 					.channel_started_at
 					.unwrap()
 					.elapsed()
-					.as_secs() >= 3663
+					.as_secs()
+					>= 3663
 			);
 			state.apply_voice(Event::Progress {
 				channel: Id(20),
@@ -3060,7 +3062,8 @@ mod tests {
 				.channel_started_at(Id(20))
 				.unwrap()
 				.elapsed()
-				.as_secs() >= 125
+				.as_secs()
+				>= 125
 		);
 		assert!(state.start_call(Id(20), true).is_some());
 		assert!(

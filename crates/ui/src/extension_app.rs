@@ -920,7 +920,8 @@ impl MessagingUi {
 			HostEffect::SetVoice { muted, deafened } => {
 				self.extension_voice_current(state, confirmed.context.voice_request)?;
 				if !muted
-					&& !deafened && !state.demo
+					&& !deafened
+					&& !state.demo
 					&& !state.can_speak(state.voice.active.as_ref().unwrap().channel)
 				{
 					return Err("Speaking is unavailable in this call".into());

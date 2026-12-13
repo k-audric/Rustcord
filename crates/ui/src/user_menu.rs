@@ -409,7 +409,8 @@ pub(crate) fn contents_with_voice(
 				ui.close();
 			}
 			let can_call = can_dm
-				&& enabled && !state.demo
+				&& enabled
+				&& !state.demo
 				&& voice_available(ui)
 				&& state
 					.voice
@@ -451,7 +452,8 @@ pub(crate) fn contents_with_voice(
 					("friends-add", Some(Action::AddFriend(user.clone())))
 				};
 				let friend_enabled = enabled
-					&& reachable && state.friends_known()
+					&& reachable
+					&& state.friends_known()
 					&& state.friend_requests_known()
 					&& friend_action.is_some();
 				let clicked = ui
@@ -538,8 +540,8 @@ pub(crate) fn contents_with_voice(
 												.frame(false),
 											)
 											.on_hover_cursor(egui::CursorIcon::PointingHand)
-											.clicked() && let Some(out) =
-											voice_outcome.as_deref_mut()
+											.clicked()
+											&& let Some(out) = voice_outcome.as_deref_mut()
 										{
 											out.volume = Some(100);
 										}
@@ -550,7 +552,8 @@ pub(crate) fn contents_with_voice(
 						});
 						if crate::design::slider(ui, &mut vol, 0..=200, "%")
 							.labelled_by(header.inner.id)
-							.changed() && let Some(out) = voice_outcome.as_deref_mut()
+							.changed()
+							&& let Some(out) = voice_outcome.as_deref_mut()
 						{
 							out.volume = Some(vol);
 						}
@@ -565,7 +568,8 @@ pub(crate) fn contents_with_voice(
 				.on_hover_text(crate::i18n::translate(
 					"voice-voice-participant-menu-silence-this-person-on-this-device-only-nobody-else-is",
 				))
-				.clicked() && let Some(out) = voice_outcome.as_deref_mut()
+				.clicked()
+					&& let Some(out) = voice_outcome.as_deref_mut()
 				{
 					out.local_mute = Some(!v.local_muted);
 				}
@@ -579,7 +583,8 @@ pub(crate) fn contents_with_voice(
 					self_muted,
 					false,
 				)
-				.clicked() && let Some(out) = voice_outcome.as_deref_mut()
+				.clicked()
+					&& let Some(out) = voice_outcome.as_deref_mut()
 				{
 					out.self_toggle_deafen = Some(false);
 				}
@@ -589,7 +594,8 @@ pub(crate) fn contents_with_voice(
 					self_deafened,
 					false,
 				)
-				.clicked() && let Some(out) = voice_outcome.as_deref_mut()
+				.clicked()
+					&& let Some(out) = voice_outcome.as_deref_mut()
 				{
 					out.self_toggle_deafen = Some(true);
 				}
@@ -918,20 +924,22 @@ pub(crate) fn contents_with_voice(
 									.show(ui, |ui| {
 										for target in state.channels.iter().filter(|target| {
 											target.guild == Some(v.guild)
-												&& target.kind == 2 && target.id != v.channel
+												&& target.kind == 2
+												&& target.id != v.channel
 										}) {
 											let change = VoiceChange::Move(Some(target.id));
 											if state.can_view(target.id)
 												&& state.permission(
 													target.id,
 													model::permissions::CONNECT,
-												) == Some(true) && context_menu::action(
-												ui,
-												Leading::None,
-												&target.name,
-												false,
-											)
-											.clicked()
+												) == Some(true)
+												&& context_menu::action(
+													ui,
+													Leading::None,
+													&target.name,
+													false,
+												)
+												.clicked()
 											{
 												if let Some(out) = voice_outcome.as_deref_mut() {
 													out.moderation = Some((

@@ -53,14 +53,15 @@ impl NotificationOptions {
 			&& self.notify_highlights.is_none_or(|value| value <= 2)
 			&& self.mute_for.is_none_or(|seconds| {
 				(1..=7 * 86400).contains(&seconds) && self.muted == Some(true)
-			}) && (self.level.is_some()
-			|| self.muted.is_some()
-			|| self.suppress_everyone.is_some()
-			|| self.suppress_roles.is_some()
-			|| self.hide_muted_channels.is_some()
-			|| self.notify_highlights.is_some()
-			|| self.mute_scheduled_events.is_some()
-			|| self.mobile_push.is_some())
+			})
+			&& (self.level.is_some()
+				|| self.muted.is_some()
+				|| self.suppress_everyone.is_some()
+				|| self.suppress_roles.is_some()
+				|| self.hide_muted_channels.is_some()
+				|| self.notify_highlights.is_some()
+				|| self.mute_scheduled_events.is_some()
+				|| self.mobile_push.is_some())
 	}
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,9 +156,10 @@ impl State {
 							} else {
 								setting.muted == Some(value) && setting.mute_until.is_none()
 							}
-						}) && options
-						.suppress_everyone
-						.is_none_or(|value| setting.suppress_everyone == Some(value))
+						})
+						&& options
+							.suppress_everyone
+							.is_none_or(|value| setting.suppress_everyone == Some(value))
 						&& options
 							.suppress_roles
 							.is_none_or(|value| setting.suppress_roles == Some(value))
@@ -203,7 +205,8 @@ impl State {
 			|| matches!(
 				self.server_invite_status(guild, user),
 				Some(InviteStatus::Sent | InviteStatus::Failed(Failure::Ambiguous))
-			) || self.server_actions.sent.len() >= crate::user_actions::MAX_RELATIONSHIPS
+			)
+			|| self.server_actions.sent.len() >= crate::user_actions::MAX_RELATIONSHIPS
 		{
 			return None;
 		}
@@ -437,11 +440,12 @@ impl State {
 			|| self.pending.iter().any(|pending| {
 				self.channel(pending.channel)
 					.is_some_and(|channel| channel.guild == Some(guild))
-			}) || self
-			.voice
-			.active
-			.as_ref()
-			.is_some_and(|call| call.guild == Some(guild))
+			})
+			|| self
+				.voice
+				.active
+				.as_ref()
+				.is_some_and(|call| call.guild == Some(guild))
 		{
 			return Some("Finish pending changes, messages and calls before deleting this server");
 		}

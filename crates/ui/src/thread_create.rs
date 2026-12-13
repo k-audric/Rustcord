@@ -147,7 +147,8 @@ impl ThreadCreateUi {
 			d.footer(|ui| {
 				ui.add_enabled_ui(can_create, |ui| {
 					if dialog::action(ui, "thread-create-show-create", dialog::Action::Primary)
-						.clicked() || submit
+						.clicked()
+						|| submit
 					{
 						let action = Action::CreateThread {
 							name: request.name.trim().to_owned(),

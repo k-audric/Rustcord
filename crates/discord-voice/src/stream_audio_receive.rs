@@ -500,7 +500,8 @@ mod tests {
 					now,
 				);
 				if let Some(frame) = audio.pop(&mut sync, now)
-					&& n >= 250 && frame.iter().any(|sample| sample.abs() > 0.001)
+					&& n >= 250
+					&& frame.iter().any(|sample| sample.abs() > 0.001)
 				{
 					audible += 1;
 				}
@@ -568,7 +569,8 @@ mod tests {
 					}
 					peak_target = peak_target.max(sync.target(70));
 					if let Some(frame) = audio.pop(&mut sync, now)
-						&& tick >= 8950 && frame.iter().any(|value| value.abs() > 0.001)
+						&& tick >= 8950
+						&& frame.iter().any(|value| value.abs() > 0.001)
 					{
 						audible += 1;
 					}

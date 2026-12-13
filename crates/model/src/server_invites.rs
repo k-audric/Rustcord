@@ -79,7 +79,8 @@ impl Snapshot {
 				invite.valid()
 					&& self.channel.is_none_or(|id| invite.channel == Some(id))
 					&& seen.insert(&invite.code)
-			}) && valid_features(&self.features)
+			})
+			&& valid_features(&self.features)
 	}
 }
 #[derive(Clone, Debug, PartialEq, Eq)]

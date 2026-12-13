@@ -637,8 +637,8 @@ impl Desktop {
 						ui.add_space(((ui.available_height() - form) * 0.42).max(16.0));
 						// The QR code sits beside the form when the window has room for both.
 						let wide = self.sign_in_shows_form()
-							&& self.native.wide() && ui.available_width()
-							>= SIGN_IN_WIDE + 32.0;
+							&& self.native.wide()
+							&& ui.available_width() >= SIGN_IN_WIDE + 32.0;
 						let available_w = (ui.available_width() - 32.0).max(280.0);
 						let width = if wide {
 							SIGN_IN_WIDE

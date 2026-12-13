@@ -181,7 +181,8 @@ impl AppPreferences {
 					&& language
 						.bytes()
 						.all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-			}) && self.transparency <= 100
+			})
+			&& self.transparency <= 100
 			&& self.blur <= 100
 			&& self.input_percent <= 200
 			&& self.output_percent <= 200
@@ -1026,10 +1027,13 @@ impl LocalStore {
 							|| !m.reply_to.is_some_and(|id| id.0 > 0 && id < m.id)))
 					|| m.reply_preview.as_ref().is_some_and(|preview| {
 						m.kind == 46
-							|| m.reply_deleted || !m.reply_to.is_some_and(|id| id.0 > 0 && id < m.id)
+							|| m.reply_deleted
+							|| !m.reply_to.is_some_and(|id| id.0 > 0 && id < m.id)
 							|| !preview.valid()
-					}) || !model::valid_mentions(&m.mentions)
-					|| m.ephemeral || m.flags & 64 != 0
+					})
+					|| !model::valid_mentions(&m.mentions)
+					|| m.ephemeral
+					|| m.flags & 64 != 0
 					|| m.application_id.is_some_and(|id| id.0 == 0)
 					|| !model::valid_stickers(&m.sticker_items, model::MAX_MESSAGE_STICKERS)
 					|| !model::valid_components(&m.components)
@@ -1335,7 +1339,8 @@ impl LocalStore {
 					.get_ref(column)?
 					.as_str()
 					.map_err(|_| StoreError::Incompatible)?
-					.len() > maximum
+					.len()
+					> maximum
 				{
 					return Err(StoreError::Capacity);
 				}
@@ -1353,7 +1358,8 @@ impl LocalStore {
 						.get_ref(column)?
 						.as_str()
 						.map_err(|_| StoreError::Incompatible)?
-						.len() > maximum
+						.len()
+						> maximum
 				{
 					return Err(StoreError::Capacity);
 				}
@@ -1461,8 +1467,8 @@ impl LocalStore {
 			let reply_preview = match row.get_ref(29)? {
 				rusqlite::types::ValueRef::Text(bytes)
 					if kind != 46
-						&& !reply_deleted && reply_to
-						.is_some_and(|target| target.0 > 0 && target < id)
+						&& !reply_deleted
+						&& reply_to.is_some_and(|target| target.0 > 0 && target < id)
 						&& bytes.len() <= 65536 =>
 				{
 					serde_json::from_slice::<model::ReplyPreview>(bytes)

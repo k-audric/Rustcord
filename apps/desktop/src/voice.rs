@@ -617,7 +617,8 @@ impl Voice {
 								call.phase,
 								Phase::Connecting
 									| Phase::ConnectingTransport
-									| Phase::Discovering | Phase::Securing
+									| Phase::Discovering
+									| Phase::Securing
 							)
 					})
 			});
@@ -640,11 +641,10 @@ impl Voice {
 					call.channel == live.channel
 						&& call.request == live.request
 						&& call.phase != Phase::Failed
-				}) && live
-				.negotiation
-				.as_ref()
-				.is_some_and(|pending| pending.accepts_confirmation(*channel, *request, *revision))
-			{
+				})
+				&& live.negotiation.as_ref().is_some_and(|pending| {
+					pending.accepts_confirmation(*channel, *request, *revision)
+				}) {
 				live.negotiation = None; // Zeroize the extra negotiation credentials now.
 				live.audio
 					.set_ready(negotiated_media(true, live.media_ready));
@@ -659,10 +659,11 @@ impl Voice {
 					call.channel == live.channel
 						&& call.request == live.request
 						&& call.phase != Phase::Failed
-				}) && live
-				.negotiation
-				.as_ref()
-				.is_some_and(|pending| pending.changed(event))
+				})
+				&& live
+					.negotiation
+					.as_ref()
+					.is_some_and(|pending| pending.changed(event))
 		});
 		if restart {
 			let pending = self.live.as_mut().unwrap().negotiation.take();
@@ -1215,7 +1216,8 @@ impl Voice {
 					call.channel,
 					ui.voice_push_to_talk,
 					ui.voice_ptt_active,
-				) || call.server_muted
+				)
+				|| call.server_muted
 				|| call.deafened
 				|| (ui.voice_push_to_talk && !ui.voice_ptt_active)
 				|| ui.voice_ptm_active;

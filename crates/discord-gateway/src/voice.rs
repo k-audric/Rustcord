@@ -1552,7 +1552,8 @@ mod tests {
 					.users
 					.values()
 					.map(|u| size_of::<User>() + u.heap_bytes())
-					.sum::<usize>() <= voice::MAX_ROSTER_BYTES
+					.sum::<usize>()
+					<= voice::MAX_ROSTER_BYTES
 			);
 			let mut users: Vec<_> = (0..5000).map(|_| user(1, &long)).collect();
 			users.push(user(0, "Invalid"));

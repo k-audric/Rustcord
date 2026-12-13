@@ -509,7 +509,8 @@ fn validate_job(job: &Job) -> Result<(), String> {
 							.iter()
 							.map(|(key, value)| key.len().saturating_add(value.len()))
 							.sum::<usize>(),
-					) > 256 * 1024
+					)
+					> 256 * 1024
 			{
 				return Err("Plugin input exceeds 256 KiB".into());
 			}
@@ -1559,7 +1560,8 @@ fn public_ip(ip: IpAddr) -> bool {
 				&& !ip.is_broadcast()
 				&& !ip.is_documentation()
 				&& !ip.is_multicast()
-				&& a != 0 && a < 240
+				&& a != 0
+				&& a < 240
 				&& !(a == 100 && (64..=127).contains(&b))
 				&& !(a == 198 && (b == 18 || b == 19))
 				&& !(a == 192 && b == 0)

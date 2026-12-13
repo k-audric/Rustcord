@@ -164,8 +164,8 @@ impl MessagingUi {
 									.char_limit(33),
 							);
 							enabled
-								&& input.lost_focus() && ui
-								.input(|input| input.key_pressed(egui::Key::Enter))
+								&& input.lost_focus()
+								&& ui.input(|input| input.key_pressed(egui::Key::Enter))
 						})
 						.inner
 					};
@@ -182,7 +182,8 @@ impl MessagingUi {
 						.painter()
 						.layout_no_wrap(label.clone(), btn_font, colors.accent_text)
 						.size()
-						.x + 32.0)
+						.x
+						+ 32.0)
 						.max(120.0);
 					if ui.available_width() >= 360.0 && ui.available_width() > button + 160.0 {
 						ui.horizontal(|ui| {
@@ -475,7 +476,8 @@ impl MessagingUi {
 									)
 							});
 						if header_tab(ui, &title, count, self.friends.tab == tab, tab == Tab::Add)
-							.clicked() && self.friends.tab != tab
+							.clicked()
+							&& self.friends.tab != tab
 						{
 							self.friends.tab = tab;
 							self.friends.query.clear();
@@ -666,10 +668,8 @@ impl MessagingUi {
 									.then(|| {
 										state.channels.iter().find(|c| {
 											c.guild.is_none()
-												&& c.kind == 1 && c
-												.recipients
-												.iter()
-												.any(|u| u.id == user.id)
+												&& c.kind == 1
+												&& c.recipients.iter().any(|u| u.id == user.id)
 										})
 									})
 									.flatten();

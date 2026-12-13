@@ -1598,9 +1598,10 @@ impl Picker {
 											if self.focus && clicking {
 												ui.ctx().request_repaint();
 											} else if self.focus
-												&& !ui.is_sizing_pass() && ui.ctx().memory(
-												|memory| memory.allows_interaction(ui.layer_id()),
-											) {
+												&& !ui.is_sizing_pass()
+												&& ui.ctx().memory(|memory| {
+													memory.allows_interaction(ui.layer_id())
+												}) {
 												ui.memory_mut(|memory| {
 													memory.request_focus(search_id)
 												});
@@ -1675,8 +1676,8 @@ impl Picker {
 											.button(crate::i18n::translate(
 												"emoji-picker-popup-retry-sticker-packs",
 											))
-											.clicked() && let Some(command) =
-											state.request_sticker_packs()
+											.clicked()
+											&& let Some(command) = state.request_sticker_packs()
 										{
 											commands.push(command);
 										}
@@ -1963,7 +1964,8 @@ impl Picker {
 									ui.add_space(6.0);
 									let columns = ((ui.available_width() - 12.0) / CELL)
 										.floor()
-										.clamp(1.0, 12.0) as usize;
+										.clamp(1.0, 12.0)
+										as usize;
 									self.custom.update(state, self.server, &self.query);
 									let custom = &self.custom;
 									let unicode = if searching || self.server.is_none() {
@@ -2896,11 +2898,13 @@ fn gif_grid(
 								egui::Sense::hover()
 							},
 						)
-						.on_hover_cursor(if state.gifs.sync_pending.is_none() {
-							egui::CursorIcon::PointingHand
-						} else {
-							egui::CursorIcon::Default
-						}),
+						.on_hover_cursor(
+							if state.gifs.sync_pending.is_none() {
+								egui::CursorIcon::PointingHand
+							} else {
+								egui::CursorIcon::Default
+							},
+						),
 					)
 				} else {
 					None

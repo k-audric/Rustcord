@@ -392,7 +392,8 @@ impl MessagingUi {
 						.truncate(),
 					);
 					let subtitle = if self.updates.supported
-						|| demo || self.updates.available
+						|| demo
+						|| self.updates.available
 						|| self.updates.ready
 					{
 						self.updates.status.as_str()
@@ -430,7 +431,8 @@ impl MessagingUi {
 		self.update_log(ui);
 		if self.updates.supported
 			|| cfg!(target_os = "linux")
-			|| demo || self.updates.flatpak
+			|| demo
+			|| self.updates.flatpak
 			|| self.updates.linux_update_cmd.is_some()
 		{
 			design::group(

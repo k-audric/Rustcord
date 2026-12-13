@@ -285,7 +285,8 @@ impl State {
 						+ favorites
 							.iter()
 							.map(|gif| gif.bytes() - size_of::<Gif>())
-							.sum::<usize>() <= 192 * 1024
+							.sum::<usize>()
+						<= 192 * 1024
 					&& favorites.iter().all(Gif::valid)
 					&& favorites.iter().enumerate().all(|(i, gif)| {
 						favorites[..i].iter().all(|other| other.url != gif.url)

@@ -72,8 +72,9 @@ impl AutoModUi {
 							})
 							.inner
 							.on_hover_text("Reload AutoMod rules")
-							.clicked() && let Some(cmd) =
-							state.request_server_admin(guild, Action::LoadAutoMod)
+							.clicked()
+							&& let Some(cmd) =
+								state.request_server_admin(guild, Action::LoadAutoMod)
 						{
 							commands.push(cmd);
 						}
@@ -265,8 +266,8 @@ impl AutoModUi {
 											};
 											ui.add_enabled_ui(!state.server_admin.pending, |ui| {
 												if design::switch_pill(ui, &mut enabled, &rule.name)
-													.changed() && let Some(cmd) = state
-													.request_server_admin(
+													.changed()
+													&& let Some(cmd) = state.request_server_admin(
 														guild,
 														Action::ToggleAutoMod {
 															id: rule.id,

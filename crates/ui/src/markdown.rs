@@ -41,7 +41,8 @@ fn escaped(source: &str, at: usize) -> bool {
 		.rev()
 		.take_while(|b| *b == b'\\')
 		.count()
-		% 2 == 1
+		% 2
+		== 1
 }
 
 /// Inline markdown delimiters that are legal URL characters. A bare URL is literal text, so
@@ -411,6 +412,8 @@ struct Style {
 	spoiler: Option<u8>,
 	/// Fenced code block index; the block widget replaces these spans when shown.
 	block: Option<u8>,
+	/// A list item's indent and bullet or number; the item's wrapped rows line up after it.
+	list_marker: bool,
 }
 
 /// Split styled text into Unicode BiDi runs in visual order. The text inside each run stays in
@@ -1138,7 +1141,9 @@ impl Formatted {
 					.bytes()
 					.rev()
 					.take_while(|b| *b == b'\\')
-					.count() % 2 == 0
+					.count()
+					% 2
+					== 0
 		};
 		let Some(parser_input) = protect_url_markup(input) else {
 			return Self::limited_literal(&source[..end], source.contains("||"));
@@ -1197,7 +1202,8 @@ impl Formatted {
 						| Tag::Heading { .. }
 						| Tag::CodeBlock(_)
 						| Tag::BlockQuote(_)
-						| Tag::List(_) | Tag::Item
+						| Tag::List(_)
+						| Tag::Item
 				) | Event::Rule
 			) {
 				// Source blank lines between blocks are kept. A block whose range excludes its
@@ -1255,14 +1261,20 @@ impl Formatted {
 						}
 						Tag::List(start) => lists.push(start),
 						Tag::Item => {
-							output.push(&"  ".repeat(lists.len().saturating_sub(1)), style);
-							match lists.last_mut() {
+							let indent = "  ".repeat(lists.len().saturating_sub(1));
+							let marker = match lists.last_mut() {
 								Some(Some(number)) => {
-									output.push(&format!("{number}. "), style);
+									let marker = format!("{indent}{number}. ");
 									*number = number.saturating_add(1);
+									marker
 								}
-								_ => output.push("• ", style),
-							}
+								_ => format!("{indent}• "),
+							};
+							let list_marker = Style {
+								list_marker: true,
+								..style
+							};
+							output.push(&marker, list_marker);
 						}
 						Tag::Link {
 							dest_url,
@@ -1492,7 +1504,9 @@ impl Formatted {
 				.bytes()
 				.rev()
 				.take_while(|byte| *byte == b'\\')
-				.count() % 2 != 0
+				.count()
+				% 2
+				!= 0
 			{
 				continue;
 			}
@@ -1504,7 +1518,8 @@ impl Formatted {
 					.iter()
 					.all(|(text, _)| text.chars().all(invisible));
 				let merged = empty
-					&& opening > 0 && self.spans[opening - 1].0.is_empty()
+					&& opening > 0
+					&& self.spans[opening - 1].0.is_empty()
 					&& self.spans[opening - 1].1.spoiler.is_some();
 				if merged {
 					self.spans.truncate(opening);
@@ -2271,9 +2286,12 @@ impl Formatted {
 								&& style.message_link == native_message_link
 								&& style.spoiler == spoiler
 								&& style.mention.is_none()
-								&& style.game.is_none() && style.role.is_none()
-								&& !style.mass_mention && style.channel.is_none()
-								&& style.block.is_none() && (quoted || !style.quote)
+								&& style.game.is_none()
+								&& style.role.is_none()
+								&& !style.mass_mention
+								&& style.channel.is_none()
+								&& style.block.is_none()
+								&& (quoted || !style.quote)
 						})
 						.count();
 					// Block widgets (fenced code, a quote rail) already break the line: a
@@ -2665,7 +2683,8 @@ impl Formatted {
 						ui.visuals().text_color(),
 					)
 					.size()
-					.x + 12.0;
+					.x
+					+ 12.0;
 				let object = objects.len();
 				objects.push(Object {
 					text: label.clone(),
@@ -3054,6 +3073,24 @@ impl Formatted {
 			cell: Option<usize>,
 			image: Option<egui::Image<'static>>,
 		}
+		/// Like `LayoutJob::append`, but never merges into a list marker: the merged section
+		/// would carry the marker's wrap indent on to the paragraphs after the item.
+		fn append_text(job: &mut LayoutJob, text: &str, format: egui::TextFormat) {
+			if job
+				.sections
+				.last()
+				.is_some_and(|section| section.wrap_indent > 0.0)
+			{
+				let from = job.text.len();
+				job.text.push_str(text);
+				job.sections.push(egui::text::LayoutSection::new(
+					egui::text::ByteIndex(from)..egui::text::ByteIndex(job.text.len()),
+					format,
+				));
+			} else {
+				job.append(text, 0.0, format);
+			}
+		}
 		let size = crate::emoji::inline_size(ui);
 		let link = url.is_some();
 		let mut atlas = None;
@@ -3103,6 +3140,26 @@ impl Formatted {
 			let available = kept.saturating_sub(written).min(text.len());
 			written += available;
 			let text = &text[..available];
+			if style.list_marker && bidi.is_none() && !text.is_empty() {
+				// The item's wrapped rows start where its text does, as in Discord. The
+				// section that starts a paragraph sets that paragraph's wrap indent.
+				let width = ui
+					.fonts_mut(|fonts| {
+						fonts.layout_no_wrap(text.to_owned(), format.font_id.clone(), format.color)
+					})
+					.size()
+					.x;
+				let from = job.text.len();
+				job.text.push_str(text);
+				job.sections.push(egui::text::LayoutSection {
+					wrap_indent: width,
+					..egui::text::LayoutSection::new(
+						egui::text::ByteIndex(from)..egui::text::ByteIndex(job.text.len()),
+						format,
+					)
+				});
+				continue;
+			}
 			let mut start = 0;
 			let mut offset = 0;
 			while offset < text.len() {
@@ -3135,7 +3192,7 @@ impl Formatted {
 					continue;
 				}
 				if offset > start {
-					job.append(&text[start..offset], 0.0, format.clone());
+					append_text(&mut job, &text[start..offset], format.clone());
 				}
 				// One blank glyph forms an unbroken inline slot; its
 				// character is expanded to the wire text below so selection copies the original.
@@ -3150,7 +3207,7 @@ impl Formatted {
 				start = offset;
 			}
 			if start < text.len() {
-				job.append(&text[start..], 0.0, format);
+				append_text(&mut job, &text[start..], format);
 			}
 		}
 		if !query.is_empty() {
@@ -6412,8 +6469,10 @@ mod tests {
 				assert!(
 					parsed.spans.iter().any(|(text, style)| text == target
 						&& style.link.is_some()
-						&& !style.strong && !style.italic
-						&& !style.strike && !style.code),
+						&& !style.strong
+						&& !style.italic
+						&& !style.strike
+						&& !style.code),
 					"URL must be one literal link: {source}"
 				);
 				assert!(
@@ -6424,7 +6483,8 @@ mod tests {
 						.all(|(text, style)| {
 							(!style.strong || text.contains("ordinary bold"))
 								&& (!style.strike || text.contains("ordinary strike"))
-								&& !style.italic && !style.code
+								&& !style.italic
+								&& !style.code
 						}),
 					"URL delimiters leaked formatting: {source}"
 				);
@@ -6492,7 +6552,8 @@ mod tests {
 				.spans
 				.iter()
 				.any(|(text, style)| text == "https://example.com/*path*"
-					&& style.strong && !style.italic
+					&& style.strong
+					&& !style.italic
 					&& style.link.is_some())
 		);
 		assert_eq!(parsed.links, ["https://example.com/*path*"]);
