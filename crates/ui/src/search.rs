@@ -202,11 +202,14 @@ impl SearchUi {
 		if self.viewing.is_some_and(|(message, _)| !on_page(message)) {
 			self.viewing = None;
 		}
+		// Idle Wayland/Fcitx emits empty preedits; only real composition or its dismissal
+		// counts, so an idle event cannot silently block Enter/navigation.
 		self.ime_frame = self.composing;
+		let real_ime = ctx.input(|i| i.events.iter().any(crate::ime_updates_text));
+		self.ime_frame |= real_ime;
 		ctx.input(|i| {
 			for event in &i.events {
 				if let egui::Event::Ime(event) = event {
-					self.ime_frame = true;
 					self.composing =
 						matches!(event, egui::ImeEvent::Preedit { text,.. } if !text.is_empty());
 				}
@@ -913,10 +916,11 @@ impl SearchUi {
 			&& !area.response.rect.contains(
 				ctx.input(|i| i.pointer.interact_pos())
 					.unwrap_or(area.response.rect.center()),
-			) && !anchor.contains(
-			ctx.input(|i| i.pointer.interact_pos())
-				.unwrap_or(anchor.center()),
-		);
+			)
+			&& !anchor.contains(
+				ctx.input(|i| i.pointer.interact_pos())
+					.unwrap_or(anchor.center()),
+			);
 		// A result's menu and its submenus may extend past the popout; pressing an entry there
 		// must reach the menu instead of closing the popout under it.
 		if clicked_outside && !viewing && !egui::Popup::is_any_open(&ctx) {
@@ -1309,8 +1313,7 @@ impl SearchUi {
 									);
 								}
 								let mut previous = None;
-								for index in 0..page.hits.len() {
-									let hit = &page.hits[index];
+								for hit in &page.hits {
 									// Consecutive hits from one channel share its heading, as in Discord.
 									if previous != Some(hit.channel) {
 										if previous.is_some() {
@@ -2945,6 +2948,11 @@ mod tests {
 			for frame in 0..3 {
 				let mut events = Vec::new();
 				if frame == 2 {
+					// Idle Wayland preedits arrive between frames; they must not block Enter.
+					events.push(egui::Event::Ime(egui::ImeEvent::Preedit {
+						text: String::new(),
+						active_range_chars: None,
+					}));
 					if ime {
 						events.push(egui::Event::Ime(egui::ImeEvent::Commit("語".into())));
 					}

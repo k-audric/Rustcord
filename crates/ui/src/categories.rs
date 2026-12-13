@@ -1813,8 +1813,9 @@ impl MessagingUi {
 				match &mut drag.phase {
 					DragPhase::Dragging => {
 						can_manage
-							&& !pending && egui::DragAndDrop::payload::<ChannelDrag>(ui.ctx())
-							.is_some_and(|p| p.0 == source_id)
+							&& !pending
+							&& egui::DragAndDrop::payload::<ChannelDrag>(ui.ctx())
+								.is_some_and(|p| p.0 == source_id)
 					}
 					DragPhase::Returning { .. } => can_manage,
 					DragPhase::Committing {
@@ -1837,7 +1838,8 @@ impl MessagingUi {
 										*expected_parent,
 										*expected_position,
 										expected_shifts,
-									) || (now_time - cleared_at) >= 0.25
+									)
+									|| (now_time - cleared_at) >= 0.25
 							});
 						if settled && !done {
 							ui.ctx()
@@ -2628,7 +2630,8 @@ impl MessagingUi {
 					CachedRow::Channel(channel, slot, nested) => {
 						let channel = &state.channels[channel];
 						let draggable = can_start_drag
-							&& slot == Slot::Tree && !nested
+							&& slot == Slot::Tree
+							&& !nested
 							&& state.can_manage_channel(channel.id);
 						let active = state.selected == Some(channel.id);
 						if matches!(channel.kind, 2 | 13) {
@@ -2800,7 +2803,8 @@ impl MessagingUi {
 							);
 						}
 						if dm_list
-							&& channel.kind == 1 && let Some(user) = channel.recipients.first()
+							&& channel.kind == 1
+							&& let Some(user) = channel.recipients.first()
 						{
 							self.avatars.paint_nameplate(
 								ui,
@@ -2891,7 +2895,8 @@ impl MessagingUi {
 								30.0
 							} else {
 								0.0
-							} + quick_action_width
+							}
+							+ quick_action_width
 							+ channel_marks::trailing(access);
 						let content = egui::Rect::from_min_max(
 							egui::pos2(highlight.left() + 8.0, row.top()),
@@ -3128,7 +3133,8 @@ impl MessagingUi {
 								&language.text("open-in-discord"),
 							);
 							action_hot |= btn.hovered()
-								|| btn.has_focus() || btn.clicked()
+								|| btn.has_focus()
+								|| btn.clicked()
 								|| btn.is_pointer_button_down_on();
 							if btn.clicked() {
 								self.timeline.browser_opening = Some(url.clone());
@@ -3150,7 +3156,8 @@ impl MessagingUi {
 								&language.text("message-request-ignore-tooltip"),
 							);
 							action_hot |= btn.hovered()
-								|| btn.has_focus() || btn.clicked()
+								|| btn.has_focus()
+								|| btn.clicked()
 								|| btn.is_pointer_button_down_on();
 							if btn.clicked() {
 								self.user_action = Some(crate::user_menu::Action::MessageRequest {
@@ -3170,11 +3177,12 @@ impl MessagingUi {
 								row.right_center()
 									- egui::vec2(
 										20.0 + lane
-											+ quick_action_width + if external.is_some() || request {
-											30.0
-										} else {
-											0.0
-										},
+											+ quick_action_width
+											+ if external.is_some() || request {
+												30.0
+											} else {
+												0.0
+											},
 										0.0,
 									),
 								count,
@@ -3205,7 +3213,8 @@ impl MessagingUi {
 									&crate::i18n::translate("channel-menu-context-edit-channel"),
 								);
 								action_hot |= edit.hovered()
-									|| edit.has_focus() || edit.clicked()
+									|| edit.has_focus()
+									|| edit.clicked()
 									|| edit.is_pointer_button_down_on();
 								if edit.clicked() {
 									self.channel_menu.open_edit(state, channel.id);
@@ -3228,7 +3237,8 @@ impl MessagingUi {
 									),
 								);
 								action_hot |= invite.hovered()
-									|| invite.has_focus() || invite.clicked()
+									|| invite.has_focus()
+									|| invite.clicked()
 									|| invite.is_pointer_button_down_on();
 								if invite.clicked() {
 									self.channel_menu.invite_requested = Some((guild, channel.id));
@@ -3262,7 +3272,8 @@ impl MessagingUi {
 								&close_label,
 							);
 							action_hot |= close.hovered()
-								|| close.has_focus() || close.clicked()
+								|| close.has_focus()
+								|| close.clicked()
 								|| close.is_pointer_button_down_on();
 							if close.clicked() && close_enabled {
 								if channel.kind == 1 {
@@ -3285,7 +3296,8 @@ impl MessagingUi {
 							);
 						}
 						let suppress_row_tooltip = channel_dragging
-							|| action_hot || action_clicked
+							|| action_hot
+							|| action_clicked
 							|| self.channel_menu.is_open()
 							|| self.channel_menu.invite_requested.is_some();
 						let response = if !suppress_row_tooltip {
@@ -3359,7 +3371,8 @@ impl MessagingUi {
 								selected = Some(channel.id);
 							}
 							if !enabled
-								&& response.clicked() && let Some(url) = external
+								&& response.clicked()
+								&& let Some(url) = external
 							{
 								self.timeline.browser_opening = Some(url);
 							}
@@ -5189,7 +5202,8 @@ mod tests {
 				});
 				let pill = rects.iter().any(|(rect, fill)| {
 					*fill == colors.text_strong
-						&& near(*rect) && rect.width() <= 6.0
+						&& near(*rect)
+						&& rect.width() <= 6.0
 						&& rect.height() <= 12.0
 				});
 				let label = labels.iter().find(|label| label.contains(name)).cloned();

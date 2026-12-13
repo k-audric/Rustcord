@@ -295,7 +295,8 @@ impl MessagingUi {
 
 	fn updates_page_active(&self, demo: bool) -> bool {
 		self.updates.supported
-			|| demo || self.updates.flatpak
+			|| demo
+			|| self.updates.flatpak
 			|| self.updates.linux_update_cmd.is_some()
 	}
 
@@ -322,17 +323,12 @@ impl MessagingUi {
 			&& !self.ime_active
 			&& !egui::Popup::is_any_open(ctx)
 			&& ctx.memory(|memory| memory.top_modal_layer().is_none() || self.settings.open)
-			&& ctx.input(|input| {
-				input.focused
-					&& !input
-						.events
-						.iter()
-						.any(|event| matches!(event, egui::Event::Ime(_)))
-			}) && ctx.input_mut(|input| {
-			self.keybinds
-				.chords(model::KeybindAction::ShowShortcuts)
-				.any(|chord| crate::keybinds::pressed(input, chord))
-		}) {
+			&& ctx.input(|input| input.focused && !input.events.iter().any(crate::ime_updates_text))
+			&& ctx.input_mut(|input| {
+				self.keybinds
+					.chords(model::KeybindAction::ShowShortcuts)
+					.any(|chord| crate::keybinds::pressed(input, chord))
+			}) {
 			self.settings.open = true;
 			self.settings.page = Page::Keybinds;
 			self.settings.query.clear();
@@ -989,8 +985,17 @@ impl MessagingUi {
 		#[cfg(any(target_os = "windows", target_os = "macos"))]
 		{
 			let label = language.text("general-hide-title-bar");
-			let description = language.text("general-hide-title-bar-description");
-			design::switch(ui, &label, Some(&description), &mut self.hide_title_bar);
+			let description = language.text(if self.native_title_bar_required {
+				"general-hide-title-bar-driver-required"
+			} else {
+				"general-hide-title-bar-description"
+			});
+			let mut shown = self.uses_native_title_bar();
+			ui.add_enabled_ui(!self.native_title_bar_required, |ui| {
+				if design::switch(ui, &label, Some(&description), &mut shown).changed() {
+					self.hide_title_bar = shown;
+				}
+			});
 			design::card_divider(ui);
 		}
 		ui.add_enabled_ui(self.tray_available, |ui| {
@@ -1024,7 +1029,8 @@ impl MessagingUi {
 				Some(&description),
 				&mut self.hide_window_decorations,
 			)
-			.changed() && self.hide_window_decorations
+			.changed()
+				&& self.hide_window_decorations
 			{
 				self.custom_title_bar = false;
 			}
@@ -1356,7 +1362,8 @@ impl MessagingUi {
 						};
 						let response = preset_swatch(ui, variant, &label, &swatch, selected);
 						if response.on_hover_text(&label).clicked()
-							&& !selected && !self.extensions.busy
+							&& !selected
+							&& !self.extensions.busy
 						{
 							if let Some(variant) = variant {
 								design::set_variant(variant);

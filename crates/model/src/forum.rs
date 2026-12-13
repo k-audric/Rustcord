@@ -132,7 +132,8 @@ impl Page {
 					&& thread.name.len() <= 512
 					&& matches!(thread.kind, 10 | 11)
 					&& self.threads[..i].iter().all(|other| other.id != thread.id)
-			}) && self.previews.len() <= self.threads.len()
+			})
+			&& self.previews.len() <= self.threads.len()
 			&& self.previews.iter().all(|(id, starter)| {
 				starter.valid() && self.threads.iter().any(|thread| thread.id == *id)
 			})

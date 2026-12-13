@@ -96,7 +96,8 @@ impl Embed {
 				.sum::<usize>()
 			+ self.footer.as_ref().map_or(0, |f| {
 				f.text.capacity() + f.icon.as_ref().map_or(0, EmbedMedia::bytes)
-			}) + self.fields.capacity() * size_of::<EmbedField>()
+			})
+			+ self.fields.capacity() * size_of::<EmbedField>()
 			+ self
 				.fields
 				.iter()
@@ -125,10 +126,11 @@ impl Embed {
 				.all(EmbedAuthor::valid)
 			&& self.footer.as_ref().is_none_or(|f| {
 				f.text.len() <= 8192 && f.icon.as_ref().is_none_or(EmbedMedia::valid)
-			}) && [&self.image, &self.thumbnail, &self.video]
-			.into_iter()
-			.flatten()
-			.all(EmbedMedia::valid)
+			})
+			&& [&self.image, &self.thumbnail, &self.video]
+				.into_iter()
+				.flatten()
+				.all(EmbedMedia::valid)
 	}
 }
 impl Embed {

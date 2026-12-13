@@ -6,9 +6,10 @@ use emath::GuiRounding as _;
 use epaint::{Color32, Direction, Margin, Shape};
 
 use crate::{
-    AsIdSalt, Context, CursorIcon, Id, IdSalt, MouseWheelSource, NumExt as _, Pos2, Rangef, Rect,
-    Response, Role, Sense, Ui, UiBuilder, UiKind, UiStackInfo, Vec2, Vec2b, WidgetInfo, lerp,
-    pass_state, pos2, remap, remap_clamp, style::KineticScrollStyle,
+    AsIdSalt, Context, CursorIcon, FadeOut, HighlightState, Id, IdSalt, MouseWheelSource,
+    NumExt as _, Pos2, Rangef, Rect, Response, Role, Sense, Ui, UiBuilder, UiKind, UiStackInfo,
+    ScrollAnchor, Vec2, Vec2b, WidgetInfo, lerp, pass_state, pos2, remap, remap_clamp,
+    style::KineticScrollStyle,
 };
 
 use super::scroll_physics::{AxisPhysics, WheelScroll, scroll_bounds};
@@ -1332,6 +1333,54 @@ impl Prepared {
             && ui.ctx().dragged_id().is_none()
             || is_dragging_background;
 
+        // A scroll anchor (middle-click autoscroll) moves the innermost area under its point,
+        // or its target, wherever the pointer is.
+        let anchor = ui
+            .input(|input| input.scroll_anchor)
+            .filter(|_| scroll_source.mouse_wheel && ui.is_enabled() && content_is_too_large[1]);
+        let mut anchored = false;
+        if let Some(anchor) = anchor {
+            let shown = outer_rect.intersect(ui.clip_rect());
+            let same_layer = || ui.ctx().layer_id_at(anchor.pos) == Some(ui.layer_id());
+            match anchor.target {
+                Some(target) => anchored = target == id,
+                None if anchor.claimed => {}
+                None if shown.contains(anchor.pos) => anchored = same_layer(),
+                None => {
+                    let distance = shown.distance_to_pos(anchor.pos);
+                    if distance <= ScrollAnchor::NEAREST
+                        && anchor.nearest.is_none_or(|(_, best)| distance < best)
+                        && same_layer()
+                    {
+                        ui.input_mut(|input| {
+                            if let Some(anchor) = &mut input.scroll_anchor {
+                                anchor.nearest = Some((id, distance));
+                            }
+                        });
+                    }
+                }
+            }
+        }
+        if anchored {
+            let delta = ui.input_mut(|input| {
+                input.scroll_anchor.as_mut().map_or(Vec2::ZERO, |anchor| {
+                    anchor.claimed = true;
+                    anchor.target = Some(id);
+                    core::mem::take(&mut anchor.delta)
+                })
+            });
+            for d in 0..2 {
+                if content_is_too_large[d] && delta[d] != 0.0 {
+                    state.offset[d] =
+                        (state.offset[d] - delta[d]).clamp(0.0, max_offset[d].max(0.0));
+                    state.vel[d] = 0.0;
+                    state.offset_target[d] = None;
+                    state.scroll_stuck_to_end[d] = false;
+                }
+            }
+        }
+
+        let mut is_wheel_scrolling = false;
         if scroll_source.mouse_wheel
             && ui.is_enabled()
             && (ui.rect_contains_pointer(outer_rect) || is_dragging_background)
@@ -1371,6 +1420,7 @@ impl Prepared {
                     );
 
                     if consumed {
+                        is_wheel_scrolling = true;
                         rubber_banding[d] = physics.is_rubber_banding(state.offset[d]);
 
                         // Clear scroll delta so no parent scroll will use it:
@@ -1409,6 +1459,20 @@ impl Prepared {
         ui.advance_cursor_after_rect(outer_rect);
 
         paint_fade_areas_impl(ui, inner_rect, content_size, state.offset);
+
+        // How visible the floating bars are when hovering the scroll area:
+        let outer_hover_t = if scroll_style.floating {
+            ui.delayed_highlight(
+                id.with("outer_hover"),
+                HighlightState::new(
+                    is_hovering_outer_rect,
+                    is_dragging_background || is_wheel_scrolling,
+                ),
+                FadeOut::Animated,
+            )
+        } else {
+            0.0
+        };
 
         // Paint the bars:
         let scroll_bar_rect = scroll_bar_rect.unwrap_or(inner_rect);
@@ -1483,18 +1547,17 @@ impl Prepared {
 
             // top/bottom of a horizontal scroll (d==0).
             // left/rigth of a vertical scroll (d==1).
+            let hover_t = ui.delayed_highlight(
+                response.id,
+                HighlightState::new(
+                    response.hovered() || state.scroll_bar_interaction[d],
+                    response.is_pointer_button_down_on() || response.dragged(),
+                ),
+                FadeOut::Animated,
+            );
+
             let cross = if scroll_style.floating {
-                let is_hovering_bar_area = response.hovered() || state.scroll_bar_interaction[d];
-
-                let is_hovering_bar_area_t = ui
-                    .ctx()
-                    .animate_bool_responsive(id.with((d, "bar_hover")), is_hovering_bar_area);
-
-                let width = show_factor
-                    * lerp(
-                        scroll_style.floating_width..=full_width,
-                        is_hovering_bar_area_t,
-                    );
+                let width = show_factor * lerp(scroll_style.floating_width..=full_width, hover_t);
 
                 let min_cross = max_cross - width;
                 Rangef::new(min_cross, max_cross)
@@ -1592,7 +1655,16 @@ impl Prepared {
                 // Avoid frame-delay by calculating a new handle rect:
                 let handle_rect = calculate_handle_rect(d, &state.offset);
 
-                let visuals = if scroll_source.scroll_bar && ui.is_enabled() {
+                let handle_color_of = |visuals: &crate::style::WidgetVisuals| {
+                    if scroll_style.foreground_color {
+                        visuals.fg_stroke.color
+                    } else {
+                        visuals.bg_fill
+                    }
+                };
+
+                let widgets = &ui.visuals().widgets;
+                let (visuals, handle_color) = if scroll_source.scroll_bar && ui.is_enabled() {
                     // Pick visuals based on interaction with the handle.
                     // Remember that the response is for the whole scroll bar!
                     let is_hovering_handle = response.hovered()
@@ -1601,52 +1673,41 @@ impl Prepared {
                                 .latest_pos()
                                 .is_some_and(|p| handle_rect.contains(p))
                         });
-                    let visuals = ui.visuals();
                     if response.is_pointer_button_down_on() {
-                        &visuals.widgets.active
+                        (&widgets.active, handle_color_of(&widgets.active))
                     } else if is_hovering_handle {
-                        &visuals.widgets.hovered
+                        let color = handle_color_of(&widgets.inactive)
+                            .lerp_to_gamma(handle_color_of(&widgets.hovered), hover_t);
+                        (&widgets.hovered, color)
                     } else {
-                        &visuals.widgets.inactive
+                        (&widgets.inactive, handle_color_of(&widgets.inactive))
                     }
                 } else {
-                    &ui.visuals().widgets.inactive
+                    (&widgets.inactive, handle_color_of(&widgets.inactive))
                 };
 
                 let handle_opacity = if scroll_style.floating {
-                    if response.hovered() || response.dragged() {
-                        scroll_style.interact_handle_opacity
-                    } else {
-                        let is_hovering_outer_rect_t = ui.ctx().animate_bool_responsive(
-                            id.with((d, "is_hovering_outer_rect")),
-                            is_hovering_outer_rect,
-                        );
-                        lerp(
-                            scroll_style.dormant_handle_opacity
-                                ..=scroll_style.active_handle_opacity,
-                            is_hovering_outer_rect_t,
-                        )
-                    }
+                    let idle_opacity = lerp(
+                        scroll_style.dormant_handle_opacity..=scroll_style.active_handle_opacity,
+                        outer_hover_t,
+                    );
+                    lerp(idle_opacity..=scroll_style.interact_handle_opacity, hover_t)
                 } else {
                     1.0
                 };
 
                 let background_opacity = if scroll_style.floating {
-                    if response.hovered() || response.dragged() {
-                        scroll_style.interact_background_opacity
-                    } else if is_hovering_outer_rect {
-                        scroll_style.active_background_opacity
-                    } else {
+                    let idle_opacity = lerp(
                         scroll_style.dormant_background_opacity
-                    }
+                            ..=scroll_style.active_background_opacity,
+                        outer_hover_t,
+                    );
+                    lerp(
+                        idle_opacity..=scroll_style.interact_background_opacity,
+                        hover_t,
+                    )
                 } else {
                     1.0
-                };
-
-                let handle_color = if scroll_style.foreground_color {
-                    visuals.fg_stroke.color
-                } else {
-                    visuals.bg_fill
                 };
 
                 // Background:

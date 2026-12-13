@@ -356,13 +356,15 @@ impl Action {
 					&& (1..=128).contains(&filename.len())
 					&& filename.bytes().all(|byte| {
 						byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-					}) && content_type.capacity() <= 32
+					})
+					&& content_type.capacity() <= 32
 					&& matches!(
 						(content_type.as_str(), filename.rsplit('.').next()),
 						("image/png", Some("png"))
 							| ("image/gif", Some("gif"))
 							| ("application/json", Some("json"))
-					) && !file.is_empty()
+					)
+					&& !file.is_empty()
 					&& file.len() <= MAX_STICKER_FILE_BYTES
 					&& file.capacity() <= MAX_STICKER_FILE_BYTES
 			}
@@ -555,7 +557,8 @@ impl Result {
 								.items
 								.iter()
 								.map(|row| row.emoji.heap_bytes())
-								.sum::<usize>() <= crate::MAX_GUILD_EMOJI_BYTES
+								.sum::<usize>()
+							<= crate::MAX_GUILD_EMOJI_BYTES
 						&& page.items.iter().all(|row| {
 							row.emoji.valid()
 								&& row
@@ -573,7 +576,8 @@ impl Result {
 							.items
 							.iter()
 							.map(|row| row.sticker.heap_bytes() + size_of::<crate::Sticker>())
-							.sum::<usize>() <= crate::MAX_STICKER_BYTES
+							.sum::<usize>()
+							<= crate::MAX_STICKER_BYTES
 						&& page.items.iter().enumerate().all(|(index, row)| {
 							row.sticker.valid()
 								&& row.sticker.guild_id.is_some()

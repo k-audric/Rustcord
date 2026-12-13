@@ -502,7 +502,8 @@ impl State {
 						.ephemeral
 						.iter()
 						.map(Message::bytes)
-						.sum::<usize>() + message.bytes()
+						.sum::<usize>()
+						+ message.bytes()
 						> 512 * 1024
 				{
 					self.interactions.ephemeral.remove(0);
@@ -621,7 +622,8 @@ impl State {
 					.ephemeral
 					.iter()
 					.map(Message::bytes)
-					.sum::<usize>() - self.interactions.ephemeral[index].bytes()
+					.sum::<usize>()
+					- self.interactions.ephemeral[index].bytes()
 					+ updated.bytes();
 				if updated.bytes() <= 256 * 1024
 					&& bytes <= 512 * 1024

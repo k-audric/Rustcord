@@ -55,14 +55,15 @@ pub(crate) fn user_in_voice(state: &State, user: Id) -> bool {
 					.iter()
 					.any(|participant| participant.user == user)
 					&& state.can_view(channel)
-			}) || state.voice.active.as_ref().is_some_and(|call| {
-			call.guild.is_none()
-				&& call
-					.participants
-					.iter()
-					.any(|participant| participant.user == user)
-				&& state.can_view(call.channel)
-		}))
+			})
+			|| state.voice.active.as_ref().is_some_and(|call| {
+				call.guild.is_none()
+					&& call
+						.participants
+						.iter()
+						.any(|participant| participant.user == user)
+					&& state.can_view(call.channel)
+			}))
 }
 
 /// The server voice channel someone is in, for the profile's "In voice" card.
@@ -3025,7 +3026,8 @@ fn paint_role_chips(
 					theme.text,
 				)
 				.size()
-				.x + 27.0)
+				.x
+				+ 27.0)
 				.min(max_width)
 		})
 		.collect();
@@ -3976,16 +3978,7 @@ fn message_input(
 	let enabled = state.can_open_user_dm(user) && !session.message_pending;
 	let focused = ui.ctx().memory(|memory| memory.has_focus(id));
 	let ime_this_frame = session.message_ime
-		|| (focused
-			&& ui.input(|input| {
-				input.events.iter().any(|event| match event {
-					egui::Event::Ime(
-						egui::ImeEvent::Preedit { text, .. } | egui::ImeEvent::Commit(text),
-					) => !text.is_empty(),
-					egui::Event::Ime(egui::ImeEvent::DeleteSurrounding { .. }) => true,
-					_ => false,
-				})
-			}));
+		|| (focused && ui.input(|input| input.events.iter().any(crate::ime_updates_text)));
 	if focused || session.message_ime {
 		ui.input(|input| {
 			for event in &input.events {
@@ -4015,14 +4008,15 @@ fn message_input(
 					}
 				)
 			})
-		}) && ui.input(|input| {
-		input.events.iter().any(|event| {
-			matches!(event, egui::Event::Key {
+		})
+		&& ui.input(|input| {
+			input.events.iter().any(|event| {
+				matches!(event, egui::Event::Key {
 					key: egui::Key::Enter, pressed: true, repeat: false, modifiers, ..
 				} if modifiers.is_none())
+			})
 		})
-	}) && ui
-		.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+		&& ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
 		&& enabled;
 	let active_view = state.profile.as_ref().filter(|view| view.user == user.id);
 	let guild = active_view.and_then(|view| view.guild);
@@ -4910,7 +4904,8 @@ fn card_view(
 										theme.text,
 									)
 									.size()
-									.x + 38.0
+									.x
+									+ 38.0
 							});
 							ui.horizontal(|ui| {
 								ui.spacing_mut().item_spacing.x = 8.0;
@@ -4946,12 +4941,13 @@ fn card_view(
 											true,
 										);
 										if !full
-											&& !user.webhook && name
-											.on_hover_cursor(egui::CursorIcon::PointingHand)
-											.on_hover_text(crate::i18n::translate(
-												"profiles-view-full-profile",
-											))
-											.clicked()
+											&& !user.webhook
+											&& name
+												.on_hover_cursor(egui::CursorIcon::PointingHand)
+												.on_hover_text(crate::i18n::translate(
+													"profiles-view-full-profile",
+												))
+												.clicked()
 										{
 											expand = true;
 										}
@@ -5018,8 +5014,8 @@ fn card_view(
 												icon_badges.len() + usize::from(manage_badges);
 											let count = slots as f32;
 											let width = PAD_X * 2.0
-												+ count * ICON + (count - 1.0).max(0.0)
-												* GAP;
+												+ count * ICON
+												+ (count - 1.0).max(0.0) * GAP;
 											let (rect, _) = ui.allocate_exact_size(
 												vec2(width, IDENTITY_CHIP_HEIGHT),
 												egui::Sense::hover(),
@@ -5035,8 +5031,9 @@ fn card_view(
 												let slot = Rect::from_center_size(
 													pos2(
 														rect.left()
-															+ PAD_X + index as f32 * (ICON + GAP) + ICON
-															* 0.5,
+															+ PAD_X
+															+ index as f32 * (ICON + GAP)
+															+ ICON * 0.5,
 														rect.center().y,
 													),
 													Vec2::splat(ICON),
@@ -5059,8 +5056,9 @@ fn card_view(
 												let slot = Rect::from_center_size(
 													pos2(
 														rect.left()
-															+ PAD_X + index as f32 * (ICON + GAP) + ICON
-															* 0.5,
+															+ PAD_X
+															+ index as f32 * (ICON + GAP)
+															+ ICON * 0.5,
 														rect.center().y,
 													),
 													Vec2::splat(ICON),
@@ -5186,8 +5184,9 @@ fn card_view(
 							}
 							if let Some(data) = data.filter(|data| {
 								!full
-									&& !own && (!data.mutual_guilds.is_empty()
-									|| !data.mutual_friends.is_empty())
+									&& !own
+									&& (!data.mutual_guilds.is_empty()
+										|| !data.mutual_friends.is_empty())
 							}) {
 								ui.add_space(4.0);
 								// Wrap: translated labels (e.g. Czech) can outgrow the fixed card width.
@@ -5241,7 +5240,8 @@ fn card_view(
 							// where the details list them. Reloading a profile already shown keeps it
 							// on screen without a placeholder or spinner (owner decision).
 							let pending = !user.webhook
-								&& data.is_none() && view.is_none_or(|view| view.loading);
+								&& data.is_none()
+								&& view.is_none_or(|view| view.loading);
 							if let Some(error) = view.and_then(|v| v.error) {
 								ui.add_space(4.0);
 								if ui
@@ -5498,7 +5498,8 @@ fn card_view(
 											);
 										}
 										if !own
-											&& !user.webhook && !data.private
+											&& !user.webhook
+											&& !data.private
 											&& !crate::interface_tweaks::on(
 												ui.ctx(),
 												extensions::InterfaceTweak::HiddenProfileNotes,
@@ -5678,7 +5679,11 @@ fn card_view(
 								})
 								.fill(fill)
 								.stroke(Stroke::NONE)
-								.corner_radius(if full { 8 } else { RADIUS }),
+								.corner_radius(if full {
+									8
+								} else {
+									RADIUS
+								}),
 							)
 							.clicked()
 						{

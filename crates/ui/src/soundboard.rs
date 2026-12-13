@@ -632,9 +632,11 @@ impl SoundboardUi {
 							let preview_resp = preview_resp.expect("soundboard preview button");
 							let fav_resp = fav_resp.expect("soundboard favorite button");
 							let tile_hot = tile_resp.hovered()
-								|| tile_resp.has_focus() || preview_resp.hovered()
+								|| tile_resp.has_focus()
+								|| preview_resp.hovered()
 								|| preview_resp.has_focus()
-								|| fav_resp.hovered() || fav_resp.has_focus()
+								|| fav_resp.hovered()
+								|| fav_resp.has_focus()
 								|| frame.response.contains_pointer();
 							ui.ctx().data_mut(|d| d.insert_temp(tile_id, tile_hot));
 							if !preview_clicked && sound.available && tile_resp.clicked() {

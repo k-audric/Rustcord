@@ -1415,7 +1415,8 @@ impl MessageDto {
 				reference.kind == 0
 					&& reference.channel_id == Some(self.channel_id)
 					&& reference.message_id == Some(referenced.id)
-			}) && let Some(member) = &referenced.member
+			})
+			&& let Some(member) = &referenced.member
 		{
 			push_guild_nick_update(
 				&mut updates,

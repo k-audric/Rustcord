@@ -244,15 +244,16 @@ impl CommandOption {
 			&& value.number().is_none_or(|n| {
 				self.min_value.is_none_or(|min| n >= min)
 					&& self.max_value.is_none_or(|max| n <= max)
-			}) && (self.choices.is_empty()
-			|| self.choices.iter().any(|choice| {
-				choice.value == *value
-					|| choice
-						.value
-						.number()
-						.zip(value.number())
-						.is_some_and(|(a, b)| a == b)
-			}))
+			})
+			&& (self.choices.is_empty()
+				|| self.choices.iter().any(|choice| {
+					choice.value == *value
+						|| choice
+							.value
+							.number()
+							.zip(value.number())
+							.is_some_and(|(a, b)| a == b)
+				}))
 	}
 	/// Why a typed composer value cannot be submitted, or `None` for an acceptable value.
 	/// An empty value is acceptable here; required-but-missing is a submission concern.
@@ -686,7 +687,8 @@ impl Invocation {
 			&& options_ok
 			&& self.command.wire_bytes()
 				+ self.options.iter().map(Argument::wire_bytes).sum::<usize>()
-				+ 1024 <= MAX_SUBMISSION_BYTES
+				+ 1024
+				<= MAX_SUBMISSION_BYTES
 	}
 	pub fn valid_autocomplete(&self, focused: &str) -> bool {
 		fn leaf_focused(args: &[Argument], focused: &str) -> bool {
@@ -705,7 +707,8 @@ impl Invocation {
 			&& leaf_focused(&self.options, focused)
 			&& self.command.wire_bytes()
 				+ self.options.iter().map(Argument::wire_bytes).sum::<usize>()
-				+ 1024 <= MAX_SUBMISSION_BYTES
+				+ 1024
+				<= MAX_SUBMISSION_BYTES
 	}
 }
 

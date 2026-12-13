@@ -796,11 +796,13 @@ impl Menu {
 					let source_match = rank(&query, &guild.name, Id(0)).map(|_| 2);
 					for emoji in guild.emojis.iter().flatten() {
 						if let Some(rank) = rank(&query, &emoji.name, Id(0)).or(source_match)
-							&& emoji.valid() && (state.can_send(channel)
-							|| state
-								.custom_emoji_unavailable_reason(channel, guild.id, emoji)
-								.is_none()) && !(self.hide_nitro_emojis
-							&& state.custom_emoji_requires_nitro(channel, guild.id, emoji))
+							&& emoji.valid()
+							&& (state.can_send(channel)
+								|| state
+									.custom_emoji_unavailable_reason(channel, guild.id, emoji)
+									.is_none())
+							&& !(self.hide_nitro_emojis
+								&& state.custom_emoji_requires_nitro(channel, guild.id, emoji))
 						{
 							push_emoji(&mut out, (rank, 0, emoji.id.0), || Candidate::Custom {
 								id: emoji.id,
@@ -2529,7 +2531,7 @@ pub(crate) fn debug_member_search_check(state: &State, channel: Id) {
 	assert_eq!(draft, "<@987654321> ");
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions))]
 pub(crate) fn debug_pointer_check(state: &mut State, channel: Id) {
 	state.game_mentions.finish(Ok(vec![model::GameMention {
 		id: Id(42),

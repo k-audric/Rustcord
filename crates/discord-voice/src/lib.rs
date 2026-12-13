@@ -6,6 +6,7 @@ mod capture;
 mod crypto;
 mod diagnostics;
 mod jitter;
+mod limiter;
 mod mixer;
 mod presentation;
 pub mod screen;
@@ -51,6 +52,8 @@ pub struct Controls {
 	pub user_volumes: [(u64, u16); 64],
 	/// Watched stream playback percentage, independently muted with zero.
 	pub stream_volume: u16,
+	/// Speaker volume percentage (0–200) for call and stream audio, applied before the limiter.
+	pub output_volume: u16,
 	/// Duck watched stream volume (0–80%) while remote participants are speaking.
 	pub stream_attenuation: u8,
 }
@@ -64,6 +67,7 @@ impl Default for Controls {
 			deafened: false,
 			user_volumes: [(0, 100); 64],
 			stream_volume: 100,
+			output_volume: 100,
 			stream_attenuation: 0,
 		}
 	}

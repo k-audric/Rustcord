@@ -153,7 +153,8 @@ pub fn show(
 			let response = ui
 				.add_enabled(
 					!writing
-						&& !refreshing && reaction.emoji.name.is_some()
+						&& !refreshing
+						&& reaction.emoji.name.is_some()
 						&& can_react(&reaction.emoji, !reaction.me),
 					button
 						.gap(4.0)
@@ -457,7 +458,8 @@ pub fn show_users(
 							)
 							.selected(selected),
 						)
-						.clicked() && !selected
+						.clicked()
+						&& !selected
 					{
 						select = Some(reaction.emoji.clone());
 					}

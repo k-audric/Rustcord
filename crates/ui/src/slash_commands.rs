@@ -372,7 +372,8 @@ impl Menu {
 			.iter()
 			.map(|item| item.application_id)
 			.collect::<std::collections::BTreeSet<_>>()
-			.len() + usize::from(pending);
+			.len()
+			+ usize::from(pending);
 		let rows = self.items.len() + placeholders;
 		let height = if self.active.is_some() {
 			HELP
@@ -381,7 +382,8 @@ impl Menu {
 		} else {
 			((rows.clamp(2, 6) as f32) * ROW
 				+ groups.min(3) as f32 * HEADING
-				+ 16.0 + footer_height)
+				+ 16.0
+				+ footer_height)
 				.min(420.0)
 		};
 		let height = height
@@ -803,7 +805,8 @@ impl Menu {
 					let name_id = egui::Id::unique(("slash-command", channel, active.id));
 					let no_options = options.is_some_and(<[_]>::is_empty);
 					let name_submit = no_options
-						&& allowed && ui.memory(|memory| memory.has_focus(name_id))
+						&& allowed
+						&& ui.memory(|memory| memory.has_focus(name_id))
 						&& inline_submit(ui, bindings);
 					let mut name_job = egui::text::LayoutJob::simple_singleline(
 						format!("/{}", active.name),
@@ -910,7 +913,8 @@ impl Menu {
 										}
 									},
 									|choice| choice.name.chars().count(),
-								) + 3
+								)
+								+ 3
 						} else if matches!(option.kind, 6..=9) {
 							value.chars().count().max("ID or choose…".chars().count()) + 3
 						} else if option.kind == 11 {
@@ -918,7 +922,8 @@ impl Menu {
 								.get(&option.name)
 								.map_or("Attach file…".chars().count(), |(_, name)| {
 									name.chars().count().min(20)
-								}) + 4
+								})
+								+ 4
 						} else {
 							value.chars().count()
 						};
@@ -1008,26 +1013,26 @@ impl Menu {
 								let auto_state =
 									state.interactions.autocomplete.as_ref().filter(|a| {
 										a.channel == channel
-											&& a.command_id == active.id && a.option_name == option.name
+											&& a.command_id == active.id
+											&& a.option_name == option.name
 									});
 								let auto_open = option.autocomplete
-									&& had_focus && self
-									.autocomplete_dismissed
-									.as_ref()
-									.is_none_or(|(cid, opt)| {
-										*cid != active.id || opt != &option.name
-									}) && auto_state
-									.is_some_and(|a| a.loading || !a.choices.is_empty());
-								let auto_keys =
-									if auto_open
-										&& let Some(a) = auto_state && !a.choices.is_empty()
-									{
-										Some(ui.input_mut(|input| {
-											PickerKeys::take(input, &PICKER_KEYS)
-										}))
-									} else {
-										None
-									};
+									&& had_focus
+									&& self.autocomplete_dismissed.as_ref().is_none_or(
+										|(cid, opt)| *cid != active.id || opt != &option.name,
+									)
+									&& auto_state
+										.is_some_and(|a| a.loading || !a.choices.is_empty());
+								let auto_keys = if auto_open
+									&& let Some(a) = auto_state
+									&& !a.choices.is_empty()
+								{
+									Some(
+										ui.input_mut(|input| PickerKeys::take(input, &PICKER_KEYS)),
+									)
+								} else {
+									None
+								};
 								let response = if let Some(target) = picker {
 									let (response, submit, query) = self
 										.user_picker
@@ -1049,8 +1054,10 @@ impl Menu {
 									)
 								} else {
 									if had_focus
-										&& !auto_open && option.choices.is_empty()
-										&& option.kind != 5 && inline_submit(ui, bindings)
+										&& !auto_open
+										&& option.choices.is_empty()
+										&& option.kind != 5
+										&& inline_submit(ui, bindings)
 									{
 										self.run = true;
 									}
@@ -1075,7 +1082,9 @@ impl Menu {
 									let debounce_due = match &mut self.autocomplete_debounce {
 										Some((cid, opt, q, t, sent))
 											if *cid == active.id
-												&& opt == &option.name && q == value && !*sent =>
+												&& opt == &option.name
+												&& q == value
+												&& !*sent =>
 										{
 											if now_secs - *t >= 0.30 {
 												*sent = true;
@@ -1307,10 +1316,7 @@ impl Menu {
 fn inline_submit(ui: &egui::Ui, bindings: &model::Keybinds) -> bool {
 	!egui::Popup::is_any_open(ui.ctx())
 		&& ui.input_mut(|input| {
-			!input
-				.events
-				.iter()
-				.any(|event| matches!(event, egui::Event::Ime(_)))
+			!input.events.iter().any(crate::ime_updates_text)
 				&& bindings
 					.chords(model::KeybindAction::SendMessage)
 					.any(|chord| crate::keybinds::pressed_exact(input, chord))
@@ -1731,7 +1737,8 @@ impl UserPicker {
 		};
 		let closed = self.dismissed || (!searching && !self.browse);
 		let keyboard_browse = !mention
-			&& closed && !response.changed()
+			&& closed
+			&& !response.changed()
 			&& match keys.as_mut() {
 				Some(keys) => keys.take_first(egui::Key::ArrowDown),
 				None => ui
@@ -1951,11 +1958,7 @@ impl PickerKeys {
 	fn take(input: &mut egui::InputState, wanted: &[egui::Key]) -> Self {
 		let mut keys = Vec::new();
 		// Leave keyboard handling to the text editor during an IME composition.
-		if input
-			.events
-			.iter()
-			.any(|event| matches!(event, egui::Event::Ime(_)))
-		{
+		if input.events.iter().any(crate::ime_updates_text) {
 			return Self(keys);
 		}
 		input.events.retain(|event| match event {
@@ -2125,11 +2128,9 @@ fn argument(
 								.iter()
 								.filter(|target| {
 									target.guild == guild
-										&& state.can_view(target.id) && (option
-										.channel_types
-										.is_empty() || option
-										.channel_types
-										.contains(&target.kind))
+										&& state.can_view(target.id)
+										&& (option.channel_types.is_empty()
+											|| option.channel_types.contains(&target.kind))
 								})
 								.take(256)
 							{

@@ -7,3 +7,4 @@ Icon=rustcord
 StartupWMClass=dev.kaudric.rustcord
 Terminal=false
 Categories=Network;InstantMessaging;
+X-GNOME-UsesNotifications=true

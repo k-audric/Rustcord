@@ -470,7 +470,8 @@ impl Bridge {
 						.message_events
 						.iter()
 						.map(QueuedEvent::bytes)
-						.sum::<usize>() + queued.bytes()
+						.sum::<usize>()
+						+ queued.bytes()
 						> MAX_MESSAGE_EVENT_BYTES
 				{
 					self.message_events_dropped = true;
@@ -523,7 +524,8 @@ impl Bridge {
 					.message_events
 					.iter()
 					.map(QueuedEvent::bytes)
-					.sum::<usize>() + queued.bytes()
+					.sum::<usize>()
+					+ queued.bytes()
 					> MAX_MESSAGE_EVENT_BYTES
 			{
 				self.message_events_dropped = true;
@@ -971,7 +973,8 @@ impl Bridge {
 				Ok(Event::Invoked { id, mut output }) => {
 					if let Some((requested, invocation, context)) =
 						pending.and_then(|p| p.invocation)
-						&& requested == id && !self.disabled.contains(&id)
+						&& requested == id
+						&& !self.disabled.contains(&id)
 						&& self.installed.iter().any(|e| e.manifest.id == id)
 					{
 						self.apply_invoked(
@@ -1338,7 +1341,8 @@ impl Bridge {
 							.message_events
 							.iter()
 							.map(QueuedEvent::bytes)
-							.sum::<usize>() + queued.bytes()
+							.sum::<usize>()
+							+ queued.bytes()
 							> MAX_MESSAGE_EVENT_BYTES
 					{
 						self.message_events_dropped = true;

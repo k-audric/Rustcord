@@ -99,7 +99,13 @@ Synthetic `SendInput` drags on Windows 11 are measured in `docs/performance.md`;
 behavior on other machines and native macOS/Linux window movement remain unverified.
 On Windows and macOS, General settings can hide this 36 px strip and use the native title bar
 and window buttons instead. The device preference defaults to showing the custom strip and
-is saved with other app preferences; older saved settings keep that default. macOS switches
+is saved with other app preferences; older saved settings keep that default. When Windows runs
+on an Intel OpenGL adapter, Rustcord automatically uses the native Windows title bar and locks
+the switch on for that session without overwriting the saved preference: legacy Intel WGL
+drivers (such as Intel HD Graphics 4600) offset undecorated `WM_NCCALCSIZE` surfaces by the
+standard non-client frame insets, clipping the bottom-right edges and misaligning clicks.
+Offline tests and the Windows synthetic fixture cover this path; physical Intel HD Graphics
+4600 validation remains pending. macOS switches
 without restarting and keeps its native traffic lights. Linux always omits the app strip and
 defaults to system decorations; on Wayland compositors without server decorations, including GNOME,
 winit uses its Adwaita frame instead of the basic fallback. GNOME rendering remains unverified
@@ -128,6 +134,17 @@ dependencies, installation commands and supported distribution versions.
 Windows/Linux local staging artifacts remain unsigned. These are not certified installers. Use `ditto -c -k --keepParent dist/Rustcord.app dist/Rustcord-macos.zip` on macOS; normal archive tools may package Windows staging output. Do not modify bundle resources after sealing; rerun packaging when source documentation changes. Linux additionally supports `--format rpm`, `--format arch` and `--format dir` for Ubuntu 26.04 (x86_64 and ARM64), Fedora 43/44, openSUSE Tumbleweed and Arch independently. Windows installer/signing and release reproducibility remain open work.
 
 The webview lives only during login: WKWebView on macOS, WebView2 on Windows, GTK/WebKitGTK on Linux. Linux uses a separate GTK authentication window and pumps it only while login is active. Voice is built in. Audio devices open only for explicit playback, device testing, or a call reaching required encrypted readiness. Popup-dependent authentication and third-party embedded challenges may not work; do not claim all Discord login methods without live tests.
+
+## Linux notifications
+
+Linux alerts send `desktop-entry=dev.kaudric.rustcord` to the notification service.
+The packaged launcher declares `X-GNOME-UsesNotifications=true`, which lets KDE
+list Rustcord in System Settings > Notifications before its first alert. The same
+launcher is used by the Linux native packages.
+
+Message delivery still depends on Rustcord's notification preferences, Discord
+status and channel settings. A local test notification accepted by Plasma does
+not verify delivery of incoming Discord messages.
 
 ## Linux system appearance
 
@@ -281,6 +298,14 @@ on-by-default minimize-to-tray preference. The preference controls window Close:
 when enabled and registration is available, Close hides the window; otherwise
 Close follows ordinary exit checks. Turning the preference off or losing the
 tray host restores a hidden window. Normal taskbar/Dock minimizing is unchanged.
+On native Wayland under Sway, which has no minimize and no hiding IPC Rustcord uses, Close
+exits through the same checks instead and the custom title bar has no Minimize button. niri
+has no minimize either, so the button stays hidden there, but Close parks the window on the
+empty bottom workspace of its output through niri's IPC socket and Show moves it back to
+the focused workspace. That workspace is an ordinary one: the window shows in workspace
+indicators and can be reached by switching to it, after which it counts as visible again
+and Close parks it once more (single-output niri 26.04 checked upstream; multiple
+outputs and a full tray round trip in a release build are unverified).
 Show restores the window, and Quit follows the existing unsaved-work and download
 checks.
 
@@ -299,7 +324,10 @@ The user-run Windows x64 synthetic regression reproduced the maximization failur
 before this fix and passed after it. Full-application visual validation remains pending.
 
 Windows voice state changes the icon and tooltip for speaking, muted and deafened
-states. Fixed-size icons are created once and destroyed with the registration;
+states. The idle (unmuted) tray mark follows Windows' taskbar mode (`SystemUsesLightTheme`)
+independently of Rustcord's UI theme, updating live on `WM_SETTINGCHANGE` (`ImmersiveColorSet`)
+and `WM_THEMECHANGED`; dark/missing values keep the light mark and light taskbars switch to a
+dark mark. Fixed-size icons are created once and destroyed with the registration;
 failed updates are retried on the next logic tick. Explorer recovery restores the
 current icon and tooltip. Voice and tray updates run once in background-capable
 logic, with a 50 ms repaint request while a call is active. No audio device opens
@@ -308,8 +336,11 @@ repair session; synthetic update-state tests do not prove native shell behavior.
 
 macOS retains its 18-point template Rustcord menu-bar mark and Show/Quit actions.
 Linux uses ksni StatusNotifierItem with Show, Minimize and Quit. A StatusNotifier
-host is required. Registration failures remain visible independently of the Close
-preference; toggling that preference retries registration while healthy icons stay
+host is required. Packaged runs advertise a symbolic icon that GNOME and Plasma
+recolor for the panel; unpackaged or pixmap-only trays tint the fallback pixmap
+from the desktop color-scheme preference (`SystemTheme`). Registration failures
+remain visible independently of the Close preference; toggling that preference
+retries registration while healthy icons stay
 registered. Demo setting changes are session-only.
 
 **Hyprland / native Wayland:** winit cannot hide, unhide, focus or unminimize a native
@@ -435,9 +466,10 @@ it does not require `vaapipostproc`. Check availability with
 `va` plugin alone does not provide this legacy element. Driver compatibility still
 requires an actual encode test; `vainfo` only advertises capabilities.
 
-Native X11 sessions can instead explicitly select “Entire X11 desktop · all monitors ·
-no portal”. This uses `ximagesrc` from GStreamer Good, already a native package
-dependency, and shares the whole desktop. No direct capture starts after a failed or
+Native X11 sessions can instead pick a single monitor, listed from XRandR, or all
+monitors together. This uses `ximagesrc` from GStreamer Good, already a native package
+dependency, cropped to the chosen monitor. Without XRandR only “Entire X11 desktop ·
+all monitors · no portal” is offered. No direct capture starts after a failed or
 cancelled portal request. X11 capture and live delivery remain unverified.
 
 Optional Linux stream audio uses native `libpulse` per-application monitoring on
@@ -460,7 +492,15 @@ budget, not a source-resolution rejection. Windows requests resized Media Founda
 macOS scales into a bounded VideoToolbox pixel buffer, and Linux scales after applying rotation and
 before queuing decoded video. The original attachment is unchanged.
 
-Codec profiles, hardware capabilities, the 100 MiB encoded attachment limit and the two-hour
+On macOS a picture that needs no scaling stays on VideoToolbox's own IOSurface and the Metal
+renderer samples it in place; a scaled picture, a software decoder's plain buffer or a
+non-Metal renderer copies the planes as before. Linux and Windows copy every picture. A
+playing attachment, a watched stream and remote cameras present each new picture over the
+last ui pass's shapes without running the ui again (wgpu renderer; unverified on Windows),
+until input, a state change or a visible seek bar asks for a pass. Stream and camera pictures
+are still copied on every platform.
+
+Codec profiles, hardware capabilities, the 1 GiB encoded attachment limit and the two-hour
 duration limit still apply. Supporting a source does not promise native-resolution rendering
 or a particular frame rate. Live screen sharing has its separate existing limits.
 
@@ -469,16 +509,19 @@ or a particular frame rate. Live screen sharing has its separate existing limits
 WebM, MOV and MP4 codecs unavailable in the native inline decoder can use an installed
 FFmpeg from `/opt/homebrew/bin`, `/usr/local/bin`, or `/usr/bin`. Nothing is installed
 automatically. The helper must include H.264 (`libx264`) and AAC encoding; converted
-video plays through the existing native controls. Conversion may take up to two
-minutes before playback and is limited to 100 MiB input/output, the same bounded playback surface and two hours.
+video plays through the existing native controls. Conversion may take up to thirty minutes before playback (two minutes per
+started 100 MiB of staged input) and is limited to 1 GiB input/output, the same bounded playback surface and two hours.
 Native format failures during opening or playback retry conversion once, resuming at
 the last displayed position. A decoder that cannot produce a bounded native picture can also use this
 downscaling path. AAC track timestamps need not use the audio sample rate
 as their timescale. Missing FFmpeg or conversion failures appear in the video card. Linux and Windows
 continue to use their installed native codecs. This optional fallback is not bundled
 in release packages; actual codec coverage depends on the local FFmpeg build.
-Windows passes MPEG-4/MOV and WebM/Matroska attachments to Media Foundation; a recognized
-container can still fail when its video or audio codec is not installed.
+Windows passes MPEG-4/MOV and WebM/Matroska attachments to Media Foundation, and Linux passes them to GStreamer's `decodebin`; a recognized container can still fail when its video or audio codec is not installed.
+Linux attachment playback skips NVIDIA's `nvcodec` decoders, which outrank `avdec_h264`; several
+inline videos starting together hung the NVIDIA driver and froze the X11 desktop on a GTX 750 Ti
+(driver 580). Attachments use the next ranked decoder, such as libav or VA-API. Live streams and
+camera video keep their existing hardware decoding.
 
 ## HEIC still images
 

@@ -40,7 +40,7 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav xvfb xauth
           sudo apt-get clean
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
       - uses: actions/setup-node@v4
@@ -114,7 +114,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
@@ -152,7 +152,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: dtolnay/rust-toolchain@1.100.1
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

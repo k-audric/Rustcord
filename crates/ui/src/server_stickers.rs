@@ -176,8 +176,8 @@ impl StickersUi {
 					)
 				})
 				.inner
-				.clicked() && let Some(command) =
-				state.request_server_admin(guild, Action::LoadStickers)
+				.clicked()
+				&& let Some(command) = state.request_server_admin(guild, Action::LoadStickers)
 			{
 				commands.push(command);
 				self.error = None;
@@ -252,17 +252,18 @@ impl StickersUi {
 							)
 						})
 						.inner
-						.clicked() && let Some(command) = state.request_server_admin(
-						guild,
-						Action::CreateSticker {
-							name: upload.name.trim().to_owned(),
-							description: upload.description.trim().to_owned(),
-							tags: upload.tags.trim().to_owned(),
-							filename: upload.filename.clone(),
-							content_type: "image/png".into(),
-							file: upload.file.clone(),
-						},
-					) {
+						.clicked()
+						&& let Some(command) = state.request_server_admin(
+							guild,
+							Action::CreateSticker {
+								name: upload.name.trim().to_owned(),
+								description: upload.description.trim().to_owned(),
+								tags: upload.tags.trim().to_owned(),
+								filename: upload.filename.clone(),
+								content_type: "image/png".into(),
+								file: upload.file.clone(),
+							},
+						) {
 						self.submitted_upload = true;
 						commands.push(command);
 					}
@@ -384,48 +385,50 @@ impl StickersUi {
 												egui::Popup::menu(&button),
 												ui.ctx(),
 											)
-											.show(|ui| {
-												design::fade_popout(ui);
-												ui.set_width(180.0);
-												ui.spacing_mut().item_spacing.y = 2.0;
-												if crate::context_menu::action(
-													ui,
-													crate::context_menu::Leading::Icon(
-														icons::Icon::Pencil,
-													),
-													"server-stickers-show-edit",
-													false,
-												)
-												.clicked()
-												{
-													self.dialog = Some(Dialog::Edit {
-														id: row.sticker.id,
-														name: row.sticker.name.clone(),
-														description: row
-															.sticker
-															.description
-															.clone(),
-														tags: row.sticker.tags.clone(),
-													});
-													ui.close();
-												}
-												if crate::context_menu::action(
-													ui,
-													crate::context_menu::Leading::Icon(
-														icons::Icon::Trash,
-													),
-													"server-stickers-show-delete-sticker",
-													true,
-												)
-												.clicked()
-												{
-													self.dialog = Some(Dialog::Delete {
-														id: row.sticker.id,
-														name: row.sticker.name.clone(),
-													});
-													ui.close();
-												}
-											});
+											.show(
+												|ui| {
+													design::fade_popout(ui);
+													ui.set_width(180.0);
+													ui.spacing_mut().item_spacing.y = 2.0;
+													if crate::context_menu::action(
+														ui,
+														crate::context_menu::Leading::Icon(
+															icons::Icon::Pencil,
+														),
+														"server-stickers-show-edit",
+														false,
+													)
+													.clicked()
+													{
+														self.dialog = Some(Dialog::Edit {
+															id: row.sticker.id,
+															name: row.sticker.name.clone(),
+															description: row
+																.sticker
+																.description
+																.clone(),
+															tags: row.sticker.tags.clone(),
+														});
+														ui.close();
+													}
+													if crate::context_menu::action(
+														ui,
+														crate::context_menu::Leading::Icon(
+															icons::Icon::Trash,
+														),
+														"server-stickers-show-delete-sticker",
+														true,
+													)
+													.clicked()
+													{
+														self.dialog = Some(Dialog::Delete {
+															id: row.sticker.id,
+															name: row.sticker.name.clone(),
+														});
+														ui.close();
+													}
+												},
+											);
 										}
 									});
 								});

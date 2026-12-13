@@ -647,7 +647,8 @@ impl InboxUi {
 								design::text_action(ui, "Mark all read")
 							})
 							.inner
-							.clicked() && let Some(cmd) = state.prepare_mark_all_read()
+							.clicked()
+							&& let Some(cmd) = state.prepare_mark_all_read()
 						{
 							commands.push(cmd);
 						}
@@ -783,7 +784,8 @@ impl InboxUi {
 								.painter()
 								.layout_no_wrap(label.clone(), badge_font.clone(), Color32::WHITE)
 								.size()
-								.x + 12.0)
+								.x
+								+ 12.0)
 								.max(20.0);
 							let r = egui::Rect::from_center_size(
 								egui::pos2(right_edge - w * 0.5, inner.center().y),

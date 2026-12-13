@@ -81,7 +81,8 @@ impl EventsSheet {
 						ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
 							if ui
 								.add_enabled(!loading, egui::Button::new("Refresh").small())
-								.clicked() && let Some(cmd) = state.request_scheduled_events(guild)
+								.clicked()
+								&& let Some(cmd) = state.request_scheduled_events(guild)
 							{
 								commands.push(cmd);
 							}

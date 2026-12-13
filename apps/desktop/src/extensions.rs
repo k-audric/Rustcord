@@ -25,7 +25,7 @@ const MAX_RECORD: usize = MAX_PACKAGE + 64 * 1024;
 #[cfg(test)]
 const MAX_CATALOG: usize = 1024 * 1024;
 const MAX_STORAGE: usize = 1024 * 1024;
-const MAX_PER_SCOPE: usize = 8;
+const MAX_PER_SCOPE: usize = 40;
 const MAX_ACCOUNTS: usize = 8;
 const MAX_QUEUE: usize = 4;
 
@@ -509,7 +509,8 @@ fn validate_job(job: &Job) -> Result<(), String> {
 							.iter()
 							.map(|(key, value)| key.len().saturating_add(value.len()))
 							.sum::<usize>(),
-					) > 256 * 1024
+					)
+					> 256 * 1024
 			{
 				return Err("Plugin input exceeds 256 KiB".into());
 			}
@@ -864,9 +865,9 @@ fn install_stored(
 		return Err("Account extension cleanup is incomplete; reopen Extensions to retry".into());
 	}
 	if !directory.exists() && count_directories(&parent)? >= MAX_PER_SCOPE {
-		return Err(
-			"Disable an extension first; each scope allows eight installed extensions".into(),
-		);
+		return Err(format!(
+			"Disable an extension first; each scope allows {MAX_PER_SCOPE} installed extensions"
+		));
 	}
 	if stored.package.manifest.kind == ExtensionKind::Plugin
 		&& !is_proxy(&stored.package.manifest)
@@ -1559,7 +1560,8 @@ fn public_ip(ip: IpAddr) -> bool {
 				&& !ip.is_broadcast()
 				&& !ip.is_documentation()
 				&& !ip.is_multicast()
-				&& a != 0 && a < 240
+				&& a != 0
+				&& a < 240
 				&& !(a == 100 && (64..=127).contains(&b))
 				&& !(a == 198 && (b == 18 || b == 19))
 				&& !(a == 192 && b == 0)

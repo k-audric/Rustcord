@@ -3081,7 +3081,8 @@ impl TimelineView {
 											&message.attachments,
 										))
 										.value(),
-									)) || !crate::embeds::attachment_spoiler(attachment)
+									))
+									|| !crate::embeds::attachment_spoiler(attachment)
 									|| self.revealed.get(id).is_some_and(|reveal| {
 										reveal.media && reveal.matches(message)
 									}))
@@ -3521,7 +3522,8 @@ impl TimelineView {
 					}) + crate::attachments::estimated_height(
 						&m.attachments,
 						(width - 88.0).max(1.0),
-					) + 58.0 + 18.0 * lines.min(128.0);
+					) + 58.0
+						+ 18.0 * lines.min(128.0);
 					if m.is_system()
 						|| self.compact_messages
 						|| grouped(prior, m, self.unread_boundary)
@@ -3723,9 +3725,11 @@ impl TimelineView {
 							.map(|line| {
 								(line.chars().count() as f32 / ((width - 88.0) / 8.0).max(1.0))
 									.ceil()
-									.max(1.0) * 20.0
+									.max(1.0)
+									* 20.0
 							})
-							.sum::<f32>() + if p.attachments.is_empty() { 0.0 } else { 320.0 }
+							.sum::<f32>()
+							+ if p.attachments.is_empty() { 0.0 } else { 320.0 }
 					});
 				self.pending_heights
 					.entry(p.nonce.clone())
@@ -4297,9 +4301,8 @@ impl TimelineView {
 														.flatten();
 														let has_sticker = !original
 															.sticker_items
-															.is_empty() || original
-															.extra_content
-															.sticker_items
+															.is_empty()
+															|| original.extra_content.sticker_items
 															|| original.extra_content.stickers;
 														Some(ReplySource {
 															author: &original.author,
@@ -4395,10 +4398,9 @@ impl TimelineView {
 															);
 														} else if (reply_source
 															.attachment_icon
-															.is_some() || reply_source
-															.has_sticker) && content_str
-															.trim()
-															.is_empty()
+															.is_some()
+															|| reply_source.has_sticker)
+															&& content_str.trim().is_empty()
 														{
 															preview.append(
 																&crate::i18n::translate(
@@ -4470,19 +4472,20 @@ impl TimelineView {
 														preview_pos,
 														preview_galley,
 														reply_preview,
-													) = ui.allocate_ui(
-														egui::vec2(
-															label_width.max(0.0),
-															ui.available_height(),
-														),
-														|ui| {
-															egui::Label::new(preview)
-																.truncate()
-																.sense(egui::Sense::click())
-																.layout_in_ui(ui)
-														},
-													)
-													.inner;
+													) = ui
+														.allocate_ui(
+															egui::vec2(
+																label_width.max(0.0),
+																ui.available_height(),
+															),
+															|ui| {
+																egui::Label::new(preview)
+																	.truncate()
+																	.sense(egui::Sense::click())
+																	.layout_in_ui(ui)
+															},
+														)
+														.inner;
 													if let Some(icon) = attachment_icon {
 														crate::icons::inline(
 															ui,
@@ -4805,7 +4808,8 @@ impl TimelineView {
 											&& let Some(sticker) = state.welcome_sticker(message)
 										{
 											if !state.demo
-												&& !state.stickers.loaded && !state.stickers.loading
+												&& !state.stickers.loaded
+												&& !state.stickers.loading
 												&& state.stickers.error.is_none()
 											{
 												self.preload_sticker_packs = true;
@@ -4813,10 +4817,9 @@ impl TimelineView {
 											ui.add_space(2.0);
 											let already_sending = state.pending.iter().any(|p| {
 												p.channel == message.channel
-													&& p.sticker.is_some() && p
-													.reply
-													.is_some_and(|r| r.target() == id) && p.delivery
-													== model::Delivery::Sending
+													&& p.sticker.is_some()
+													&& p.reply.is_some_and(|r| r.target() == id)
+													&& p.delivery == model::Delivery::Sending
 											});
 											let button = welcome_wave_button(
 												ui,
@@ -5178,15 +5181,13 @@ impl TimelineView {
 												&& message.system_summary().is_none();
 											if unknown_system
 												|| (message.extra_content.poll
-													&& message.poll.is_none()) || ((message
-												.extra_content
-												.sticker_items
-												|| message.extra_content.stickers)
-												&& message.sticker_items.is_empty()) || ((message
-												.extra_content
-												.components
-												|| message.extra_content.components_v2)
-												&& message.components.is_empty())
+													&& message.poll.is_none())
+												|| ((message.extra_content.sticker_items
+													|| message.extra_content.stickers)
+													&& message.sticker_items.is_empty())
+												|| ((message.extra_content.components
+													|| message.extra_content.components_v2)
+													&& message.components.is_empty())
 											{
 												if unknown_system {
 													ui.label(
@@ -5549,7 +5550,8 @@ impl TimelineView {
 					}
 					let pointer_menu = (ui.rect_contains_pointer(rect) || toolbar_hover)
 						&& !other_toolbar_hover
-						&& !reaction_menu && !egui::Popup::is_any_open(ui.ctx())
+						&& !reaction_menu
+						&& !egui::Popup::is_any_open(ui.ctx())
 						&& (ui.input(|i| i.pointer.secondary_clicked())
 							|| crate::select::open_menu(ui.ctx()));
 					// Focus on a control inside the row (a link, or this row's own toolbar) counts
@@ -5562,14 +5564,17 @@ impl TimelineView {
 							.is_some_and(|r| rect.contains(r.rect.center()))
 					};
 					let keyboard_menu = (focus.has_focus()
-						|| focus_within || (hovered && !timeline_keyboard_focus))
-						&& !reaction_menu && !egui::Popup::is_any_open(ui.ctx())
+						|| focus_within
+						|| (hovered && !timeline_keyboard_focus))
+						&& !reaction_menu
+						&& !egui::Popup::is_any_open(ui.ctx())
 						&& ui.input_mut(|input| {
 							input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
 						});
 					let context_menu = pointer_menu || keyboard_menu;
 					let row_hot = context_menu
-						|| hovered || focus.has_focus()
+						|| hovered
+						|| focus.has_focus()
 						|| keyboard_focus.as_ref().is_some_and(|r| r.id == focus.id)
 						|| retained;
 					let hover_t = ui.ctx().animate_bool_with_time(
@@ -5675,11 +5680,9 @@ impl TimelineView {
 							}
 							if pointer_menu
 								|| (!keyboard_menu
-									&& !menu.clicked() && egui::Popup::position_of_id(
-									toolbar.ctx(),
-									popup.get_id(),
-								)
-								.is_some())
+									&& !menu.clicked()
+									&& egui::Popup::position_of_id(toolbar.ctx(), popup.get_id())
+										.is_some())
 							{
 								popup = popup.at_pointer_fixed();
 							}
@@ -5715,11 +5718,14 @@ impl TimelineView {
 							let buttons = if shift {
 								4 + usize::from(link.is_some())
 									+ usize::from(can_mark_unread)
-									+ usize::from(can_pin) + usize::from(translate)
-									+ usize::from(own) + usize::from(can_delete)
+									+ usize::from(can_pin)
+									+ usize::from(translate)
+									+ usize::from(own)
+									+ usize::from(can_delete)
 							} else {
 								(if react { 4 } else { 1 })
-									+ 2 + usize::from(translate)
+									+ 2
+									+ usize::from(translate)
 									+ usize::from(own)
 							};
 							let width = buttons as f32 * 30.0;
@@ -5827,8 +5833,8 @@ impl TimelineView {
 										crate::icons::Icon::Globe,
 										"timeline-message-actions-translate",
 									)
-									.clicked() && let Some((url, truncated)) =
-									translation_url(message)
+									.clicked()
+									&& let Some((url, truncated)) = translation_url(message)
 								{
 									self.truncated_translation = truncated.then(|| url.clone());
 									self.browser_opening = Some(url);
@@ -5866,12 +5872,14 @@ impl TimelineView {
 								);
 							}
 							if !shift
-								&& translate && action_button(
-								&mut toolbar,
-								crate::icons::Icon::Globe,
-								"timeline-message-actions-translate",
-							)
-							.clicked() && let Some((url, truncated)) = translation_url(message)
+								&& translate
+								&& action_button(
+									&mut toolbar,
+									crate::icons::Icon::Globe,
+									"timeline-message-actions-translate",
+								)
+								.clicked()
+								&& let Some((url, truncated)) = translation_url(message)
 							{
 								self.truncated_translation = truncated.then(|| url.clone());
 								self.browser_opening = Some(url);
@@ -5930,16 +5938,17 @@ impl TimelineView {
 								selected_reply = Some(id);
 							}
 							if can_delete
-								&& shift && toolbar
-								.push_id("quick-delete", |ui| {
-									action_button(
-										ui,
-										crate::icons::Icon::Trash,
-										"timeline-message-actions-delete-message",
-									)
-								})
-								.inner
-								.clicked()
+								&& shift
+								&& toolbar
+									.push_id("quick-delete", |ui| {
+										action_button(
+											ui,
+											crate::icons::Icon::Trash,
+											"timeline-message-actions-delete-message",
+										)
+									})
+									.inner
+									.clicked()
 							{
 								self.quick_delete = Some((message.channel, id));
 							}
@@ -5984,11 +5993,9 @@ impl TimelineView {
 							}
 							if pointer_menu
 								|| (!keyboard_menu
-									&& !menu.clicked() && egui::Popup::position_of_id(
-									toolbar.ctx(),
-									popup.get_id(),
-								)
-								.is_some())
+									&& !menu.clicked()
+									&& egui::Popup::position_of_id(toolbar.ctx(), popup.get_id())
+										.is_some())
 							{
 								popup = popup.at_pointer_fixed();
 							}
@@ -6355,7 +6362,8 @@ impl TimelineView {
 						|| i.pointer
 							.hover_pos()
 							.is_some_and(|pos| output.inner_rect.contains(pos)))
-			}) && state.can_load_older();
+			})
+			&& state.can_load_older();
 		if self.load_older {
 			self.browse_away();
 		}

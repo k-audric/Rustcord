@@ -1031,11 +1031,13 @@ impl PermissionsUi {
 												help,
 											))
 											.size(12.5)
-											.color(if enabled {
-												colors.muted
-											} else {
-												colors.muted.gamma_multiply(0.65)
-											}),
+											.color(
+												if enabled {
+													colors.muted
+												} else {
+													colors.muted.gamma_multiply(0.65)
+												},
+											),
 										)
 										.wrap(),
 									);

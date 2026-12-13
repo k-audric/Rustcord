@@ -854,7 +854,8 @@ impl ExtensionUi {
 				.previews
 				.values()
 				.filter(|preview| preview.loading)
-				.count() < 4
+				.count()
+				< 4
 			&& self.reserve_preview(id)
 		{
 			self.queue(ui.ctx(), ExtensionRequest::Preview { id: id.clone() });
@@ -1190,18 +1191,19 @@ impl ExtensionUi {
 				extensions::MAX_PLUGINS * 2
 			} else {
 				4
-			} && request_bytes(&request)
-			.saturating_add(self.requests.iter().map(request_bytes).sum::<usize>())
-			<= if matches!(
-				request,
-				ExtensionRequest::SaveTheme { .. }
-					| ExtensionRequest::ExportTheme { .. }
-					| ExtensionRequest::PreviewTheme { .. }
-			) {
-				2 * extensions::MAX_PACKAGE_BYTES
-			} else {
-				4 * extensions::MAX_IO_BYTES
-			} {
+			}
+			&& request_bytes(&request)
+				.saturating_add(self.requests.iter().map(request_bytes).sum::<usize>())
+				<= if matches!(
+					request,
+					ExtensionRequest::SaveTheme { .. }
+						| ExtensionRequest::ExportTheme { .. }
+						| ExtensionRequest::PreviewTheme { .. }
+				) {
+					2 * extensions::MAX_PACKAGE_BYTES
+				} else {
+					4 * extensions::MAX_IO_BYTES
+				} {
 			self.requests.push(request);
 			ctx.request_repaint();
 		} else {
@@ -1627,7 +1629,8 @@ impl ExtensionUi {
 			.previews
 			.values()
 			.filter(|preview| preview.loading)
-			.count() < 4
+			.count()
+			< 4
 			&& self
 				.previews
 				.values()
@@ -2088,7 +2091,8 @@ impl ExtensionUi {
 		};
 		// The footer row is at least a control tall.
 		let footer = ui.min_rect().top() + body_height
-			- 24.0 - FOOTER_HEIGHT.max(ui.spacing().interact_size.y);
+			- 24.0
+			- FOOTER_HEIGHT.max(ui.spacing().interact_size.y);
 		ui.add_space((footer - ui.cursor().top()).max(0.0));
 		let neutral = design::mix(colors.raised, colors.text, 0.1);
 		let outline = egui::Stroke::new(1.0, colors.border);
@@ -2852,25 +2856,28 @@ fn request_bytes(request: &ExtensionRequest) -> usize {
 					+ invocation.app.as_ref().map_or(0, |app| {
 						std::mem::size_of::<extensions::AppSnapshot>()
 							+ app.bytes().unwrap_or(4 * extensions::MAX_IO_BYTES)
-					}) + invocation.message_event.as_ref().map_or(0, |event| {
-					std::mem::size_of::<extensions::MessageEvent>()
-						+ event.channel_id.len()
-						+ event.message_id.len()
-						+ event.author_id.as_ref().map_or(0, String::len)
-						+ event.content.as_ref().map_or(0, String::len)
-				}) + [
-					&invocation.selected_message,
-					&invocation.composer,
-					&invocation.storage,
-					&context.draft,
-				]
-				.into_iter()
-				.flatten()
-				.map(String::len)
-				.sum::<usize>() + invocation
-					.selected_message_ref
-					.as_ref()
-					.map_or(0, |reference| reference.bytes())
+					})
+					+ invocation.message_event.as_ref().map_or(0, |event| {
+						std::mem::size_of::<extensions::MessageEvent>()
+							+ event.channel_id.len()
+							+ event.message_id.len()
+							+ event.author_id.as_ref().map_or(0, String::len)
+							+ event.content.as_ref().map_or(0, String::len)
+					})
+					+ [
+						&invocation.selected_message,
+						&invocation.composer,
+						&invocation.storage,
+						&context.draft,
+					]
+					.into_iter()
+					.flatten()
+					.map(String::len)
+					.sum::<usize>()
+					+ invocation
+						.selected_message_ref
+						.as_ref()
+						.map_or(0, |reference| reference.bytes())
 					+ invocation
 						.menu_target
 						.as_ref()

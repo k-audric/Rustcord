@@ -890,11 +890,14 @@ impl ChannelMenu {
 							&& state.server_admin.saving;
 						ui.add_enabled_ui(
 							allowed
-								&& dialog.loaded && current
-								&& valid && !pending_now && !dialog.integrations.has_changes()
+								&& dialog.loaded
+								&& current
+								&& valid
+								&& !pending_now
+								&& !dialog.integrations.has_changes()
 								&& !dialog.invites.busy()
-								&& !admin_saving && (dialog.kind != Kind::Edit
-								|| dialog.draft != dialog.before)
+								&& !admin_saving
+								&& (dialog.kind != Kind::Edit || dialog.draft != dialog.before)
 								&& (state.demo || state.gateway_connected),
 							|ui| {
 								if dialog::action(ui, label, kind).clicked() {
@@ -1406,8 +1409,8 @@ impl Dialog {
 						dialog::action(ui, "channel-menu-show-retry", dialog::Action::Outline)
 					})
 					.inner
-					.clicked() && let Some(command) =
-					state.request_channel_action(self.channel, Action::Load)
+					.clicked()
+					&& let Some(command) = state.request_channel_action(self.channel, Action::Load)
 				{
 					commands.push(command);
 				}
@@ -1433,8 +1436,8 @@ impl Dialog {
 					)
 				})
 				.inner
-				.clicked() && let Some(command) =
-				state.request_channel_action(self.channel, Action::Load)
+				.clicked()
+				&& let Some(command) = state.request_channel_action(self.channel, Action::Load)
 			{
 				commands.push(command);
 				self.loaded = false;
@@ -2565,11 +2568,10 @@ mod tests {
 				allow: preserved.allow | p::VIEW_CHANNEL,
 				..preserved
 			}));
-			assert!(
-				after.overwrites.iter().any(|o| o.id == guild
-					&& o.kind == 0 && o.deny & p::VIEW_CHANNEL != 0
-					&& o.allow & p::VIEW_CHANNEL == 0)
-			);
+			assert!(after.overwrites.iter().any(|o| o.id == guild
+				&& o.kind == 0
+				&& o.deny & p::VIEW_CHANNEL != 0
+				&& o.allow & p::VIEW_CHANNEL == 0));
 			assert_eq!(after.name, before.name);
 			assert!(h.commands.is_empty());
 		}

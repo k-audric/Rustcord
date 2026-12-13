@@ -19,7 +19,8 @@ mod resample;
 #[cfg(feature = "demo")]
 pub use avatars::media::debug_heic_layout_check;
 pub use avatars::media::{Lane, MAX_FRAMES, Motion, Rendition, Size, fit_edge, is_motion_video};
-pub use avatars::{EFFECT_EDGE, EMBED_EDGE, FRAME_EDGE, GifFrames};
+pub use avatars::{EFFECT_EDGE, EMBED_EDGE, FRAME_EDGE, GifFrames, is_hover_animated_key};
+pub use resample::downscale_rgba;
 mod categories;
 #[cfg(feature = "demo")]
 pub use categories::debug_thread_navigation_check;
@@ -193,6 +194,18 @@ pub struct AttachmentPaste {
 pub const MAX_PASTE_PIXELS: usize = 16 * 1024 * 1024;
 pub const PASTE_PIXELS_EXCEEDED: &str =
 	"Paste an image with at most 16 million pixels, or attach it as a file";
+
+/// Whether an IME event actually changes text. Wayland/Fcitx emits empty preedits while idle;
+/// dismissing a composition still counts so shortcuts can be replayed once it ends.
+fn ime_updates_text(event: &egui::Event) -> bool {
+	match event {
+		egui::Event::Ime(egui::ImeEvent::Preedit { text, .. } | egui::ImeEvent::Commit(text)) => {
+			!text.is_empty()
+		}
+		egui::Event::Ime(egui::ImeEvent::DeleteSurrounding { .. }) => true,
+		_ => false,
+	}
+}
 
 fn oversized_text(limit: u64) -> String {
 	crate::i18n::translate_args(
@@ -413,6 +426,8 @@ pub struct MessagingUi {
 	/// An image cache partition the owner asked to empty; the desktop consumes it.
 	pub clear_image_cache: Option<model::CachePartition>,
 	pub hide_title_bar: bool,
+	/// Active graphics driver requires the native OS title bar for this launch (not persisted).
+	pub native_title_bar_required: bool,
 	pub hide_window_decorations: bool,
 	pub custom_title_bar: bool,
 	pub windows_window_controls: bool,
@@ -765,10 +780,11 @@ fn composer_cap(
 fn mention_switch(ui: &mut egui::Ui, colors: &design::Palette, on: &mut bool) {
 	let font = egui::FontId::new(12.0, design::semibold_family(ui.ctx()));
 	let padding = egui::vec2(6.0, 3.0);
-	let hit =
-		ui.painter()
-			.layout_no_wrap("@ OFF".to_owned(), font.clone(), colors.muted)
-			.size() + 2.0 * padding;
+	let hit = ui
+		.painter()
+		.layout_no_wrap("@ OFF".to_owned(), font.clone(), colors.muted)
+		.size()
+		+ 2.0 * padding;
 	let (rect, mut response) = ui.allocate_exact_size(hit, egui::Sense::click());
 	if response.clicked() {
 		*on = !*on;
@@ -1462,7 +1478,7 @@ impl MessagingUi {
 				let has_paste = input.events.iter().any(|event| {
 					matches!(event, egui::Event::Paste(_) | egui::Event::PasteImage(_))
 				});
-				if has_paste || shortcut || menu {
+				if has_paste || shortcut {
 					requested = true;
 					self.paste_key_handled = true;
 					input.events.retain_mut(|event| match event {
@@ -1483,6 +1499,17 @@ impl MessagingUi {
 					});
 				}
 			});
+			if menu && !requested {
+				// The menu click itself carries no clipboard data, so read like the key
+				// shortcut does: the platform delivers `Event::Paste`/`PasteImage` to the
+				// next frame, and `has_paste` above starts the request from that fresh
+				// view. Requesting immediately instead would read arboard's own backend,
+				// which on Wayland without data-control is the XWayland bridge and can
+				// serve an image this client copied before newer content took the
+				// selection.
+				ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+				self.paste_key_handled = false;
+			}
 			if requested {
 				if request
 					.text
@@ -1541,9 +1568,52 @@ impl MessagingUi {
 	pub fn take_avatar_requests(&mut self) -> Vec<String> {
 		self.avatars.take_requests()
 	}
+	pub fn begin_animation_pass(&mut self, pass: u64, paint_only: bool) {
+		self.avatars.begin_pass(pass, paint_only);
+	}
+	pub fn has_active_animations(&self) -> bool {
+		self.avatars.has_active_animations()
+	}
+	pub fn take_animation_paint_only(&mut self) -> Option<std::time::Duration> {
+		self.avatars.take_paint_only_delay()
+	}
+	pub fn paint_only_animations(
+		&mut self,
+		ctx: &egui::Context,
+		update: impl FnMut(egui::TextureId, &egui::ColorImage) -> bool,
+	) -> (bool, Option<std::time::Duration>) {
+		self.avatars.paint_only_animations(ctx, update)
+	}
+	pub fn take_freed_memory_bytes(&mut self) -> usize {
+		self.avatars.take_freed_bytes()
+	}
+	pub fn wants_avatar_animation(&self, key: &str) -> bool {
+		self.avatars.wants_animation(key)
+	}
+	pub fn take_cancelled_avatar_requests(&mut self) -> Vec<String> {
+		self.avatars.take_cancelled_requests()
+	}
+	pub fn cancel_avatar_request(&mut self, key: &str) {
+		self.avatars.cancel_pending(key);
+	}
+	pub fn defer_avatar_animation(&mut self, key: String) {
+		self.avatars.defer_animation(key);
+	}
 	/// Next idle animation/inline texture release; see `take_avatar_requests`.
 	pub fn avatar_release_at(&self) -> Option<std::time::Instant> {
 		self.avatars.next_release()
+	}
+	/// Retire idle artwork when the window runs logic without a rendered pass.
+	pub fn release_hidden_artwork(
+		&mut self,
+		now: std::time::Instant,
+	) -> Option<std::time::Instant> {
+		let at = self.avatars.next_idle_release()?;
+		if at > now {
+			return Some(at);
+		}
+		self.avatars.release_idle(now);
+		self.avatars.next_idle_release()
 	}
 	pub fn accept_gif_animation(&mut self, key: String, frames: GifFrames) {
 		self.avatars.accept_animation(key, frames);
@@ -1592,6 +1662,7 @@ impl MessagingUi {
 			startup_graphics_api: self.startup_graphics_api,
 			available_graphics_apis: std::mem::take(&mut self.available_graphics_apis),
 			graphics_api_env_override: self.graphics_api_env_override,
+			native_title_bar_required: self.native_title_bar_required,
 			// G-SYNC belongs to the device, and the desktop hands its finding over only once.
 			gsync_detected: self.gsync_detected,
 			..Self::default()
@@ -1957,7 +2028,8 @@ impl MessagingUi {
 							self.inbox_header_button(ui, state, 28.0);
 							if state.demo
 								&& !self.updates.available
-								&& !self.updates.ready && ui.available_width() >= OFFLINE_BADGE_ROOM
+								&& !self.updates.ready
+								&& ui.available_width() >= OFFLINE_BADGE_ROOM
 							{
 								egui::Frame::new()
 									.stroke(egui::Stroke::new(1.0, colors.border))
@@ -2992,15 +3064,12 @@ impl MessagingUi {
 						let find = ui
 							.add_enabled_ui(
 								!self.ime_active
-									&& !ctx.input(|input| {
-										input
-											.events
-											.iter()
-											.any(|event| matches!(event, egui::Event::Ime(_)))
-									}),
+									&& !ctx
+										.input(|input| input.events.iter().any(ime_updates_text)),
 								|ui| {
 									let width = (ui.available_width()
-										- TOP_RIGHT_GUTTER - row_height
+										- TOP_RIGHT_GUTTER
+										- row_height
 										- gap)
 										.max(60.0);
 									let label = language.text("find-conversation");
@@ -3300,8 +3369,8 @@ impl MessagingUi {
 						for pos in std::iter::once(seen.center()).chain(outline) {
 							let at = (pos - frame.min) / frame.size();
 							let shade = 150.0 / 255.0
-								* fade * (1.0 - (pos.y - header.top()) / header.height())
-								.clamp(0.0, 1.0);
+								* fade
+								* (1.0 - (pos.y - header.top()) / header.height()).clamp(0.0, 1.0);
 							let level = (255.0 * fade * (1.0 - shade)) as u8;
 							mesh.vertices.push(egui::epaint::Vertex {
 								pos,
@@ -4624,15 +4693,6 @@ impl MessagingUi {
 			&& !self.switcher.is_open()
 			&& !self.command_palette.is_open()
 			&& ctx.memory(|memory| memory.top_modal_layer().is_none());
-		fn ime_updates_text(event: &egui::Event) -> bool {
-			match event {
-				egui::Event::Ime(
-					egui::ImeEvent::Preedit { text, .. } | egui::ImeEvent::Commit(text),
-				) => !text.is_empty(),
-				egui::Event::Ime(egui::ImeEvent::DeleteSurrounding { .. }) => true,
-				_ => false,
-			}
-		}
 		if keyboard_enabled
 			&& self.editing.is_none()
 			&& !self.ime_active
@@ -4645,11 +4705,12 @@ impl MessagingUi {
 						.keybinds
 						.chords(model::KeybindAction::EditLastMessage)
 						.any(|chord| crate::keybinds::pressed_exact(input, chord))
-			}) && let Some(message) = state
-			.timeline
-			.iter()
-			.rev()
-			.find(|message| !message.unsupported && state.can_edit(channel, message.id))
+			})
+			&& let Some(message) = state
+				.timeline
+				.iter()
+				.rev()
+				.find(|message| !message.unsupported && state.can_edit(channel, message.id))
 		{
 			self.editing = Some((channel, message.id, message.content.clone()));
 			self.edit_modified = None;
@@ -4796,7 +4857,7 @@ impl MessagingUi {
 				ui.add_space(6.0);
 				ui.label(
 					egui::RichText::new(crate::i18n::translate_if_key(if available {
-						"lib-ime-updates-text-up-to-10-files-500-mb-max-account-limit-applies"
+						"lib-ime-updates-text-up-to-10-files-1-gb-max-account-limit-applies"
 					} else {
 						"lib-ime-updates-text-return-to-an-available-conversation-after-the-current-operation-finishes"
 					}))
@@ -4831,7 +4892,8 @@ impl MessagingUi {
 								.frame(false),
 							)
 							.on_hover_cursor(egui::CursorIcon::PointingHand)
-							.clicked() && let Some((_, _, text)) = &self.editing
+							.clicked()
+						&& let Some((_, _, text)) = &self.editing
 					{
 						design::copy_text(ui.ctx(), text.clone(), "Copied edit text");
 					}
@@ -5017,9 +5079,8 @@ impl MessagingUi {
 					} => !modifiers.shift && (modifiers.ctrl || modifiers.command),
 					egui::Event::Text(text) => {
 						!i.modifiers.command
-							&& !i.modifiers.ctrl && text
-							.chars()
-							.any(|c| !c.is_control() && !c.is_whitespace())
+							&& !i.modifiers.ctrl
+							&& text.chars().any(|c| !c.is_control() && !c.is_whitespace())
 					}
 					_ => false,
 				})
@@ -6154,9 +6215,10 @@ impl MessagingUi {
 					*channel == submitted.channel
 						&& *message == submitted.message
 						&& *draft == submitted.draft
-				}) && !state
-				.message_actions
-				.edit_pending(submitted.channel, submitted.message)
+				})
+				&& !state
+					.message_actions
+					.edit_pending(submitted.channel, submitted.message)
 				&& state
 					.timeline
 					.get(submitted.message)
@@ -6263,11 +6325,16 @@ impl MessagingUi {
 			.hline(line, y, egui::Stroke::new(1.0, colors.border));
 		ui.add_space(6.0);
 	}
+	/// Whether the native OS title bar is active for this session, either from the owner's
+	/// preference or because the active graphics driver requires it.
+	pub fn uses_native_title_bar(&self) -> bool {
+		self.hide_title_bar || self.native_title_bar_required
+	}
 	fn shows_title_bar(&self) -> bool {
 		if cfg!(target_os = "linux") {
 			self.uses_custom_title_bar()
 		} else {
-			!self.hide_title_bar
+			!self.uses_native_title_bar()
 		}
 	}
 	/// Linux only: Rustcord draws its own GTK 4 style header bar instead of the system one.
@@ -6651,6 +6718,7 @@ impl MessagingUi {
 	/// Draws one frame of the signed-in client and returns the commands it produced for the
 	/// service layer.
 	pub fn show(&mut self, ui: &mut egui::Ui, state: &mut State) -> Vec<Command> {
+		self.avatars.sync_pass(ui.ctx().cumulative_pass_nr());
 		self.voice_input_meter_visible = false;
 		design::set_windows_window_controls(ui.ctx(), self.windows_window_controls);
 		if design::reduced_motion(ui.ctx()) != self.reduced_motion {
@@ -6668,12 +6736,15 @@ impl MessagingUi {
 		name_styles::set_enabled(self.cosmetics.name_styles);
 		role_names::set_gradients(!self.cosmetics.solid_names);
 		let cosmetics_refresh = state.set_profile_cosmetics(self.cosmetics);
-		self.timeline.download.gif_favorites = state
-			.gifs
-			.favorites
-			.iter()
-			.map(|gif| gif.url.clone())
-			.collect();
+		if self.timeline.download.gif_favorites_revision != state.gifs.favorites_revision {
+			self.timeline.download.gif_favorites = state
+				.gifs
+				.favorites
+				.iter()
+				.map(|gif| gif.url.clone())
+				.collect();
+			self.timeline.download.gif_favorites_revision = state.gifs.favorites_revision;
+		}
 		crate::scroll::apply_preferences(ui.ctx(), self.reading_preferences);
 		let diagnostics_chords: Vec<model::KeyChord> = self
 			.keybinds
@@ -6697,23 +6768,19 @@ impl MessagingUi {
 			function_key
 				|| chord.modifiers
 					& (model::keybinds::PRIMARY | model::keybinds::CTRL | model::keybinds::ALT)
-					!= 0 || !diagnostics_typing
+					!= 0
+				|| !diagnostics_typing
 		};
 		if self.keybind_capture.is_none()
 			&& !self.ime_active
 			&& diagnostics_chords.iter().any(&diagnostics_allowed)
-			&& ui.input(|input| {
-				input.focused
-					&& !input
-						.events
-						.iter()
-						.any(|event| matches!(event, egui::Event::Ime(_)))
-			}) && ui.input_mut(|input| {
-			diagnostics_chords
-				.iter()
-				.filter(|chord| diagnostics_allowed(chord))
-				.any(|chord| crate::keybinds::pressed_exact(input, chord))
-		}) {
+			&& ui.input(|input| input.focused && !input.events.iter().any(ime_updates_text))
+			&& ui.input_mut(|input| {
+				diagnostics_chords
+					.iter()
+					.filter(|chord| diagnostics_allowed(chord))
+					.any(|chord| crate::keybinds::pressed_exact(input, chord))
+			}) {
 			self.copy_diagnostic_info(ui.ctx());
 		}
 		crate::i18n::set_current(self.language);
@@ -6754,6 +6821,7 @@ impl MessagingUi {
 		}
 		self.timeline.audio.seen = false;
 		self.timeline.video.seen = false;
+		self.timeline.video.position_shown = false;
 		let side = self.drain_side_press();
 		let mut commands = Vec::new();
 		commands.extend(cosmetics_refresh);
@@ -6892,13 +6960,8 @@ impl MessagingUi {
 			&& !self.ime_active
 			&& !self.switcher.is_composing()
 			&& !self.command_palette.is_composing()
-			&& ctx.input(|input| {
-				input.focused
-					&& !input
-						.events
-						.iter()
-						.any(|event| matches!(event, egui::Event::Ime(_)))
-			}) {
+			&& ctx.input(|input| input.focused && !input.events.iter().any(ime_updates_text))
+		{
 			if ctx.input_mut(|input| {
 				input.consume_key(
 					egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
@@ -7336,20 +7399,13 @@ impl MessagingUi {
 			&& state.can_search()
 			&& ctx.memory(|memory| memory.top_modal_layer().is_none())
 			&& !egui::Popup::is_any_open(&ctx)
-			&& ctx.input(|input| {
-				input.focused
-					&& !input.events.iter().any(|event| match event {
-						egui::Event::Ime(
-							egui::ImeEvent::Preedit { text, .. } | egui::ImeEvent::Commit(text),
-						) => !text.is_empty(),
-						egui::Event::Ime(egui::ImeEvent::DeleteSurrounding { .. }) => true,
-						_ => false,
-					})
-			}) && ctx.input_mut(|input| {
-			self.keybinds
-				.chords(model::KeybindAction::SearchConversation)
-				.any(|chord| crate::keybinds::pressed_exact(input, chord))
-		}) && let Some(channel) = state.selected
+			&& ctx.input(|input| input.focused && !input.events.iter().any(ime_updates_text))
+			&& ctx.input_mut(|input| {
+				self.keybinds
+					.chords(model::KeybindAction::SearchConversation)
+					.any(|chord| crate::keybinds::pressed_exact(input, chord))
+			})
+			&& let Some(channel) = state.selected
 		{
 			self.search.focus_conversation(channel, state);
 		}
@@ -7497,12 +7553,13 @@ impl MessagingUi {
 				commands.push(state.close_members());
 			}
 		} else {
-			let can_draw_people =
-				people_width > 0.0
-					&& wide_members && state.selected.is_some()
-					&& !selected_voice
-					&& dm_channel_recipient.is_none()
-					&& !search_open && search_width == 0.0;
+			let can_draw_people = people_width > 0.0
+				&& wide_members
+				&& state.selected.is_some()
+				&& !selected_voice
+				&& dm_channel_recipient.is_none()
+				&& !search_open
+				&& search_width == 0.0;
 			if show_members && dm_recipient.is_none() {
 				if state
 					.members
@@ -8816,6 +8873,34 @@ mod composer_tests {
 	use client_core::MAX_CONTENT;
 
 	#[test]
+	fn idle_ime_events_do_not_count_as_composition() {
+		let idle = [
+			egui::Event::Ime(egui::ImeEvent::Preedit {
+				text: String::new(),
+				active_range_chars: None,
+			}),
+			egui::Event::Ime(egui::ImeEvent::Preedit {
+				text: String::new(),
+				active_range_chars: Some(0..0),
+			}),
+			egui::Event::Ime(egui::ImeEvent::Commit(String::new())),
+		];
+		assert!(idle.iter().all(|event| !ime_updates_text(event)));
+		let real = [
+			egui::Event::Ime(egui::ImeEvent::Preedit {
+				text: "Ž".into(),
+				active_range_chars: None,
+			}),
+			egui::Event::Ime(egui::ImeEvent::Commit("Ž".into())),
+			egui::Event::Ime(egui::ImeEvent::DeleteSurrounding {
+				before_chars: 1,
+				after_chars: 0,
+			}),
+		];
+		assert!(real.iter().all(ime_updates_text));
+	}
+
+	#[test]
 	fn clearing_an_account_preserves_device_level_preferences() {
 		let mut ui = MessagingUi {
 			diagnostics_log: diagnostics::Level::Info,
@@ -8837,7 +8922,9 @@ mod composer_tests {
 		let ctx = egui::Context::default();
 		let mut state = edit_state();
 		let mut view = MessagingUi::default();
+		let paste_commanded = std::cell::Cell::new(false);
 		let frame = |view: &mut MessagingUi, state: &mut State, events| {
+			paste_commanded.set(false);
 			let output = ctx.run_ui(
 				egui::RawInput {
 					screen_rect: Some(egui::Rect::from_min_size(
@@ -8867,6 +8954,12 @@ mod composer_tests {
 				.shapes
 				.iter()
 				.for_each(|shape| walk(&shape.shape, &mut labels));
+			paste_commanded.set(output.viewport_output.values().any(|viewport| {
+				viewport
+					.commands
+					.iter()
+					.any(|command| matches!(command, egui::ViewportCommand::RequestPaste))
+			}));
 			output.drop_without_applying_deltas();
 			labels
 		};
@@ -8913,13 +9006,26 @@ mod composer_tests {
 			&mut state,
 			click(paste.center(), egui::PointerButton::Primary),
 		);
+		// The menu click carries no clipboard data: the view asks the platform for a
+		// paste instead of reading arboard's own, possibly stale, view of the selection.
 		frame(&mut view, &mut state, vec![]);
+		assert!(
+			paste_commanded.get(),
+			"menu paste requests a platform paste"
+		);
+		assert!(view.attachment_paste_requested.is_none());
+		frame(
+			&mut view,
+			&mut state,
+			vec![egui::Event::Paste("https://example.com/link".into())],
+		);
 		let request = view
 			.attachment_paste_requested
 			.take()
-			.expect("menu paste reads the system clipboard");
+			.expect("the delivered clipboard text starts the paste");
 		assert_eq!(request.target, composer);
-		assert!(request.text.is_none() && request.image.is_none());
+		assert_eq!(request.text.as_deref(), Some("https://example.com/link"));
+		assert!(request.image.is_none());
 		for (editing, cut_all) in [(false, false), (false, true), (true, false)] {
 			state = edit_state();
 			view = MessagingUi::default();
@@ -9046,9 +9152,13 @@ mod composer_tests {
 			.unwrap();
 		assert_eq!(range.sorted_cursors().map(|cursor| cursor.index.0), [0, 5]);
 		menu_click(&mut view, &mut state, "Paste");
-		let request = view.attachment_paste_requested.take().unwrap();
+		assert!(
+			paste_commanded.get(),
+			"menu paste requests a platform paste"
+		);
+		assert!(view.attachment_paste_requested.is_none());
 		view.upload_busy = false;
-		view.pasted_text = Some((channel, request.target, "pasted".into()));
+		view.pasted_text = Some((channel, composer, "pasted".into()));
 		frame(&mut view, &mut state, vec![]);
 		assert_eq!(state.drafts.get(&channel).unwrap(), "pasted");
 	}
@@ -10259,76 +10369,77 @@ mod composer_tests {
 				message.content = source;
 				state.timeline.insert(message, true, false).unwrap();
 				let drafts = state.drafts.clone();
-				let frame =
-					|view: &mut MessagingUi, state: &mut State, events| {
-						let mut commands = vec![];
-						let output = ctx.run_ui(
-							egui::RawInput {
-								screen_rect: Some(egui::Rect::from_min_size(
-									egui::Pos2::ZERO,
-									egui::vec2(1000.0, 700.0),
-								)),
-								events,
-								..Default::default()
-							},
-							|ui| commands = view.show(ui, state),
-						);
-						assert_eq!(state.selected, Some(Id(10)), "{raw}");
+				let frame = |view: &mut MessagingUi, state: &mut State, events| {
+					let mut commands = vec![];
+					let output = ctx.run_ui(
+						egui::RawInput {
+							screen_rect: Some(egui::Rect::from_min_size(
+								egui::Pos2::ZERO,
+								egui::vec2(1000.0, 700.0),
+							)),
+							events,
+							..Default::default()
+						},
+						|ui| commands = view.show(ui, state),
+					);
+					assert_eq!(state.selected, Some(Id(10)), "{raw}");
+					assert!(
+						state.search_target.is_none() && view.guild.is_none(),
+						"{raw}"
+					);
+					assert_eq!(state.drafts, drafts);
+					assert!(!commands.iter().any(|command| matches!(
+						command,
+						Command::History {
+							channel: Id(11),
+							..
+						} | Command::Send { .. }
+							| Command::Edit { .. }
+							| Command::Delete { .. }
+							| Command::Voice(_)
+					)));
+					for label in [
+						"Malformed-origin cached target",
+						"Malformed-origin cached server",
+						"Unknown channel",
+					] {
 						assert!(
-							state.search_target.is_none() && view.guild.is_none(),
-							"{raw}"
-						);
-						assert_eq!(state.drafts, drafts);
-						assert!(!commands.iter().any(|command| matches!(
-							command,
-							Command::History {
-								channel: Id(11),
-								..
-							} | Command::Send { .. } | Command::Edit { .. }
-								| Command::Delete { .. } | Command::Voice(_)
-						)));
-						for label in [
-							"Malformed-origin cached target",
-							"Malformed-origin cached server",
-							"Unknown channel",
-						] {
-							assert!(
-								output
-									.shapes
-									.iter()
-									.all(|shape| text_rect(&shape.shape, label).is_none()),
-								"No native destination chip for {raw}"
-							);
-						}
-						assert!(output.platform_output.events.iter().all(|event| {
-							let info = event.widget_info();
-							info.role != egui::Role::Link
-								|| info.label.as_deref().is_none_or(|label| {
-									!label.contains("Jump to message")
-										&& !label.contains("Malformed-origin cached")
-								})
-						}));
-						let find = |label| {
 							output
 								.shapes
 								.iter()
-								.find_map(|shape| text_rect(&shape.shape, label))
-						};
-						let link = find(raw);
-						let confirm = find("Open in Browser");
-						let destination = find(external).is_some();
-						let opened: Vec<_> = output
-							.platform_output
-							.commands
-							.iter()
-							.filter_map(|command| match command {
-								egui::OutputCommand::OpenUrl(url) => Some(url.url.clone()),
-								_ => None,
+								.all(|shape| text_rect(&shape.shape, label).is_none()),
+							"No native destination chip for {raw}"
+						);
+					}
+					assert!(output.platform_output.events.iter().all(|event| {
+						let info = event.widget_info();
+						info.role != egui::Role::Link
+							|| info.label.as_deref().is_none_or(|label| {
+								!label.contains("Jump to message")
+									&& !label.contains("Malformed-origin cached")
 							})
-							.collect();
-						output.drop_without_applying_deltas();
-						(link, confirm, destination, opened)
+					}));
+					let find = |label| {
+						output
+							.shapes
+							.iter()
+							.find_map(|shape| text_rect(&shape.shape, label))
 					};
+					let link = find(raw);
+					let confirm = find("Open in Browser");
+					let destination = find(external).is_some();
+					let opened: Vec<_> = output
+						.platform_output
+						.commands
+						.iter()
+						.filter_map(|command| match command {
+							egui::OutputCommand::OpenUrl(url) => Some(url.url.clone()),
+							_ => None,
+						})
+						.collect();
+					output.drop_without_applying_deltas();
+					(link, confirm, destination, opened)
+				};
 				for _ in 0..3 {
 					assert!(frame(&mut view, &mut state, vec![]).3.is_empty());
 				}

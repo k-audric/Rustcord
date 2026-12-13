@@ -394,7 +394,8 @@ impl State {
 			&& self.read_state.pending.is_none()
 			&& self.channel(channel).is_some_and(|c| {
 				(c.supports_text() || matches!(c.kind, 15 | 16)) && c.last_message.is_some()
-			}) && self.missed(channel) == Some(true)
+			})
+			&& self.missed(channel) == Some(true)
 	}
 	pub fn prepare_mark_channel_read(&mut self, channel: Id) -> Option<crate::Command> {
 		if !self.can_mark_channel_read(channel) {

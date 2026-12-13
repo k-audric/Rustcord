@@ -140,7 +140,8 @@ impl DiscordApi {
 							let until = std::time::SystemTime::now()
 								.duration_since(std::time::UNIX_EPOCH)
 								.unwrap_or_default()
-								.as_secs() + u64::from(seconds);
+								.as_secs()
+								+ u64::from(seconds);
 							discord_protocol::pins::format_cursor(i128::from(until) * 1_000_000_000)
 						})
 						.transpose()

@@ -177,17 +177,18 @@ impl Permissions {
 							&& roles.iter().all(|role| {
 								role.name.chars().count() <= 100 && role.colors().valid()
 							})
-					}) && g
-					.member
-					.as_ref()
-					.is_none_or(|member| member.roles.len() <= 512)
-			}) && self.channels.values().all(|c| {
-			c.id.0 != 0
-				&& c.guild.0 != 0
-				&& c.overwrites
-					.as_ref()
-					.is_none_or(|overwrites| overwrites.len() <= 1000)
-		})
+					})
+					&& g.member
+						.as_ref()
+						.is_none_or(|member| member.roles.len() <= 512)
+			})
+			&& self.channels.values().all(|c| {
+				c.id.0 != 0
+					&& c.guild.0 != 0
+					&& c.overwrites
+						.as_ref()
+						.is_none_or(|overwrites| overwrites.len() <= 1000)
+			})
 	}
 	pub fn replace(&mut self, snapshot: p::Snapshot) -> Result<(), &'static str> {
 		let mut next = Self::default();
@@ -790,11 +791,16 @@ impl State {
 			&& self.permission(channel, p::ATTACH_FILES) == Some(true)
 	}
 	pub fn can_speak(&self, channel: Id) -> bool {
-		self.permission(channel, p::VIEW_CHANNEL | p::CONNECT | p::SPEAK) == Some(true)
+		// A call Discord moved here needs neither VIEW_CHANNEL nor CONNECT to keep talking.
+		let bits = if self.placed_in(channel) {
+			p::SPEAK
+		} else {
+			p::VIEW_CHANNEL | p::CONNECT | p::SPEAK
+		};
+		self.permission(channel, bits) == Some(true)
 	}
 	pub fn can_stream(&self, channel: Id) -> bool {
-		self.can_call(channel)
-			&& self.permission(channel, p::VIEW_CHANNEL | p::CONNECT | p::STREAM) == Some(true)
+		self.gateway_connected && self.has_stream_access(channel)
 	}
 	/// Resolve provenance from the bounded catalogs already received for this account.
 	pub fn custom_emoji(&self, id: Id) -> Option<(&model::Guild, &CustomEmoji)> {
@@ -1126,7 +1132,8 @@ mod tests {
 		let decide = |now| {
 			store
 				.effective(Id(2), &guild, Id(3), Some(&[]), now)
-				.unwrap() & p::SEND_MESSAGES
+				.unwrap()
+				& p::SEND_MESSAGES
 				!= 0
 		};
 		assert!(!decide(90));

@@ -478,15 +478,16 @@ fn flatten_svg_path(d: &str) -> Vec<Pos2> {
 					let inv = 1.0 - t;
 					let inv2 = inv * inv;
 					let t2 = t * t;
-					let c =
-						Pos2::new(
-							inv2 * inv * p0.x
-								+ 3.0 * inv2 * t * p1.x + 3.0 * inv * t2 * p2.x
-								+ t2 * t * p3.x,
-							inv2 * inv * p0.y
-								+ 3.0 * inv2 * t * p1.y + 3.0 * inv * t2 * p2.y
-								+ t2 * t * p3.y,
-						);
+					let c = Pos2::new(
+						inv2 * inv * p0.x
+							+ 3.0 * inv2 * t * p1.x
+							+ 3.0 * inv * t2 * p2.x
+							+ t2 * t * p3.x,
+						inv2 * inv * p0.y
+							+ 3.0 * inv2 * t * p1.y
+							+ 3.0 * inv * t2 * p2.y
+							+ t2 * t * p3.y,
+					);
 					push_pt(&mut pts, c);
 				}
 				cur = p3;

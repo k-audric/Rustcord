@@ -822,6 +822,56 @@ Native limits, platform requirements and the owner-operated validation gate are 
 and recording remain unsupported. This section supersedes older camera-exclusion
 statements in the historical voice/screen-sharing notes below.
 
+## Remote video orientation — December 7–9, 2026
+
+Received camera and stream video previously ignored the sender's orientation, so phone video
+arrived sideways or upside down. The receiver now reads an RFC 8285 one-byte element as
+`urn:3gpp:video-orientation` (CVO) and turns each decoded picture clockwise by its R1R0
+quarter turns. The camera (C) and flip (F) bits are ignored, as in libwebrtc, which
+never emits F. Ignoring it therefore only matters if a Discord sender sets it, in which
+case front-camera video renders mirrored instead of flipped. Element
+ID 4 is a community-documented native mapping and still unofficial. The
+[community native extension table](https://docs.discord.food/topics/voice-connections)
+lists 4 as CVO beside ID 5 (transport-wide sequence) and ID 9 (speaking), which Rustcord
+already relies on. Other community voice clients reportedly use the same ID.
+An owner-run call showed one phone sender's video upright, but Rustcord has no packet
+capture of it. WebRTC sessions number extensions from their SDP
+instead: that table's example maps CVO to 13. This native ID does not apply there.
+
+Only authenticated extension bytes are read. Zero bytes are padding. Following RFC 8285,
+ID 0 with a non-zero length, or ID 15, ends parsing, and earlier elements still count. An
+element that overruns the block discards every element: the RFC does not cover overruns,
+and the existing transport-feedback rule already rejects truncated blocks. A repeated ID
+discards every occurrence of that ID, the first included. A wrongly sized element discards
+only itself. Other IDs stay usable in both cases.
+
+libwebrtc senders tag keyframes, orientation changes and every frame with a non-zero turn.
+A libwebrtc receiver treats an untagged frame as upright. Rustcord instead keeps the source's
+last turn, so a sender that tags only keyframes and changes still displays correctly. The
+cost is that, if a tag is lost, the old turn lasts until the next tagged picture. Tags apply
+only as the reorder window releases packets in sequence order. Late, duplicate or resent
+packets cannot restore an older turn. A window reset drops queued pictures but keeps
+each turn change they carried, at most the newest eight, by sequence. Each applies once
+output reaches its sequence: an older packet the reset releases keeps the turn before it,
+and a resent packet past an expired hole takes the newest change at or before it. Equal
+tags merge only when no packet between them is missing, no turn kept from an earlier reset
+lies between them, and no untagged frame end lies between them, since each can still
+change the turn: a resent frame end may omit CVO that its original carries. libwebrtc
+([`rtp_sender_video.cc`](https://webrtc.googlesource.com/src/+/refs/heads/main/modules/rtp_rtcp/source/rtp_sender_video.cc))
+tags only a frame's last packet, so untagged mid-frame packets do not split a run; that
+keeps a rotated sender's run of equal tags within the eight-entry bound. Discord's own
+senders' tag placement is unverified. A codec switch
+applies the newest queued or kept turn at once (a queued packet's own tag beats a kept turn at the same
+sequence), since the switching packet follows them
+all. Hardware decoders match each picture's
+turn by input tag; the software decoder uses its picture FIFO. Synthetic wire, reassembly
+and software-decoder tests cover this. The asynchronous hardware path has no test with a
+non-zero turn.
+
+December 9, 2026: in an owner-run Windows call, a phone participant's camera video
+displayed upright in portrait and landscape, including after the phone turned. Other
+platforms, senders and Go Live streams, including phone screen share, remain live-unverified.
+
 ## Incoming stream quality and recovery — October 22, 2026
 
 Watched streams send authenticated RFC 3550 reception reports once per second, using
@@ -1142,7 +1192,7 @@ permission, virtual device, output rerouting or recording file is added.
 
 Gateway opcodes 18/19 and STREAM_CREATE/STREAM_SERVER_UPDATE/STREAM_DELETE are unofficial normal-user behavior, checked against [discord.py-self](https://github.com/dolfies/discord.py-self/blob/master/discord/gateway.py). STREAM_UPDATE `viewer_ids` for the own stream is likewise unofficial (seen in Discord's web client bundle) and unverified against live service; Rustcord keeps the total viewer count (saturating at `u16::MAX`) and up to 64 deduplicated viewer IDs in memory to drive the viewer-join cue (when the count rises from 25 or fewer, as Discord's client does) and the active stream's viewer count badge and viewer list hover card. A separate RTC connection uses the stream RTC server/channel IDs and the parent call session, sharing one ephemeral DAVE signing identity. The `rtc_server_id - 1` MLS group mapping comes from [discord-native-voice](https://github.com/dolfies/discord-native-voice/blob/master/discord/ext/native_voice/stream_client.py); it is not an official protocol guarantee. H264 negotiation and UDP transport are required; mismatches fail visibly. Video is DAVE-encrypted before RFC 6184 packetization and per-packet transport AEAD. There is no plaintext fallback. [DAVE protocol](https://github.com/discord/dave-protocol/blob/main/protocol.md) supplies the encryption requirement.
 
-Screen source discovery and capture occur off the UI/audio threads. Application-owned source lists are capped at 64 labels of 256 bytes. Raw BGRA frames are capped at 3840×2160/33,177,600 bytes; macOS requests the selected output dimensions. Windows prechecks source size and stops on oversized callback frames, but its upstream driver adapter can resize its native GPU pool before that callback. One raw frame and three encoded frames can be queued; H264 frames are capped at 2 MiB, encrypted packetization at 2,048 fragments of at most 1,200 transport bytes. Quality presets target 4–16 Mbps, with frame dropping under load. They are limits/targets, not measured delivery guarantees.
+Screen source discovery and capture occur off the UI/audio threads. Application-owned source lists are capped at 64 labels of 256 bytes. Raw BGRA frames are capped at 3840×2160/33,177,600 bytes; macOS requests the selected output dimensions. Windows accepts a source picture up to 7680×4320 and scales an oversized one into the selected quality while it copies the frame out, so only its staging copy spans the source; it stops on callback frames beyond that source bound, and its upstream driver adapter can resize its native GPU pool before that callback. One raw frame and three encoded frames can be queued; H264 frames are capped at 2 MiB, encrypted packetization at 2,048 fragments of at most 1,200 transport bytes. Quality presets target 4–16 Mbps, with frame dropping under load. They are limits/targets, not measured delivery guarantees.
 
 Call and stream transports send an eight-byte native UDP ping after discovery and every
 five seconds, including receive-only streams and muted calls. The packet uses the
@@ -1308,7 +1358,7 @@ Server identity tags (September 19): Discord's documented [User object](https://
 | Read markers | Normal session; [discord.py-self HTTP](https://github.com/dolfies/discord.py-self/blob/master/discord/http.py) and [dispatch implementation](https://github.com/dolfies/discord.py-self/blob/master/discord/state.py) | Unofficial and unstable | Explicit per-message acknowledgement, optional manual mark-unread (`ack_message(manual=True)` plus the previous snowflake), guild `POST /guilds/{id}/ack`, bounded READY read state, MESSAGE_ACK and PASSIVE_UPDATE_V2; synthetic checks only, actual cross-device behavior unverified |
 | Relationships | Normal session or restricted Social SDK scopes; OAuth scope table and Abaddon | Unofficial / restricted | Unsupported |
 | Reactions | Normal session; [message reaction resource](https://docs.discord.com/developers/resources/message#reaction-object) and [Gateway reaction events](https://docs.discord.com/developers/events/gateway-events#message-reaction-add), rechecked September 10 | Documented routes/shapes; normal-user acceptance live-unverified | Native counts, eight-emoji picker, existing Unicode/custom emoji toggles, normal own-reaction PUT/DELETE and bounded message readback. Synthetic HTTP/Gateway/keyboard tests pass; no live validation |
-| Upload / preview / save | Normal session + separate credential-free media transfer; [attachment reference](https://docs.discord.com/developers/resources/message#attachment-object) and [normal-user staged upload](https://github.com/dolfies/discord.py-self/blob/2ba64a9a997e151a9c259984e0a179b1fdf4aff4/discord/abc.py#L1551) | Documented attachment metadata; staged upload unofficial; service delivery/conversion live-unverified | Up to ten explicitly selected files totaling 500,000,000 bytes, streamed upload/cancel and message confirmation; Discord enforces the account's lower entitlement limit. Static previews, native viewer, image/video attachment context menus with native clipboard copy, and explicit image/file Save As (1 byte through 100 MiB). Upload limits below; preview/save limits |
+| Upload / preview / save | Normal session + separate credential-free media transfer; [attachment reference](https://docs.discord.com/developers/resources/message#attachment-object) and [normal-user staged upload](https://github.com/dolfies/discord.py-self/blob/2ba64a9a997e151a9c259984e0a179b1fdf4aff4/discord/abc.py#L1551) | Documented attachment metadata; staged upload unofficial; service delivery/conversion live-unverified | Up to ten explicitly selected files totaling 1,073,741,824 bytes, streamed upload/cancel and message confirmation; Discord enforces the account's lower entitlement limit. Static previews, native viewer, image/video attachment context menus with native clipboard copy, and explicit image/file Save As (1 byte through 1 GiB). Upload limits below; preview/save limits |
 | Conversation search | Normal session; [discord.py-self search flow](https://github.com/dolfies/discord.py-self/blob/master/discord/abc.py), [HTTP routes](https://github.com/dolfies/discord.py-self/blob/master/discord/http.py), [response types](https://github.com/dolfies/discord.py-self/blob/master/discord/types/message.py) checked September 10 | Unofficial and unstable | Search current conversation, numbered result pages, snapshot snippets, history revalidation on Open message; indexing/permission failures are visible. Live-unverified |
 | Pinned messages | Normal session; [Get Channel Pins](https://docs.discord.com/developers/resources/message#get-channel-pins) and [normal-user implementation](https://github.com/dolfies/discord.py-self/blob/master/discord/http.py) | Documented route; normal-user acceptance live-unverified | Manual 25-pin pages, Older/Retry, Reload newest and history-validated Open message; pin/unpin mutations unsupported |
 | Threads / forums | Normal session; navigation and archive scope, archive sources below | Wire evidence checked September 10; normal-user behavior live-unverified | READY/thread-event reconciliation, parent/post hierarchy and manual public/private/joined-private archive pages implemented; a chat link or a flagged starter admits one unloaded thread per bounded read; complete active directory and create/join controls remain incomplete |
@@ -1385,7 +1435,7 @@ The selected file is uploaded only after Send. Rustcord requests a staging targe
 
 Only `https://discord-attachments-uploads-prd.storage.googleapis.com` on effective port 443 is accepted. This exact origin was independently observed in the public `Content-Security-Policy` returned by unauthenticated `curl.exe --silent --head https://discord.com/app` on September 10. Userinfo, fragments and redirects are rejected; signed path/query values remain opaque, bounded and unlogged. A separate HTTP client sends neither Discord authorization nor cookies to storage. Test-only loopback origins are absent from shipped builds.
 
-The local limit is **up to ten nonempty regular files totaling at most 500,000,000 bytes**, Discord's published Nitro maximum. Discord's [File Attachments FAQ](https://support.discord.com/hc/en-us/articles/25444343291031-File-Attachments-FAQ), updated August 13, 2026, states a 20 MB free limit, 50 MB Nitro Basic limit and 500 MB Nitro limit; server permissions, experiments and rejections remain authoritative. Rustcord does not infer the account tier or compress/rewrite files, so Discord may reject a selection below the local ceiling.
+The local ceiling is **up to ten nonempty regular files totaling at most 1,073,741,824 bytes (1 GiB)**, Discord's published Nitro maximum. Discord's [File Attachments FAQ](https://support.discord.com/hc/en-us/articles/25444343291031-File-Attachments-FAQ), updated September 30, 2026, states a 20 MB free limit, 50 MB Nitro Basic limit and 1 GB Nitro limit; server permissions, experiments and rejections remain authoritative. Composer guidance follows the account's `premium_type` from READY (20 MiB free, 50 MiB Classic/Basic, 1 GiB Nitro, without server boosts, which Rustcord does not infer), and Rustcord does not compress/rewrite files, so Discord may reject a selection below the local ceiling.
 
 Application chunks are at most 64 KiB; negotiation and storage responses at most 64 KiB, signed URLs 4096 bytes, server upload names 1024 bytes, local paths 4096 encoded bytes and filenames 256 UTF-8 bytes. One upload job uses latest-value progress, not an expanding event queue. The PUT has a 300-second overall deadline, 10-second connection timeout and 30-second read timeout. Filesystem work stays outside rendering.
 
@@ -1575,6 +1625,17 @@ Accepted READY replaces the readable navigation set and cancels prior history re
 requires a currently loaded text channel, as do HTTP results and disk-cache hydration. Revocation
 clears the active view and ends affected voice state; restoration requires deliberate selection or
 join. Voice allowances and guild roster snapshots exclude obfuscated channels.
+
+A server-side move of this device's confirmed voice session is the exception (November 30, 2026).
+Discord documents, for bots, that joining a voice channel makes it viewable and dispatches an
+unobfuscated CHANNEL_UPDATE; whether user sessions get the same event, and in which order
+relative to VOICE_STATE_UPDATE, is unverified. An own voice state with the same session ID in the
+same guild therefore admits a destination missing from the voice allowances, and the moved call
+is exempt from the local VIEW_CHANNEL and CONNECT checks until it ends; speaking still needs
+SPEAK. Before this, such a move was reported as another client taking the call over, or ended at
+the next permission update, while the account stayed connected on Discord. Other users' states,
+other sessions and explicit joins keep the allowance and permission checks. The destination stays
+out of the channel list unless it is viewable by permission. Synthetic tests only.
 This closes explicit visibility and stale-response paths, not the full role/overwrite permission
 mirror. Service permission failures remain authoritative; normal-user live behavior is unverified.
 
@@ -1892,7 +1953,7 @@ underrun it resumes only once a fifth of a second is queued again. A synthetic l
 range server decodes a 4 MiB WAV in at most 24 requests, where 16 KiB reads needed 256.
 Seeking still replays decoding from the start, but each clip keeps up to 16 MiB of its
 downloaded ranges (from the start of the file) until it stops or another clip starts, so
-replaying a cached clip makes no further requests. The shared original-attachment validator still admits at most 100 MiB.
+replaying a cached clip makes no further requests. The shared original-attachment validator still admits at most 1 GiB.
 The separate 64 MiB cumulative decoded-audio and ten-minute limits remain;
 servers without range support require external playback. The offline
 `--demo --demo-check-audio` debug command checks public admission and decodes an entire
@@ -1932,7 +1993,9 @@ from an already-running Discord instance. Enable sharing before launching the ga
 Discord client may win the game's connection. Games without IPC integration remain unsupported.
 
 Supported: v1 handshake/READY, SET_ACTIVITY, null or omitted clear, PING/PONG, disconnect cleanup,
-name/application ID, activity type, details/state, timestamps and registered large/small artwork.
+name/application ID, activity type, status display type (which of name/state/details the member
+list shows; values other than 0-2 are dropped), details/state, timestamps and registered
+large/small artwork.
 The newest active game's update wins, with fallback to another connected game when it clears.
 Other RPC commands return correlated errors without disconnecting games that subscribe to join
 events. Join/spectate actions, secrets, buttons, party actions and game-provided URLs are omitted.
@@ -2226,7 +2289,7 @@ matrix and range (BT.2020 gets its matrix only, no HDR tone mapping)
 Windows attachments still use the RGB32 reader; Windows live pictures stay NV12.
 
 Unsupported containers/codecs show an error inside the player with the existing
-download/open actions in the context menu. Limits are 100 MiB encoded, two hours, 1920 pixels per side and
+download/open actions in the context menu. Limits are 1 GiB encoded, two hours, 1920 pixels per side and
 1920x1080 total pixels, and mono/stereo audio up to 96 kHz. Rotated portrait video uses
 the same pixel budget.
 Only an explicit attachment Play starts decoding; leaving its visible message (unless
@@ -2547,9 +2610,11 @@ applications resolves to none. Discord itself detects some of these games by unk
 (unverified); Rustcord still cannot detect them from a process alone. Matching compares path suffixes longest-first, plus `.app` bundle
 components for macOS entries; an executable-name index keeps a full sweep at roughly 6 ms for
 900 processes instead of ~920 ms for a linear scan. Processes are enumerated read-only through
-`/proc` on Linux, `ps` on macOS and `tasklist` plus a limited-query image-path read on Windows
-(a bare image name such as `gh.exe` otherwise matches an unrelated game): executable paths only, never
-arguments, environment, memory or another user's processes. Detection is polled every ten
+`/proc` on Linux, `ps` on macOS and native WTS enumeration plus a limited-query
+`QueryFullProcessImageNameW` image-path read on Windows, excluding the services session
+(session 0) (a bare image name such as `gh.exe` otherwise matches an unrelated game): image names
+and, where this user may query them, full paths; never arguments, environment, memory or open
+files. Detection is polled every ten
 seconds while sharing is on, keeps a running match stable rather than flapping between two
 matches, and always loses to a connected client, which knows more than a process name.
 

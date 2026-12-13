@@ -827,7 +827,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			| "storage"
 			| "updates"
 			| "general"
-			| "chat" | "language"
+			| "chat"
+			| "language"
 			| "notifications"
 			| "keybinds"
 			| "extensions"
@@ -841,7 +842,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			| "server-invites"
 			| "server-integrations"
 			| "server-audit-log"
-			| "forum" | "forum-post"
+			| "forum"
+			| "forum-post"
 			| "forum-gallery"
 			| "forum-settings"
 			| "friends"
@@ -875,8 +877,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		page = "chat".into();
 	}
 	let name_colors = args.iter().any(|arg| arg == "--name-colors");
-	let close_settings =
-		toolbar_hover.is_some() || name_colors || args.iter().any(|arg| arg == "--close-settings");
+	// --voice-ptt holds push-to-talk in the offline voice fixture so the local speaking
+	// ring renders offline. Synthetic state; no transport or device.
+	let voice_ptt = args.iter().any(|arg| arg == "--voice-ptt");
+	let close_settings = toolbar_hover.is_some()
+		|| name_colors
+		|| voice_ptt
+		|| args.iter().any(|arg| arg == "--close-settings");
 	let forum_tags: Vec<_> = value("--tags=")
 		.map(|list| {
 			list.split(',')
@@ -953,6 +960,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			}
 			if name_colors {
 				prime_name_colors(&mut state);
+			}
+			if voice_ptt {
+				state = test_support::voice_demo_state();
 			}
 			if activities {
 				prime_activities(&mut state, proxy_artwork);
@@ -1140,6 +1150,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			messaging.startup_available = platform::startup::available();
 			messaging.startup_enabled = args.iter().any(|arg| arg == "--startup-enabled");
 			messaging.startup_minimized = args.iter().any(|arg| arg == "--startup-minimized");
+			if voice_ptt {
+				messaging.voice_push_to_talk = true;
+				messaging.voice_ptt_active = true;
+				if let Some(call) = &state.voice.active
+					&& matches!(
+						call.phase,
+						client_core::voice::Phase::Connected | client_core::voice::Phase::Waiting
+					)
+					&& !call.muted
+					&& !call.deafened
+					&& !call.server_muted
+					&& !call.server_deafened
+					&& state.can_speak(call.channel)
+					&& let Some(own) = state.user.as_ref()
+				{
+					messaging.voice_speaking.push(own.id);
+				}
+			}
 			if page == "friends" {
 				messaging.preview_friends_tab(&friends_tab);
 			} else if page == "forum" {
@@ -1158,9 +1186,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			} else if matches!(
 				page.as_str(),
 				"member-tags"
-					| "dm-tags" | "dm-intro"
+					| "dm-tags"
+					| "dm-intro"
 					| "channel-intro"
-					| "post-intro" | "markdown"
+					| "post-intro"
+					| "markdown"
 					| "channel-links"
 					| "channel-link-replies"
 					| "embeds"
@@ -1473,7 +1503,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 					(ui::design::Level::Success, "Note saved"),
 					(
 						ui::design::Level::Warning,
-						"Attachments must total at most 500 MB; account limits may be lower",
+						"Attachments must total at most 1 GB; account limits may be lower",
 					),
 					(
 						ui::design::Level::Error,

@@ -206,12 +206,13 @@ impl Cards {
 							*preview = false;
 						}
 					} else if !ended
-						&& !results && ui
-						.add_enabled_ui(enabled && !selected.is_empty(), |ui| {
-							design::button(ui, "polls-card-vote", design::ButtonKind::Primary)
-						})
-						.inner
-						.clicked()
+						&& !results
+						&& ui
+							.add_enabled_ui(enabled && !selected.is_empty(), |ui| {
+								design::button(ui, "polls-card-vote", design::ButtonKind::Primary)
+							})
+							.inner
+							.clicked()
 					{
 						action = Some(Action::Vote(selected.clone()));
 					}
@@ -373,12 +374,13 @@ impl Cards {
 										});
 									}
 									if view.has_more
-										&& !loading && design::button(
-										ui,
-										"Load More",
-										design::ButtonKind::Outline,
-									)
-									.clicked()
+										&& !loading
+										&& design::button(
+											ui,
+											"Load More",
+											design::ButtonKind::Outline,
+										)
+										.clicked()
 									{
 										load_more = view.users.last().map(|u| u.id);
 									}

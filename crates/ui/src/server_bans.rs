@@ -334,13 +334,14 @@ impl BansUi {
 									)
 								})
 								.inner
-								.clicked() && let Some(cmd) = state.request_server_admin(
-								guild,
-								Action::LoadBans {
-									after,
-									search: None,
-								},
-							) {
+								.clicked()
+								&& let Some(cmd) = state.request_server_admin(
+									guild,
+									Action::LoadBans {
+										after,
+										search: None,
+									},
+								) {
 								commands.push(cmd);
 							}
 						}
