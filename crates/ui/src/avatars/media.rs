@@ -29,6 +29,7 @@ const CANONICAL: usize = 4096;
 const HELD: usize = 4;
 const ATTEMPTS: usize = 8;
 const FADE: Duration = Duration::from_millis(150);
+const CROWDED_RETRY: Duration = Duration::from_secs(30);
 const DIM: f32 = 48.0;
 // Keep recent scroll-back cheap without retaining a day's inline image textures.
 const IDLE_TEXTURES: Duration = Duration::from_secs(60);
@@ -279,6 +280,7 @@ enum Attempt {
 	Pending,
 	Failed(Instant),
 	Rejected,
+	Crowded(Instant),
 }
 
 enum Pixels {
@@ -315,6 +317,7 @@ struct Held {
 	painted: Instant,
 	used: u64,
 	painted_pass: u64,
+	viewer_pass: u64,
 }
 
 impl Held {
@@ -449,6 +452,9 @@ fn choose(slot: &Slot, motion: Motion, size: Size, now: Instant) -> Choice {
 		Some(Attempt::Pending) => (false, false),
 		Some(Attempt::Rejected) => (true, false),
 		Some(Attempt::Failed(at)) if now.saturating_duration_since(at) < RETRY => (true, false),
+		Some(Attempt::Crowded(at)) if now.saturating_duration_since(at) < CROWDED_RETRY => {
+			(false, false)
+		}
 		_ => (false, true),
 	};
 	Choice {
@@ -470,6 +476,7 @@ pub(crate) struct MediaLibrary {
 	clock: u64,
 	swept_pass: u64,
 	viewer_painted: bool,
+	returned: Vec<(Source, Motion, Size)>,
 	active_animations: Vec<Source>,
 }
 
@@ -523,6 +530,12 @@ impl MediaLibrary {
 			Motion::Still
 		};
 		let mut choice = choose(slot, motion, size, now);
+		if lane == Lane::Viewer
+			&& choice.quality != Quality::Full
+			&& matches!(slot.attempt(motion, size), Some(Attempt::Crowded(_)))
+		{
+			choice.request = true;
+		}
 		if motion == Motion::Animated && choice.base.is_none() {
 			choice.base = choose(slot, Motion::Still, size, now).base;
 			if choice.base.is_some() {
@@ -561,8 +574,12 @@ impl MediaLibrary {
 		held.used = self.clock;
 		held.painted = Instant::now();
 		held.painted_pass = pass;
-		if lane == Lane::Inline {
+		let mut returned = None;
+		if lane == Lane::Viewer {
+			held.viewer_pass = pass;
+		} else if held.viewer_pass.saturating_add(1) < pass && held.lane == Lane::Viewer {
 			held.lane = Lane::Inline;
+			returned = Some((held.motion, held.size));
 		}
 		let result = match &mut held.pixels {
 			Pixels::Still(still) => (Some(still.clone()), None),
@@ -577,6 +594,9 @@ impl MediaLibrary {
 		};
 		if result.1.is_some() && !self.active_animations.contains(source) {
 			self.active_animations.push(source.clone());
+		}
+		if let Some((motion, size)) = returned {
+			self.returned.push((source.clone(), motion, size));
 		}
 		result
 	}
@@ -692,6 +712,7 @@ impl MediaLibrary {
 					painted: Instant::now(),
 					used,
 					painted_pass: self.swept_pass,
+					viewer_pass: 0,
 				};
 				let pool = held.pool();
 				slot.held.push(held);
@@ -709,6 +730,7 @@ impl MediaLibrary {
 			size,
 			lane,
 		} = rendition;
+		let swept = self.swept_pass;
 		let Some(slot) = self.slots.get_mut(&source) else {
 			return;
 		};
@@ -778,15 +800,20 @@ impl MediaLibrary {
 			},
 		};
 		held.arrived = now;
+		if lane == Lane::Viewer {
+			held.lane = Lane::Viewer;
+			held.viewer_pass = swept;
+		}
 		let pool = held.pool();
 		self.evict(pool, (&source, motion, size));
 	}
 
 	fn evict(&mut self, pool: Pool, keep: (&Source, Motion, Size)) {
 		let (byte_limit, count_limit) = pool.limits();
+		let mut demoted = false;
 		loop {
 			let (mut bytes, mut count) = (0, 0);
-			let mut oldest: Option<(u64, &Source, usize)> = None;
+			let mut oldest: Option<((bool, u64), &Source, usize)> = None;
 			for (source, slot) in &self.slots {
 				for (index, held) in slot.held.iter().enumerate() {
 					if held.pool() != pool {
@@ -795,37 +822,81 @@ impl MediaLibrary {
 					bytes += held.bytes();
 					count += 1;
 					let kept = source == keep.0 && held.motion == keep.1 && held.size == keep.2;
-					if !kept && oldest.is_none_or(|(used, ..)| held.used < used) {
-						oldest = Some((held.used, source, index));
+					let rank = (
+						source != keep.0 && held.painted_pass.saturating_add(1) >= self.swept_pass,
+						held.used,
+					);
+					if !kept && oldest.is_none_or(|(oldest, ..)| rank < oldest) {
+						oldest = Some((rank, source, index));
 					}
 				}
 			}
 			if bytes <= byte_limit && count <= count_limit {
-				return;
+				break;
 			}
-			let Some((_, source, index)) = oldest else {
-				return;
+			let target = match oldest {
+				Some(((visible, _), source, index)) if pool != Pool::Frames || !visible => {
+					Some((source.clone(), index))
+				}
+				_ if pool == Pool::Frames => self
+					.slots
+					.get(keep.0)
+					.and_then(|slot| slot.index(keep.1, keep.2))
+					.filter(|&index| self.slots[keep.0].held[index].pool() == pool)
+					.map(|index| (keep.0.clone(), index)),
+				_ => None,
 			};
-			let source = source.clone();
-			if let Some(slot) = self.slots.get_mut(&source) {
+			let Some((source, index)) = target else {
+				break;
+			};
+			let Some(slot) = self.slots.get_mut(&source) else {
+				break;
+			};
+			if pool != Pool::Frames {
 				slot.held.remove(index);
+				continue;
 			}
+			let held = &mut slot.held[index];
+			if let Pixels::Playing { still, .. } = &held.pixels {
+				held.pixels = Pixels::Still(still.clone());
+			}
+			if source == *keep.0 && held.motion == keep.1 && held.size == keep.2 {
+				slot.record(keep.1, keep.2, Attempt::Crowded(Instant::now()));
+			}
+			demoted = true;
+		}
+		if demoted {
+			self.evict(Pool::Stills, keep);
 		}
 	}
 
 	/// Once per frame after painting: a closed viewer releases its full-size pixels at once.
 	pub(super) fn end_frame(&mut self) -> usize {
 		let mut freed = 0usize;
+		let mut returned = std::mem::take(&mut self.returned);
 		if !std::mem::take(&mut self.viewer_painted) {
-			for slot in self.slots.values_mut() {
-				slot.held.retain(|held| {
+			for (source, slot) in &mut self.slots {
+				slot.held.retain_mut(|held| {
 					if held.lane == Lane::Inline {
+						true
+					} else if held.painted_pass > held.viewer_pass {
+						held.lane = Lane::Inline;
+						returned.push((source.clone(), held.motion, held.size));
 						true
 					} else {
 						freed = freed.saturating_add(held.bytes());
 						false
 					}
 				});
+			}
+		}
+		for (source, motion, size) in returned {
+			let pool = self
+				.slots
+				.get(&source)
+				.and_then(|slot| Some(slot.held[slot.index(motion, size)?].pool()));
+			if let Some(pool) = pool {
+				self.evict(pool, (&source, motion, size));
 			}
 		}
 		freed
@@ -886,6 +957,15 @@ impl MediaLibrary {
 		(true, next)
 	}
 	pub(super) fn next_release(&self) -> Option<Instant> {
+		let now = Instant::now();
+		let retries = self
+			.slots
+			.values()
+			.flat_map(|slot| &slot.attempts)
+			.filter_map(|(.., attempt)| match attempt {
+				Attempt::Crowded(at) => Some(*at + CROWDED_RETRY).filter(|retry| *retry > now),
+				_ => None,
+			});
 		self.slots
 			.values()
 			.flat_map(|slot| &slot.held)
@@ -896,6 +976,7 @@ impl MediaLibrary {
 				}
 				Pixels::Still(_) => held.painted + IDLE_TEXTURES,
 			})
+			.chain(retries)
 			.min()
 	}
 
@@ -1017,6 +1098,10 @@ fn fetchable_clip(url: &str) -> bool {
 	model::valid_discord_media_url(url)
 		|| model::valid_gif_url(url)
 		|| model::valid_gif_video_source(url)
+}
+
+fn native_size(media: &model::EmbedMedia) -> Option<[u32; 2]> {
+	(media.width > 0 && media.height > 0).then(|| [media.width.min(16384), media.height.min(16384)])
 }
 
 fn pick(media: &model::EmbedMedia, animate: bool) -> Option<(&str, bool)> {
@@ -1229,6 +1314,278 @@ mod retention_tests {
 	}
 
 	#[test]
+	fn a_full_frame_pool_keeps_every_visible_gif_on_screen() {
+		let ctx = egui::Context::default();
+		let mut library = MediaLibrary::default();
+		let size = Size::Exact {
+			width: 64,
+			height: 64,
+		};
+		let play = |library: &mut MediaLibrary, index: usize| {
+			let source = library
+				.source(&format!(
+					"https://cdn.discordapp.com/attachments/1/{index}/card.gif"
+				))
+				.unwrap();
+			let (rendition, _) = library.want(&source, true, size, Lane::Inline, Instant::now());
+			assert_eq!(rendition.motion, Motion::Animated);
+			library
+				.slot(&source)
+				.record(rendition.motion, size, Attempt::Pending);
+			let frame = || Arc::new(ColorImage::filled([64, 64], Color32::WHITE));
+			assert!(library.accept_still(&ctx, rendition.clone(), Some((*frame()).clone())));
+			library.accept_frames(
+				rendition.clone(),
+				vec![
+					(Duration::from_millis(100), frame()),
+					(Duration::from_millis(100), frame()),
+				],
+			);
+			rendition
+		};
+		let cards: Vec<_> = (0..=INLINE_ANIMATIONS)
+			.map(|index| play(&mut library, index))
+			.collect();
+		let playing = |library: &MediaLibrary| {
+			cards
+				.iter()
+				.filter(|card| library.find(card).is_some_and(Held::playing))
+				.count()
+		};
+		for card in &cards {
+			assert!(
+				library.texture_id(card).is_some(),
+				"No visible GIF loses its still"
+			);
+			let (_, choice) = library.want(&card.source, true, size, Lane::Inline, Instant::now());
+			assert!(choice.base.is_some());
+			assert!(
+				!choice.request,
+				"A crowded GIF does not decode again at once"
+			);
+		}
+		assert_eq!(playing(&library), INLINE_ANIMATIONS);
+		let retry =
+			match library.slots[&cards.last().unwrap().source].attempt(Motion::Animated, size) {
+				Some(Attempt::Crowded(at)) => at + CROWDED_RETRY,
+				_ => panic!("the newcomer waits as crowded"),
+			};
+		let later = Instant::now() + IDLE_TEXTURES * 10;
+		for held in library.slots.values_mut().flat_map(|slot| &mut slot.held) {
+			held.painted = later;
+			if let Pixels::Playing { animation, .. } = &mut held.pixels {
+				animation.played = later;
+			}
+		}
+		assert_eq!(
+			library.next_release(),
+			Some(retry),
+			"An idle window wakes for the crowded retry"
+		);
+
+		library.swept_pass = 10;
+		for card in &cards[1..] {
+			library.slots.get_mut(&card.source).unwrap().held[0].painted_pass = 10;
+		}
+		let crowded = cards.last().unwrap();
+		library
+			.slot(&crowded.source)
+			.record(Motion::Animated, size, Attempt::Pending);
+		let frame = || Arc::new(ColorImage::filled([64, 64], Color32::WHITE));
+		library.accept_frames(
+			crowded.clone(),
+			vec![
+				(Duration::from_millis(100), frame()),
+				(Duration::from_millis(100), frame()),
+			],
+		);
+		assert!(library.find(crowded).is_some_and(Held::playing));
+		assert!(!library.find(&cards[0]).is_some_and(Held::playing));
+		assert!(
+			library.texture_id(&cards[0]).is_some(),
+			"The offscreen GIF keeps its still"
+		);
+
+		let resized = Size::Exact {
+			width: 128,
+			height: 128,
+		};
+		let (sharp, _) = library.want(
+			&cards[2].source,
+			true,
+			resized,
+			Lane::Inline,
+			Instant::now(),
+		);
+		library
+			.slot(&cards[2].source)
+			.record(Motion::Animated, resized, Attempt::Pending);
+		let big = || Arc::new(ColorImage::filled([128, 128], Color32::WHITE));
+		assert!(library.accept_still(&ctx, sharp.clone(), Some((*big()).clone())));
+		library.accept_frames(
+			sharp.clone(),
+			vec![
+				(Duration::from_millis(100), big()),
+				(Duration::from_millis(100), big()),
+			],
+		);
+		assert!(library.find(&sharp).is_some_and(Held::playing));
+		assert!(!library.find(&cards[2]).is_some_and(Held::playing));
+		let (_, choice) = library.want(
+			&cards[2].source,
+			true,
+			resized,
+			Lane::Viewer,
+			Instant::now(),
+		);
+		assert!(
+			!choice.request,
+			"The playing resized GIF is not marked crowded"
+		);
+		library.slot(&cards[2].source).record(
+			Motion::Animated,
+			size,
+			Attempt::Crowded(Instant::now()),
+		);
+		let (_, choice) = library.want(&cards[2].source, true, size, Lane::Viewer, Instant::now());
+		assert!(
+			!choice.request,
+			"A playing larger rendition already satisfies the viewer"
+		);
+		assert!(
+			cards[3..]
+				.iter()
+				.all(|card| library.find(card).is_some_and(Held::playing))
+		);
+
+		let opened = play(&mut library, 1000);
+		assert!(!library.find(&opened).is_some_and(Held::playing));
+		let (viewer, choice) =
+			library.want(&opened.source, true, size, Lane::Viewer, Instant::now());
+		assert!(
+			choice.request,
+			"Inline crowding does not hold the viewer back"
+		);
+		library
+			.slot(&opened.source)
+			.record(Motion::Animated, size, Attempt::Pending);
+		let before = playing(&library);
+		library.accept_frames(
+			viewer.clone(),
+			vec![
+				(Duration::from_millis(100), frame()),
+				(Duration::from_millis(100), frame()),
+			],
+		);
+		let held = library.find(&viewer).unwrap();
+		assert!(held.playing());
+		assert!(
+			held.pool() == Pool::Viewer,
+			"The viewer plays from its own budget"
+		);
+		assert_eq!(
+			playing(&library),
+			before,
+			"No chat GIF stops for the viewer"
+		);
+
+		while ctx.cumulative_pass_nr() <= library.swept_pass {
+			ctx.run_ui(egui::RawInput::default(), |_| {})
+				.textures_delta
+				.clear();
+		}
+		let index = library.slots[&opened.source]
+			.index(Motion::Animated, size)
+			.unwrap();
+		drop(library.texture(&opened.source, index, &ctx, true, false, Lane::Inline));
+		library.end_frame();
+		assert!(
+			library.texture_id(&viewer).is_some(),
+			"Closing the viewer does not drop a GIF the chat still shows"
+		);
+		assert!(library.find(&viewer).unwrap().lane == Lane::Inline);
+
+		while ctx.cumulative_pass_nr() <= library.swept_pass + 1 {
+			ctx.run_ui(egui::RawInput::default(), |_| {})
+				.textures_delta
+				.clear();
+		}
+		let index = library.slots[&opened.source]
+			.index(Motion::Animated, size)
+			.unwrap();
+		drop(library.texture(&opened.source, index, &ctx, true, false, Lane::Inline));
+		library.end_frame();
+		assert!(library.find(&viewer).unwrap().lane == Lane::Inline);
+		let frames = library
+			.slots
+			.values()
+			.flat_map(|slot| &slot.held)
+			.filter(|held| held.pool() == Pool::Frames)
+			.count();
+		assert!(frames <= INLINE_ANIMATIONS);
+	}
+
+	#[test]
+	fn a_returned_viewer_rendition_keeps_both_fade_textures() {
+		let ctx = egui::Context::default();
+		let mut library = MediaLibrary::default();
+		let square = |side: u32| Size::Exact {
+			width: side,
+			height: side,
+		};
+		let accept = |library: &mut MediaLibrary, index: usize, side: u32, lane: Lane| {
+			let source = library
+				.source(&format!(
+					"https://cdn.discordapp.com/attachments/1/{index}/photo.png"
+				))
+				.unwrap();
+			let (rendition, _) = library.want(&source, false, square(side), lane, Instant::now());
+			library
+				.slot(&source)
+				.record(rendition.motion, rendition.size, Attempt::Pending);
+			let image = ColorImage::filled([side as usize; 2], Color32::WHITE);
+			assert!(library.accept_still(&ctx, rendition.clone(), Some(image)));
+			rendition
+		};
+		let small = accept(&mut library, 0, 64, Lane::Inline);
+		let shared = accept(&mut library, 0, 128, Lane::Viewer);
+		let sharp = accept(&mut library, 0, 256, Lane::Inline);
+		for index in 1..=INLINE_STILLS - 2 {
+			accept(&mut library, index, 1, Lane::Inline);
+		}
+		while ctx.cumulative_pass_nr() < 2 {
+			ctx.run_ui(egui::RawInput::default(), |_| {})
+				.textures_delta
+				.clear();
+		}
+
+		let source = &sharp.source;
+		let arrived = library.find(&sharp).unwrap().arrived;
+		let (_, choice) = library.want(source, false, sharp.size, Lane::Inline, arrived);
+		let (fade, _) = choice.fade.expect("the sharper rendition fades in");
+		let sharp_texture = library.texture_id(&sharp);
+		let (base, _) = library.texture(
+			source,
+			choice.base.unwrap(),
+			&ctx,
+			false,
+			false,
+			Lane::Inline,
+		);
+		let (over, _) = library.texture(source, fade, &ctx, false, false, Lane::Inline);
+		assert_eq!(base.map(|t| t.id()), library.texture_id(&shared));
+		assert!(sharp_texture.is_some());
+		assert_eq!(over.map(|t| t.id()), sharp_texture);
+
+		library.end_frame();
+		assert!(
+			library.find(&small).is_none(),
+			"The still pool is rebalanced once painting is done"
+		);
+		assert!(library.find(&shared).is_some() && library.find(&sharp).is_some());
+	}
+
+	#[test]
 	#[ignore = "release retained-texture workload; no window, network or account"]
 	fn still_memory_workload() {
 		let ctx = egui::Context::default();
@@ -1276,7 +1633,7 @@ impl Avatars {
 			..Default::default()
 		};
 		!matches!(
-			self.paint_media(ui, &media, rect, native, demo, Surface::Tile),
+			self.paint_media(ui, &media, None, rect, native, demo, Surface::Tile),
 			Quality::Placeholder { .. }
 		)
 	}
@@ -1326,14 +1683,25 @@ impl Avatars {
 		demo: bool,
 		surface: Surface,
 	) -> Shown {
+		self.show_media_with(ui, media, None, max_size, demo, surface)
+	}
+
+	pub(crate) fn show_media_with(
+		&mut self,
+		ui: &mut egui::Ui,
+		media: &model::EmbedMedia,
+		motion: Option<&model::EmbedMedia>,
+		max_size: egui::Vec2,
+		demo: bool,
+		surface: Surface,
+	) -> Shown {
 		let viewer = surface == Surface::Viewer;
 		let bound = surface.point_limit();
 		let max_size = egui::vec2(
 			max_size.x.min(ui.available_width()).clamp(1.0, bound),
 			max_size.y.clamp(1.0, bound),
 		);
-		let native = (media.width > 0 && media.height > 0)
-			.then(|| [media.width.min(16384), media.height.min(16384)]);
+		let native = native_size(media);
 		let original = self
 			.media_dimensions(media)
 			.map_or(egui::vec2(320.0, 180.0), |[width, height]| {
@@ -1353,7 +1721,7 @@ impl Avatars {
 		};
 		let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
 		let quality = if ui.is_rect_visible(rect) {
-			self.paint_media(ui, media, rect, native, demo, surface)
+			self.paint_media(ui, media, motion, rect, native, demo, surface)
 		} else {
 			Quality::Placeholder { failed: false }
 		};
@@ -1367,10 +1735,12 @@ impl Avatars {
 		Shown { response, quality }
 	}
 
+	#[allow(clippy::too_many_arguments)]
 	fn paint_media(
 		&mut self,
 		ui: &mut egui::Ui,
 		media: &model::EmbedMedia,
+		motion: Option<&model::EmbedMedia>,
 		rect: egui::Rect,
 		native: Option<[u32; 2]>,
 		demo: bool,
@@ -1391,13 +1761,22 @@ impl Avatars {
 		let pass = ui.ctx().cumulative_pass_nr();
 		self.media.sweep(pass);
 		let ppp = ui.ctx().pixels_per_point();
-		let needed = match native {
-			Some([width, height]) => {
-				let (width, height) = (width as f32, height as f32);
-				let (x, y) = (rect.width() / width, rect.height() / height);
-				width.max(height) * if cover { x.max(y) } else { x.min(y) } * ppp
+		let size_for = |native: Option<[u32; 2]>, heic: bool| {
+			if viewer && (heic || native.is_none()) {
+				return Size::Longest(Edge::for_target(4096.0, None));
 			}
-			None => rect.size().max_elem() * ppp,
+			let needed = match native {
+				Some([width, height]) => {
+					let (width, height) = (width as f32, height as f32);
+					let (x, y) = (rect.width() / width, rect.height() / height);
+					width.max(height) * if cover { x.max(y) } else { x.min(y) } * ppp
+				}
+				None => rect.size().max_elem() * ppp,
+			};
+			Size::new(
+				Edge::for_target(needed, native.map(|[width, height]| width.max(height))),
+				native,
+			)
 		};
 		let heic = source
 			.as_str()
@@ -1407,15 +1786,7 @@ impl Avatars {
 			.is_some_and(|(_, ext)| {
 				ext.eq_ignore_ascii_case("heic") || ext.eq_ignore_ascii_case("heif")
 			});
-		let size = if viewer && (heic || native.is_none()) {
-			// Use the maximum existing rendition instead of treating a thumbnail as native size.
-			Size::Longest(Edge::for_target(4096.0, None))
-		} else {
-			Size::new(
-				Edge::for_target(needed, native.map(|[width, height]| width.max(height))),
-				native,
-			)
-		};
+		let size = size_for(native, heic);
 		let lane = surface.lane();
 		self.media.viewer_painted |= viewer;
 		let (want, choice) = self
@@ -1428,7 +1799,8 @@ impl Avatars {
 		} else {
 			choice
 		};
-		let playing = self.animate_gifs && ui.ctx().input(|input| input.focused);
+		let focused = ui.ctx().input(|input| input.focused);
+		let playing = self.animate_gifs && focused;
 		// A shown still waits for playback before asking for frames, so an unfocused window
 		// does not decode frames that would only be released again unplayed.
 		let deferred = want.motion == Motion::Animated && !playing && choice.base.is_some();
@@ -1448,6 +1820,43 @@ impl Avatars {
 					.record(want.motion, want.size, Attempt::Pending);
 			}
 		}
+		let wanted = !self.animate_gifs
+			&& !demo
+			&& focused
+			&& match surface {
+				Surface::Inline | Surface::Banner => ui.rect_contains_pointer(rect),
+				Surface::Viewer => true,
+				Surface::Tile => false,
+			};
+		let alt = wanted
+			.then(|| pick(motion.unwrap_or(media), true))
+			.flatten()
+			.filter(|(_, may_animate)| *may_animate)
+			.and_then(|(raw, _)| self.media.source(raw))
+			.map(|source| {
+				let native = motion.map_or(native, native_size);
+				self.media
+					.want(&source, true, size_for(native, false), lane, now)
+			})
+			.filter(|(rendition, _)| rendition.motion == Motion::Animated);
+		if let Some((rendition, alt_choice)) = &alt {
+			let key = rendition.key();
+			if !viewer {
+				self.touch_viewport_pending(&key);
+			}
+			if alt_choice.request && self.requests.len() < REQUESTS {
+				if viewer {
+					self.requests.push(key);
+				} else {
+					self.request_viewport_key(key);
+				}
+				self.media.slot(&rendition.source).record(
+					Motion::Animated,
+					rendition.size,
+					Attempt::Pending,
+				);
+			}
+		}
 		self.sync_pass(pass);
 		let paint_only = self.paint_only;
 		let mut next_delay: Option<Duration> = None;
@@ -1460,13 +1869,32 @@ impl Avatars {
 			}
 			tex
 		};
-		let base = choice.base.and_then(&mut texture);
-		let fade = choice
+		let mut base = choice.base.and_then(&mut texture);
+		let mut fade = choice
 			.fade
 			.and_then(|(index, progress)| Some((texture(index)?, progress)));
+		let mut quality = choice.quality;
+		if let Some((rendition, alt_choice)) = &alt {
+			let shown = alt_choice.base.and_then(|index| {
+				let (texture, delay) =
+					self.media
+						.texture(&rendition.source, index, ui.ctx(), true, paint_only, lane);
+				if let Some(delay) = delay {
+					next_delay = Some(next_delay.map_or(delay, |cur| cur.min(delay)));
+				}
+				texture
+			});
+			if (alt_choice.quality == Quality::Full || base.is_none())
+				&& let Some(shown) = shown
+			{
+				base = Some(shown);
+				fade = None;
+				quality = alt_choice.quality;
+			}
+		}
 		self.record_paint_only_delay(next_delay);
 		let loading = matches!(
-			choice.quality,
+			quality,
 			Quality::Upgrading | Quality::Placeholder { failed: false }
 		);
 		let dim = match fade {
@@ -1485,7 +1913,7 @@ impl Avatars {
 			)),
 			None if surface == Surface::Tile => None,
 			None => {
-				let failed = choice.quality == Quality::Placeholder { failed: true };
+				let failed = quality == Quality::Placeholder { failed: true };
 				match self.paint_stand_in(ui, media, rect, radius, cover, demo, failed) {
 					StandIn::ThumbHash => Some(rect),
 					StandIn::Label => None,
@@ -1513,7 +1941,7 @@ impl Avatars {
 			);
 			ui.ctx().request_repaint();
 		}
-		choice.quality
+		quality
 	}
 
 	#[allow(clippy::too_many_arguments)]

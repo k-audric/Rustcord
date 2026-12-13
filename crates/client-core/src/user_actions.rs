@@ -457,7 +457,7 @@ impl State {
 				.update_guild_nick(guild, *user, normalized.as_deref());
 		}
 	}
-	fn find_loaded_member(&self, guild: Id, user: Id) -> Option<&model::Member> {
+	pub(crate) fn find_loaded_member(&self, guild: Id, user: Id) -> Option<&model::Member> {
 		let list = self
 			.members
 			.as_ref()
@@ -485,7 +485,7 @@ impl State {
 			.find(|entry| entry.guild == guild && entry.participant.user == user)
 			.and_then(|entry| entry.member.as_ref())
 	}
-	fn find_cached_member(&self, guild: Id, user: Id) -> Option<&model::Member> {
+	pub(crate) fn find_cached_member(&self, guild: Id, user: Id) -> Option<&model::Member> {
 		for slot in [1usize, 0, 2] {
 			let view = &self.member_search[slot];
 			if view

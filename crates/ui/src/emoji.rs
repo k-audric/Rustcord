@@ -120,6 +120,46 @@ pub(crate) fn inline_format(ui: &egui::Ui, width: f32, height: f32) -> egui::Tex
 	}
 }
 
+pub(crate) fn name_spans(text: &str) -> Vec<(std::ops::Range<usize>, usize)> {
+	use unicode_segmentation::UnicodeSegmentation as _;
+	if text.is_ascii() {
+		return Vec::new();
+	}
+	text.grapheme_indices(true)
+		.filter_map(|(start, grapheme)| Some((start..start + grapheme.len(), lookup(grapheme)?)))
+		.collect()
+}
+
+fn is_slot(glyph: &egui::epaint::text::Glyph) -> bool {
+	glyph.chr == ' ' && glyph.line_height < glyph.font_height
+}
+
+pub(crate) fn paint_name_slots(
+	ui: &egui::Ui,
+	atlas: egui::load::SizedTexture,
+	galley: &egui::Galley,
+	pos: egui::Pos2,
+	text: &str,
+	spans: &[(std::ops::Range<usize>, usize)],
+	size: f32,
+) {
+	let mut spans = spans.iter();
+	for placed in &galley.rows {
+		for glyph in placed.glyphs.iter().filter(|glyph| is_slot(glyph)) {
+			let Some((range, cell)) = spans.next() else {
+				return;
+			};
+			let center = pos
+				+ placed.pos.to_vec2()
+				+ egui::vec2(glyph.pos.x + glyph.advance_width * 0.5, placed.size.y * 0.5);
+			image_cell(atlas, &text[range.clone()], *cell, size).paint_at(
+				ui,
+				egui::Rect::from_center_size(center, egui::Vec2::splat(size)),
+			);
+		}
+	}
+}
+
 pub(crate) fn lookup(text: &str) -> Option<usize> {
 	// Explicit text presentation must stay text. Do not partially match unknown sequences.
 	if text.is_ascii() || text.contains('\u{fe0e}') || text.len() > 128 {
@@ -316,5 +356,18 @@ mod tests {
 		for text in ["hello", "1", "©\u{fe0e}", "👩\u{200d}🦀", "<:custom:123>"] {
 			assert!(lookup(text).is_none(), "unexpected {text}");
 		}
+	}
+
+	#[test]
+	fn names_split_into_known_emoji_spans() {
+		let name = "🇮🇹 Mario ⭐";
+		let spans = name_spans(name);
+		let found: Vec<_> = spans
+			.iter()
+			.map(|(range, _)| &name[range.clone()])
+			.collect();
+		assert_eq!(found, ["🇮🇹", "⭐"]);
+		assert!(name_spans("Mario").is_empty());
+		assert!(name_spans("Mario 👩\u{200d}🦀").is_empty());
 	}
 }

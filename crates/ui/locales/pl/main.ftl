@@ -2238,7 +2238,7 @@ reading-chat-reading-settings-compact-message-spacing = Kompaktowe odstępy wiad
 # Context: chat_reading_settings
 reading-chat-reading-settings-tighter-gaps-between-message-groups = Mniejsze odstępy między grupami wiadomości mieszczą więcej wiadomości na ekranie.
 # Context: chat_reading_settings
-reading-chat-reading-settings-visible-chat-gifs-play-automatically = Widoczne GIF-y czatu odtwarzają się automatycznie.
+reading-chat-reading-settings-visible-chat-gifs-play-automatically = Widoczne GIF-y czatu odtwarzają się automatycznie. Po wyłączeniu GIF odtwarza się, gdy najedziesz na niego kursorem lub go otworzysz.
 # Context: layout_settings
 reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Szerokość listy kanałów i rozmów w szerokich oknach.
 # Context: layout_settings

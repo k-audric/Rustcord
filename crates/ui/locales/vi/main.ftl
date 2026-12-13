@@ -1632,6 +1632,7 @@ keybinds-custom-section-add-extra-shortcuts-for-any-action-each-key-or-mouse-but
 keybinds-custom-section-custom-bindings = Ràng buộc tùy chỉnh
 # Context: row
 keybinds-row-global = TOÀN CẦU
+keybinds-side-modifier-needs-global = Bật Kích hoạt tổ hợp phím chung để dùng phím này.
 # Context: row
 keybinds-row-reset = Đặt lại
 # Context: show_voice
@@ -2319,7 +2320,7 @@ reading-chat-reading-settings-compact-message-spacing = Tin nhắn nhỏ gọn
 # Context: chat_reading_settings
 reading-chat-reading-settings-tighter-gaps-between-message-groups = Hiển thị tên bên cạnh tin nhắn không có hình đại diện, với khoảng cách giữa tin nhắn và dải phân cách chặt chẽ hơn.
 # Context: chat_reading_settings
-reading-chat-reading-settings-visible-chat-gifs-play-automatically = GIF trò chuyện hiển thị tự động phát.
+reading-chat-reading-settings-visible-chat-gifs-play-automatically = GIF trò chuyện hiển thị tự động phát. Khi tắt, GIF sẽ phát khi bạn di chuột lên hoặc mở nó.
 # Context: layout_settings
 reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Chiều rộng danh sách kênh và cuộc hội thoại trong cửa sổ rộng.
 # Context: layout_settings

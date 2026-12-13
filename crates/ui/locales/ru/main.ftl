@@ -2239,7 +2239,7 @@ reading-chat-reading-settings-compact-message-spacing = Компактные и�
 # Context: chat_reading_settings
 reading-chat-reading-settings-tighter-gaps-between-message-groups = Меньшие промежутки между группами сообщений помещают больше сообщений на экран.
 # Context: chat_reading_settings
-reading-chat-reading-settings-visible-chat-gifs-play-automatically = Видимые GIF-файлы чата воспроизводятся автоматически.
+reading-chat-reading-settings-visible-chat-gifs-play-automatically = Видимые GIF-файлы чата воспроизводятся автоматически. Если выключено, GIF воспроизводится при наведении курсора или при открытии.
 # Context: layout_settings
 reading-layout-settings-channel-and-conversation-list-width-in-wide-windows = Ширина списка каналов и разговоров в широких окнах.
 # Context: layout_settings

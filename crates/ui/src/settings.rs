@@ -275,6 +275,11 @@ impl MessagingUi {
 	pub fn close_settings(&mut self) {
 		self.settings.open = false;
 	}
+	pub(super) fn end_unseen_keybind_capture(&mut self) {
+		if !(self.settings.open && matches!(self.settings.page, Page::Keybinds | Page::Voice)) {
+			self.keybind_capture = None;
+		}
+	}
 	/// Draws the settings modal over the sign-in screen while it is open.
 	pub fn show_sign_in_settings(&mut self, ctx: &egui::Context, state: &mut State) {
 		if !self.settings.open {
@@ -2217,6 +2222,32 @@ mod keybind_tests {
 				assert!(view.settings.page == Page::Keybinds);
 				assert!(view.settings.query.is_empty());
 			}
+		}
+	}
+
+	#[test]
+	fn a_recording_ends_once_no_page_shows_its_recorder() {
+		let ctx = egui::Context::default();
+		let mut view = MessagingUi::default();
+		let mut state = State::default();
+		let target = crate::keybinds::CaptureTarget::Custom(0);
+		for (case, (open, page, kept)) in [
+			(true, Page::Keybinds, true),
+			(true, Page::Voice, true),
+			(true, Page::General, false),
+			(false, Page::Keybinds, false),
+		]
+		.into_iter()
+		.enumerate()
+		{
+			view.settings.open = open;
+			view.settings.page = page;
+			view.keybind_capture = Some(target);
+			let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+				view.show(ui, &mut state);
+			});
+			output.textures_delta.clear();
+			assert_eq!(view.keybind_capture.is_some(), kept, "case {case}");
 		}
 	}
 }

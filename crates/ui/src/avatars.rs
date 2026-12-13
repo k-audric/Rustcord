@@ -365,9 +365,7 @@ impl Avatars {
 		self.effect_decoding.remove(&key);
 		self.viewport_pending.remove(&key);
 		if key.starts_with("media:") {
-			if self.animate_gifs
-				&& let Some(rendition) = media::Rendition::parse(&key)
-			{
+			if let Some(rendition) = media::Rendition::parse(&key) {
 				self.media.accept_frames(rendition, frames);
 			}
 			return;
@@ -452,6 +450,11 @@ impl Avatars {
 	}
 	/// Whether the worker should decode animation frames for `key` on this request.
 	pub fn wants_animation(&self, key: &str) -> bool {
+		if key.starts_with("media:")
+			&& let Some(rendition) = media::Rendition::parse(key)
+		{
+			return self.animate_gifs || rendition.motion == media::Motion::Animated;
+		}
 		self.animate_gifs && (!is_hover_animated_key(key) || self.wanted.contains(key))
 	}
 	/// Marks a hover-only animated key as deferred (still-only) without marking it non-animated.
@@ -640,7 +643,6 @@ impl Avatars {
 	}
 	pub(crate) fn has_active_animations(&self) -> bool {
 		self.paint_only
-			&& self.animate_gifs
 			&& (!self.active_animations.is_empty() || self.media.has_active_animations())
 	}
 	pub(crate) fn paint_only_animations(
@@ -2157,49 +2159,45 @@ impl Avatars {
 		demo: bool,
 	) -> egui::Response {
 		let poster = embed.image.as_ref().or(embed.thumbnail.as_ref());
-		let video = self
-			.animate_gifs
-			.then_some(embed.video.as_ref())
-			.flatten()
-			.and_then(|video| {
-				let url = video
-					.url
+		let video = embed.video.as_ref().and_then(|video| {
+			let url = video
+				.url
+				.as_deref()
+				.filter(|url| media::is_motion_video(url))
+				.or(video
+					.proxy_url
 					.as_deref()
-					.filter(|url| media::is_motion_video(url))
-					.or(video
-						.proxy_url
-						.as_deref()
-						.filter(|url| media::is_motion_video(url)))
-					.filter(|url| self.media.playable(url))?;
-				Some(model::EmbedMedia {
-					url: Some(url.to_owned()),
-					proxy_url: video
-						.proxy_url
-						.clone()
-						.filter(|proxy| media::is_motion_video(proxy)),
-					width: if video.width > 0 {
-						video.width
-					} else {
-						poster.map(|poster| poster.width).unwrap_or(0)
-					},
-					height: if video.height > 0 {
-						video.height
-					} else {
-						poster.map(|poster| poster.height).unwrap_or(0)
-					},
-					placeholder: if video.placeholder.is_empty() {
-						poster
-							.map(|poster| poster.placeholder.clone())
-							.unwrap_or_default()
-					} else {
-						video.placeholder.clone()
-					},
-				})
-			});
+					.filter(|url| media::is_motion_video(url)))
+				.filter(|url| self.media.playable(url))?;
+			Some(model::EmbedMedia {
+				url: Some(url.to_owned()),
+				proxy_url: video
+					.proxy_url
+					.clone()
+					.filter(|proxy| media::is_motion_video(proxy)),
+				width: if video.width > 0 {
+					video.width
+				} else {
+					poster.map(|poster| poster.width).unwrap_or(0)
+				},
+				height: if video.height > 0 {
+					video.height
+				} else {
+					poster.map(|poster| poster.height).unwrap_or(0)
+				},
+				placeholder: if video.placeholder.is_empty() {
+					poster
+						.map(|poster| poster.placeholder.clone())
+						.unwrap_or_default()
+				} else {
+					video.placeholder.clone()
+				},
+			})
+		});
 		// A favorite's saved Discord attachment link lacks the expiring signature and is
 		// refused; the embed's own media is the same GIF, freshly signed, and plays as is.
 		let original = gif
-			.filter(|gif| self.animate_gifs && !model::valid_discord_media_url(&gif.url))
+			.filter(|gif| !model::valid_discord_media_url(&gif.url))
 			.and_then(|gif| {
 				let play_url = [Some(gif.url.as_str()), Some(gif.preview.as_str())]
 					.into_iter()
@@ -2219,15 +2217,21 @@ impl Avatars {
 						.unwrap_or_default(),
 				})
 			});
-		let media = video
+		let moving = video.as_ref().or(original.as_ref());
+		let still = embed
+			.image
 			.as_ref()
-			.or(original.as_ref())
-			.or(embed.image.as_ref())
 			.or(embed.thumbnail.as_ref())
 			.or(embed.video.as_ref());
-		self.show_media(
+		let (media, motion) = if self.animate_gifs {
+			(moving.or(still), None)
+		} else {
+			(still.or(moving), moving)
+		};
+		self.show_media_with(
 			ui,
 			media.unwrap_or(&model::EmbedMedia::default()),
+			motion,
 			size,
 			demo,
 			Surface::Inline,
@@ -2729,6 +2733,7 @@ mod tests {
 					ui.add_space(100.0);
 					crate::markdown::Formatted::parse(text).show_with_images(
 						ui,
+						&mut None,
 						&mut None,
 						&[],
 						None,
@@ -3234,7 +3239,10 @@ mod tests {
 			);
 			assert_eq!(
 				media_requests(&media, false, Surface::Viewer),
-				[format!("media:vs:128x64:{proxy}")]
+				[
+					format!("media:vs:128x64:{proxy}"),
+					format!("media:va:128x64:{original}")
+				]
 			);
 			// A non-provider original never overrides the service proxy.
 			media.url = Some("https://example.test/clip.gif".into());
@@ -3484,6 +3492,69 @@ mod tests {
 		assert_eq!(images.take_requests(), vec![key.clone()]);
 		deliver(&mut images, &key);
 		assert!(images.media.animation(&rendition).is_some());
+
+		images.set_animation(false);
+		let gif = model::EmbedMedia {
+			url: Some("https://cdn.discordapp.com/attachments/1/3/b.gif?hm=signed".into()),
+			proxy_url: Some("https://media.discordapp.net/attachments/1/3/b.gif?hm=signed".into()),
+			width: 64,
+			height: 32,
+			..Default::default()
+		};
+		let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+		let hover = |images: &mut Avatars, at: Option<egui::Pos2>, focused: bool| {
+			ctx.run_ui(
+				egui::RawInput {
+					focused,
+					events: at.map(egui::Event::PointerMoved).into_iter().collect(),
+					..Default::default()
+				},
+				|ui| {
+					images.begin_pass(ui.ctx().cumulative_pass_nr(), true);
+					rect.set(
+						images
+							.show_media(ui, &gif, egui::vec2(64.0, 32.0), false, Surface::Inline)
+							.response
+							.rect,
+					);
+				},
+			)
+			.drop_without_applying_deltas();
+		};
+		let away = Some(egui::pos2(500.0, 500.0));
+		hover(&mut images, away, true);
+		let still = images.take_requests().pop().unwrap();
+		assert!(still.starts_with("media:is:") && still.contains("media.discordapp.net"));
+		assert!(!images.wants_animation(&still));
+		images.accept(
+			&ctx,
+			still.clone(),
+			Some(ColorImage::filled([2, 1], egui::Color32::GREEN)),
+		);
+		hover(&mut images, Some(rect.get().center()), false);
+		assert!(
+			images.take_requests().is_empty(),
+			"An unfocused window does not play on hover"
+		);
+		hover(&mut images, Some(rect.get().center()), true);
+		let moving = images.take_requests().pop().unwrap();
+		assert!(moving.starts_with("media:ia:") && moving.contains("cdn.discordapp.com"));
+		assert!(images.wants_animation(&moving));
+		deliver(&mut images, &moving);
+		let moving_rendition = media::Rendition::parse(&moving).unwrap();
+		assert!(images.media.animation(&moving_rendition).is_some());
+		for _ in 0..2 {
+			hover(&mut images, Some(rect.get().center()), true);
+		}
+		assert!(images.has_active_animations(), "The hovered GIF plays");
+		for _ in 0..3 {
+			hover(&mut images, away, true);
+			assert!(images.take_requests().is_empty());
+		}
+		assert!(!images.has_active_animations());
+		images.release_idle(Instant::now() + IDLE_FRAMES);
+		assert!(images.media.animation(&moving_rendition).is_none());
+		assert!(images.texture_id(&still).is_some());
 	}
 
 	#[test]
@@ -3767,6 +3838,30 @@ mod tests {
 		assert_eq!(fallback, [format!("media:is:64x32:{poster}")]);
 		// The rejected clip is never requested again.
 		assert!(!frame(&mut images).iter().any(|key| key.ends_with(".mp4")));
+
+		let mut images = Avatars::default();
+		images.set_animation(false);
+		let at = |images: &mut Avatars, pointer: egui::Pos2| {
+			ctx.run_ui(
+				egui::RawInput {
+					events: vec![egui::Event::PointerMoved(pointer)],
+					..Default::default()
+				},
+				|ui| {
+					images.show_gif_embed(ui, &embed, None, egui::vec2(320.0, 320.0), false);
+				},
+			)
+			.drop_without_applying_deltas();
+			images.take_requests()
+		};
+		assert_eq!(
+			at(&mut images, egui::pos2(900.0, 900.0)),
+			[format!("media:is:64x32:{poster}")]
+		);
+		assert_eq!(
+			at(&mut images, egui::pos2(20.0, 20.0)),
+			["media:ia:64x32:https://static.klipy.com/clip.mp4".to_owned()]
+		);
 	}
 
 	#[test]

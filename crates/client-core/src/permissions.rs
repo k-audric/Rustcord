@@ -454,6 +454,24 @@ impl State {
 	) -> (Option<&p::Role>, Option<&p::Role>) {
 		self.display_roles(guild, &member.roles)
 	}
+	pub fn member_role_colors(&self, guild: Id, user: Id) -> Option<model::server_roles::Colors> {
+		let roles = self
+			.user
+			.as_ref()
+			.filter(|own| own.id == user)
+			.and_then(|_| self.permissions.guilds.get(&guild)?.member.as_ref())
+			.map(|own| own.roles.as_slice())
+			.or_else(|| {
+				self.find_loaded_member(guild, user)
+					.map(|m| m.roles.as_slice())
+			})
+			.or_else(|| {
+				self.find_cached_member(guild, user)
+					.map(|m| m.roles.as_slice())
+			})
+			.or_else(|| self.admin_member(guild, user).map(|m| m.roles.as_slice()))?;
+		self.display_roles(guild, roles).1.map(p::Role::colors)
+	}
 	/// Known roles for a server, in the order the gateway delivered them.
 	pub fn guild_roles(&self, guild: Id) -> Option<&[p::Role]> {
 		self.permissions

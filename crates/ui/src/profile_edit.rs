@@ -1547,6 +1547,7 @@ fn preview(
 								crate::markdown::Formatted::parse(&draft.bio).show_with_images(
 									ui,
 									opening,
+									&mut None,
 									&[],
 									None,
 									&mut mentions,
