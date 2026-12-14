@@ -48,12 +48,6 @@ pub(crate) fn trim_extended_input(invocation: &mut Invocation, limit: usize) -> 
 
 #[derive(Clone)]
 pub enum InstallSource {
-	#[cfg_attr(not(test), allow(dead_code))]
-	Bundled {
-		bytes: &'static [u8],
-		sha256: String,
-		manifest: Manifest,
-	},
 	Catalog(CatalogEntry),
 	Local {
 		path: PathBuf,
@@ -109,27 +103,6 @@ pub enum Job {
 }
 
 #[derive(Clone)]
-pub struct Starter {
-	pub source: InstallSource,
-	pub theme: Option<Theme>,
-	pub description: &'static str,
-	pub download_bytes: u64,
-}
-
-pub(crate) fn starters() -> Result<Vec<Starter>, String> {
-	Ok(Vec::new())
-}
-
-/// Offline debug smoke check confirming no starter packages are bundled.
-#[cfg(feature = "demo")]
-pub fn demo_check_examples() -> Result<bool, String> {
-	if !starters()?.is_empty() {
-		return Err("Expected no bundled starter packages".into());
-	}
-	Ok(true)
-}
-
-#[derive(Clone)]
 pub struct InstalledExtension {
 	pub background_image: Option<Arc<eframe::egui::ColorImage>>,
 	pub cover_image: Option<Arc<eframe::egui::ColorImage>>,
@@ -170,7 +143,6 @@ pub enum Event {
 	Loaded {
 		catalog: Option<Catalog>,
 		installed: Vec<InstalledExtension>,
-		starters: Vec<Starter>,
 	},
 	Catalog(Catalog),
 	Preview {
@@ -557,25 +529,11 @@ fn run(root: &Path, job: Job, gate: &Gate) -> Result<Event, String> {
 			if directory.with_extension("disabled").exists() {
 				return Err("Theme cleanup is pending".into());
 			}
-			let (package, local_theme) = if directory.exists() {
-				let stored = read_stored(&directory.join("package.json"))?;
-				(stored.package, stored.local_theme)
-			} else {
-				let starter = starters()?
-					.into_iter()
-					.find(|starter| {
-						matches!(&starter.source, InstallSource::Bundled { manifest, .. }
-						if manifest.id == id && manifest.kind == ExtensionKind::Theme)
-					})
-					.ok_or("Theme is not available locally")?;
-				let InstallSource::Bundled { bytes, .. } = starter.source else {
-					return Err("Theme is not bundled".into());
-				};
-				(
-					extensions::parse_package(bytes).map_err(|error| error.to_string())?,
-					false,
-				)
-			};
+			if !directory.exists() {
+				return Err("Theme is not available locally".into());
+			}
+			let stored = read_stored(&directory.join("package.json"))?;
+			let (package, local_theme) = (stored.package, stored.local_theme);
 			if package.manifest.id != id || package.manifest.kind != ExtensionKind::Theme {
 				return Err("Theme does not match the requested package".into());
 			}
@@ -643,7 +601,6 @@ fn run(root: &Path, job: Job, gate: &Gate) -> Result<Event, String> {
 			let _ = remove_file(&root.join("catalog.json"));
 			Ok(Event::Loaded {
 				catalog: None,
-				starters: starters()?,
 				installed: load(root, account.as_deref(), gate)?,
 			})
 		}
@@ -790,11 +747,6 @@ fn enable(
 	gate: &Gate,
 ) -> Result<InstalledExtension, String> {
 	let (bytes, manifest, sha256, reviewed) = match source {
-		InstallSource::Bundled {
-			bytes,
-			manifest,
-			sha256,
-		} => (bytes.to_vec(), manifest, sha256, true),
 		InstallSource::Catalog(entry) => {
 			let bytes = download(
 				&entry.release_url,
@@ -813,6 +765,22 @@ fn enable(
 			manifest,
 		} => (read_bounded(&path, MAX_PACKAGE)?, manifest, sha256, false),
 	};
+	enable_bytes(
+		root, bytes, manifest, sha256, reviewed, grants, account, gate,
+	)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enable_bytes(
+	root: &Path,
+	bytes: Vec<u8>,
+	manifest: Manifest,
+	sha256: String,
+	reviewed: bool,
+	grants: Vec<Capability>,
+	account: Option<&str>,
+	gate: &Gate,
+) -> Result<InstalledExtension, String> {
 	if !digest(&bytes).eq_ignore_ascii_case(&sha256) {
 		return Err("Extension package checksum changed; inspect the release again".into());
 	}
@@ -1892,10 +1860,9 @@ mod tests {
 	}
 
 	#[test]
-	fn bundled_themes_open_without_installing_and_preserve_preview_intent() {
+	fn edit_theme_rejects_missing_or_corrupt_installed_packages() {
 		let profile = Profile::new();
 		let root = profile.0.join("extensions");
-		assert!(starters().unwrap().is_empty());
 		assert!(
 			run(
 				&root,
@@ -1922,7 +1889,6 @@ mod tests {
 				&gate()
 			)
 			.is_err(),
-			"do not hide a corrupt installed package behind a fallback"
 		);
 	}
 
@@ -2169,25 +2135,45 @@ mod tests {
 	#[test]
 	fn reviewed_theme_updates_preserve_selection_and_reject_local_collisions() {
 		let profile = Profile::new();
-		let first_pkg = theme("bundled-first");
-		let first_bytes: &'static [u8] =
-			Box::leak(serde_json::to_vec(&first_pkg).unwrap().into_boxed_slice());
-		let first_bundled = InstallSource::Bundled {
-			bytes: first_bytes,
-			sha256: digest(first_bytes),
-			manifest: first_pkg.manifest.clone(),
-		};
-		let second_pkg = theme("bundled-second");
-		let second_bytes: &'static [u8] =
-			Box::leak(serde_json::to_vec(&second_pkg).unwrap().into_boxed_slice());
-		let second_bundled = InstallSource::Bundled {
-			bytes: second_bytes,
-			sha256: digest(second_bytes),
-			manifest: second_pkg.manifest,
-		};
-		let first = enable(&profile.0, first_bundled.clone(), Vec::new(), None, &gate()).unwrap();
-		let second = enable(&profile.0, second_bundled, Vec::new(), None, &gate()).unwrap();
-		let updated = enable(&profile.0, first_bundled.clone(), Vec::new(), None, &gate()).unwrap();
+		let first_pkg = theme("reviewed-first");
+		let first_bytes = serde_json::to_vec(&first_pkg).unwrap();
+		let first_sha = digest(&first_bytes);
+		let second_pkg = theme("reviewed-second");
+		let second_bytes = serde_json::to_vec(&second_pkg).unwrap();
+		let second_sha = digest(&second_bytes);
+		let first = enable_bytes(
+			&profile.0,
+			first_bytes.clone(),
+			first_pkg.manifest.clone(),
+			first_sha.clone(),
+			true,
+			Vec::new(),
+			None,
+			&gate(),
+		)
+		.unwrap();
+		let second = enable_bytes(
+			&profile.0,
+			second_bytes,
+			second_pkg.manifest,
+			second_sha,
+			true,
+			Vec::new(),
+			None,
+			&gate(),
+		)
+		.unwrap();
+		let updated = enable_bytes(
+			&profile.0,
+			first_bytes.clone(),
+			first_pkg.manifest.clone(),
+			first_sha.clone(),
+			true,
+			Vec::new(),
+			None,
+			&gate(),
+		)
+		.unwrap();
 		assert!(!updated.active_theme);
 		assert_eq!(
 			load(&profile.0, None, &gate())
@@ -2200,7 +2186,17 @@ mod tests {
 			second.manifest.id
 		);
 		run(&profile.0, Job::SelectTheme { id: None }, &gate()).unwrap();
-		enable(&profile.0, first_bundled.clone(), Vec::new(), None, &gate()).unwrap();
+		enable_bytes(
+			&profile.0,
+			first_bytes.clone(),
+			first_pkg.manifest.clone(),
+			first_sha.clone(),
+			true,
+			Vec::new(),
+			None,
+			&gate(),
+		)
+		.unwrap();
 		assert!(
 			load(&profile.0, None, &gate())
 				.unwrap()
@@ -2209,7 +2205,19 @@ mod tests {
 		);
 		let local = source(&profile, &theme(&first.manifest.id));
 		enable(&profile.0, local, Vec::new(), None, &gate()).unwrap();
-		assert!(enable(&profile.0, first_bundled, Vec::new(), None, &gate()).is_err());
+		assert!(
+			enable_bytes(
+				&profile.0,
+				first_bytes,
+				first_pkg.manifest,
+				first_sha,
+				true,
+				Vec::new(),
+				None,
+				&gate(),
+			)
+			.is_err()
+		);
 	}
 
 	#[test]

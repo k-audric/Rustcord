@@ -1051,56 +1051,16 @@ mod tests {
 	use client_core::auth::SessionSecret;
 	use client_core::channel_actions::CreateKind;
 	use std::sync::Arc;
-	use tokio::{
-		io::{AsyncReadExt, AsyncWriteExt},
-		net::TcpListener,
-	};
+	use tokio::net::TcpListener;
 	fn source() -> Value {
 		json!({"id":"3","guild_id":"2","name":"private","type":0,"parent_id":"4","topic":"Keep topic","nsfw":true,"rate_limit_per_user":30,"flags":0,"permission_overwrites":[{"id":"2","type":0,"allow":"0","deny":"1024"},{"id":"8","type":1,"allow":"1024","deny":"0"}]})
 	}
 	async fn reply(listener: &TcpListener, path: &str, status: u16, body: Value) -> Value {
-		let (mut socket, _) = listener.accept().await.unwrap();
-		let mut bytes = Vec::new();
-		let payload;
-		loop {
-			let mut chunk = [0; 2048];
-			let n = socket.read(&mut chunk).await.unwrap();
-			assert!(n > 0);
-			bytes.extend_from_slice(&chunk[..n]);
-			assert!(bytes.len() < 64 * 1024);
-			if let Some(end) = bytes.windows(4).position(|b| b == b"\r\n\r\n") {
-				let headers = std::str::from_utf8(&bytes[..end]).unwrap();
-				let length: usize = headers
-					.lines()
-					.find_map(|line| {
-						line.to_ascii_lowercase()
-							.strip_prefix("content-length: ")
-							.map(str::to_owned)
-					})
-					.map_or(0, |s| s.parse().unwrap());
-				if bytes.len() < end + 4 + length {
-					continue;
-				}
-				assert!(headers.starts_with(path), "{headers}");
-				payload = if length == 0 {
-					Value::Null
-				} else {
-					serde_json::from_slice(&bytes[end + 4..]).unwrap()
-				};
-				break;
-			}
-		}
-		let body = body.to_string();
-		socket
-			.write_all(
-				format!(
-					"HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-					body.len()
-				)
-				.as_bytes(),
-			)
-			.await
-			.unwrap();
+		let (mut socket, req) = crate::test_http::accept(listener).await;
+		assert!(req.headers.starts_with(path), "{}", req.headers);
+		let payload = req.optional_json().unwrap_or(Value::Null);
+		let status = format!("{status} Test");
+		crate::test_http::reply(&mut socket, &status, "", &body.to_string()).await;
 		payload
 	}
 	#[test]

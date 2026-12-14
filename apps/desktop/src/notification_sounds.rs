@@ -178,7 +178,6 @@ fn samples(sound: Sound, rate: u32, current: &impl Fn() -> bool) -> Result<Vec<[
 		return Err(());
 	}
 	let frames = pcm.len() / 2;
-	// ponytail: linear rate conversion; use a band-limited resampler if quality measurements require it.
 	Ok((0..(frames * rate as usize).div_ceil(source_rate as usize))
 		.map(|frame| {
 			let position = frame as f64 * f64::from(source_rate) / f64::from(rate);

@@ -94,7 +94,7 @@ fn main() {
 			);
 		}
 	}
-	ui::debug_pr565(
+	ui::debug_profile_board_check(
 		test_support::demo_state(),
 		test_support::message(1, model::Id(20)).author,
 	);

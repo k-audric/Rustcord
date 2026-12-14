@@ -340,17 +340,6 @@ impl MessagingUi {
 		}
 	}
 
-	pub fn extension_settings_page(&self) -> Option<extensions::ExtensionKind> {
-		if !self.settings.open {
-			return None;
-		}
-		match self.settings.page {
-			Page::Themes => Some(extensions::ExtensionKind::Theme),
-			Page::Extensions => Some(extensions::ExtensionKind::Plugin),
-			_ => None,
-		}
-	}
-
 	pub fn voice_settings_open(&self) -> bool {
 		self.settings.open && self.settings.page == Page::Voice
 	}
@@ -1900,6 +1889,78 @@ pub(crate) fn cosmetic_switches(
 	cosmetics.hide_clan_tags = !clan_tags;
 }
 
+#[allow(clippy::too_many_arguments)]
+fn radio_preview_card(
+	ui: &mut egui::Ui,
+	colors: &design::Palette,
+	width: f32,
+	label: &str,
+	selected: bool,
+	enabled: bool,
+	hot_salt: &'static str,
+	paint_preview: impl FnOnce(&egui::Painter, egui::Rect),
+) -> bool {
+	let (rect, response) = ui.allocate_exact_size(
+		egui::vec2(width, 76.0),
+		if enabled {
+			egui::Sense::click()
+		} else {
+			egui::Sense::hover()
+		},
+	);
+	response.widget_info(|| {
+		egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, selected, label)
+	});
+	let hot = enabled && (response.hovered() || response.has_focus());
+	let hover_t = ui.ctx().animate_bool_with_time(
+		response.id.with(hot_salt),
+		hot && !selected,
+		if hot { 0.0 } else { ui.style().animation_time },
+	);
+	let hairline = design::hairline(ui);
+	let painter = ui.painter();
+	painter.rect(
+		rect,
+		10,
+		colors.raised.lerp_to_gamma(colors.hover, hover_t),
+		if selected {
+			egui::Stroke::new(1.5, colors.accent)
+		} else {
+			hairline
+		},
+		egui::StrokeKind::Inside,
+	);
+	paint_preview(painter, rect);
+	let radio = egui::pos2(rect.right() - 20.0, rect.top() + 20.0);
+	painter.circle_stroke(
+		radio,
+		8.0,
+		egui::Stroke::new(
+			2.0,
+			if selected {
+				colors.accent
+			} else {
+				colors.muted
+			},
+		),
+	);
+	if selected {
+		painter.circle_filled(radio, 4.5, colors.accent);
+	}
+	painter.text(
+		egui::pos2(rect.left() + 12.0, rect.bottom() - 14.0),
+		egui::Align2::LEFT_CENTER,
+		label,
+		egui::FontId::new(14.0, design::medium_family(ui.ctx())),
+		if selected {
+			colors.text_strong
+		} else {
+			colors.text
+		},
+	);
+	response.clicked() && enabled
+}
+
 pub(crate) fn theme_preference_cards(ui: &mut egui::Ui) {
 	let colors = design::palette(ui);
 	let current = ui.ctx().options(|options| options.theme_preference);
@@ -1928,34 +1989,6 @@ pub(crate) fn theme_preference_cards(ui: &mut egui::Ui) {
 		] {
 			let label = crate::i18n::translate_if_key(label);
 			let selected = current == preference;
-			let (rect, response) =
-				ui.allocate_exact_size(egui::vec2(width, 76.0), egui::Sense::click());
-			response.widget_info(|| {
-				egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, &label)
-			});
-			let hot = response.hovered() || response.has_focus();
-			let hover_t = ui.ctx().animate_bool_with_time(
-				response.id.with("mode-hot"),
-				hot && !selected,
-				if hot { 0.0 } else { ui.style().animation_time },
-			);
-			let hairline = design::hairline(ui);
-			let painter = ui.painter();
-			painter.rect(
-				rect,
-				10,
-				colors.raised.lerp_to_gamma(colors.hover, hover_t),
-				if selected {
-					egui::Stroke::new(1.5, colors.accent)
-				} else {
-					hairline
-				},
-				egui::StrokeKind::Inside,
-			);
-			let swatch = egui::Rect::from_min_size(
-				rect.min + egui::vec2(12.0, 12.0),
-				egui::vec2(52.0, 34.0),
-			);
 			let variant = design::variant();
 			let (left, right) = match preference {
 				egui::ThemePreference::Dark => {
@@ -1971,51 +2004,38 @@ pub(crate) fn theme_preference_cards(ui: &mut egui::Ui) {
 					design::control_colors(false, variant).chat,
 				),
 			};
-			painter.rect_filled(swatch, 6, right);
-			painter.rect_filled(
-				swatch.with_max_x(swatch.left() + swatch.width() * 0.42),
-				egui::CornerRadius {
-					nw: 6,
-					sw: 6,
-					ne: 0,
-					se: 0,
-				},
-				left,
-			);
-			painter.rect_stroke(
-				swatch,
-				6,
-				egui::Stroke::new(1.0, colors.border),
-				egui::StrokeKind::Inside,
-			);
-			let radio = egui::pos2(rect.right() - 20.0, rect.top() + 20.0);
-			painter.circle_stroke(
-				radio,
-				8.0,
-				egui::Stroke::new(
-					2.0,
-					if selected {
-						colors.accent
-					} else {
-						colors.muted
-					},
-				),
-			);
-			if selected {
-				painter.circle_filled(radio, 4.5, colors.accent);
-			}
-			painter.text(
-				egui::pos2(rect.left() + 12.0, rect.bottom() - 14.0),
-				egui::Align2::LEFT_CENTER,
+			if radio_preview_card(
+				ui,
+				&colors,
+				width,
 				&label,
-				egui::FontId::new(14.0, design::medium_family(ui.ctx())),
-				if selected {
-					colors.text_strong
-				} else {
-					colors.text
+				selected,
+				true,
+				"mode-hot",
+				|painter, rect| {
+					let swatch = egui::Rect::from_min_size(
+						rect.min + egui::vec2(12.0, 12.0),
+						egui::vec2(52.0, 34.0),
+					);
+					painter.rect_filled(swatch, 6, right);
+					painter.rect_filled(
+						swatch.with_max_x(swatch.left() + swatch.width() * 0.42),
+						egui::CornerRadius {
+							nw: 6,
+							sw: 6,
+							ne: 0,
+							se: 0,
+						},
+						left,
+					);
+					painter.rect_stroke(
+						swatch,
+						6,
+						egui::Stroke::new(1.0, colors.border),
+						egui::StrokeKind::Inside,
+					);
 				},
-			);
-			if response.clicked() {
+			) {
 				chosen = Some(preference);
 			}
 		}
@@ -2051,136 +2071,84 @@ fn window_controls_cards(ui: &mut egui::Ui, windows_right: &mut bool) {
 			] {
 				let label = crate::i18n::translate_if_key(label_key);
 				let selected = current == is_windows;
-				let (rect, response) = ui.allocate_exact_size(
-					egui::vec2(width, 76.0),
-					if enabled {
-						egui::Sense::click()
-					} else {
-						egui::Sense::hover()
-					},
-				);
-				response.widget_info(|| {
-					egui::WidgetInfo::selected(
-						egui::Role::RadioButton,
-						ui.is_enabled(),
-						selected,
-						&label,
-					)
-				});
-				let hot = ui.is_enabled() && (response.hovered() || response.has_focus());
-				let hover_t = ui.ctx().animate_bool_with_time(
-					response.id.with("win-controls-hot"),
-					hot && !selected,
-					if hot { 0.0 } else { ui.style().animation_time },
-				);
-				let hairline = design::hairline(ui);
-				let painter = ui.painter();
-				painter.rect(
-					rect,
-					10,
-					colors.raised.lerp_to_gamma(colors.hover, hover_t),
-					if selected {
-						egui::Stroke::new(1.5, colors.accent)
-					} else {
-						hairline
-					},
-					egui::StrokeKind::Inside,
-				);
-				let preview = egui::Rect::from_min_size(
-					rect.min + egui::vec2(12.0, 12.0),
-					egui::vec2(64.0, 34.0),
-				);
-				painter.rect_filled(preview, 6, colors.canvas);
-				painter.rect_filled(
-					preview.with_max_y(preview.top() + 12.0),
-					egui::CornerRadius {
-						nw: 6,
-						ne: 6,
-						sw: 0,
-						se: 0,
-					},
-					colors.sidebar,
-				);
-				painter.rect_stroke(
-					preview,
-					6,
-					egui::Stroke::new(1.0, colors.border),
-					egui::StrokeKind::Inside,
-				);
-				let bar_y = preview.top() + 6.0;
-				if !is_windows {
-					for (i, dot_color) in [
-						egui::Color32::from_rgb(0xff, 0x5f, 0x57),
-						egui::Color32::from_rgb(0xfe, 0xbc, 0x2e),
-						egui::Color32::from_rgb(0x28, 0xc8, 0x40),
-					]
-					.into_iter()
-					.enumerate()
-					{
-						painter.circle_filled(
-							egui::pos2(preview.left() + 8.0 + i as f32 * 6.0, bar_y),
-							2.0,
-							dot_color,
-						);
-					}
-				} else {
-					let icon_stroke = egui::Stroke::new(1.0, colors.muted);
-					let min_c = egui::pos2(preview.right() - 21.0, bar_y);
-					painter.line_segment(
-						[min_c - egui::vec2(2.0, 0.0), min_c + egui::vec2(2.0, 0.0)],
-						icon_stroke,
-					);
-					let max_c = egui::pos2(preview.right() - 14.0, bar_y);
-					painter.rect_stroke(
-						egui::Rect::from_center_size(max_c, egui::Vec2::splat(4.0)),
-						0,
-						icon_stroke,
-						egui::StrokeKind::Inside,
-					);
-					let close_c = egui::pos2(preview.right() - 7.0, bar_y);
-					painter.line_segment(
-						[
-							close_c - egui::vec2(2.0, 2.0),
-							close_c + egui::vec2(2.0, 2.0),
-						],
-						icon_stroke,
-					);
-					painter.line_segment(
-						[
-							close_c + egui::vec2(-2.0, 2.0),
-							close_c + egui::vec2(2.0, -2.0),
-						],
-						icon_stroke,
-					);
-				}
-				let radio = egui::pos2(rect.right() - 20.0, rect.top() + 20.0);
-				painter.circle_stroke(
-					radio,
-					8.0,
-					egui::Stroke::new(
-						2.0,
-						if selected {
-							colors.accent
-						} else {
-							colors.muted
-						},
-					),
-				);
-				if selected {
-					painter.circle_filled(radio, 4.5, colors.accent);
-				}
-				painter.text(
-					egui::pos2(rect.left() + 12.0, rect.bottom() - 14.0),
-					egui::Align2::LEFT_CENTER,
+				if radio_preview_card(
+					ui,
+					&colors,
+					width,
 					&label,
-					egui::FontId::new(14.0, design::medium_family(ui.ctx())),
-					if selected {
-						colors.text_strong
-					} else {
-						colors.text
+					selected,
+					enabled,
+					"win-controls-hot",
+					|painter, rect| {
+						let preview = egui::Rect::from_min_size(
+							rect.min + egui::vec2(12.0, 12.0),
+							egui::vec2(64.0, 34.0),
+						);
+						painter.rect_filled(preview, 6, colors.canvas);
+						painter.rect_filled(
+							preview.with_max_y(preview.top() + 12.0),
+							egui::CornerRadius {
+								nw: 6,
+								ne: 6,
+								sw: 0,
+								se: 0,
+							},
+							colors.sidebar,
+						);
+						painter.rect_stroke(
+							preview,
+							6,
+							egui::Stroke::new(1.0, colors.border),
+							egui::StrokeKind::Inside,
+						);
+						let bar_y = preview.top() + 6.0;
+						if !is_windows {
+							for (i, dot_color) in [
+								egui::Color32::from_rgb(0xff, 0x5f, 0x57),
+								egui::Color32::from_rgb(0xfe, 0xbc, 0x2e),
+								egui::Color32::from_rgb(0x28, 0xc8, 0x40),
+							]
+							.into_iter()
+							.enumerate()
+							{
+								painter.circle_filled(
+									egui::pos2(preview.left() + 8.0 + i as f32 * 6.0, bar_y),
+									2.0,
+									dot_color,
+								);
+							}
+						} else {
+							let icon_stroke = egui::Stroke::new(1.0, colors.muted);
+							let min_c = egui::pos2(preview.right() - 21.0, bar_y);
+							painter.line_segment(
+								[min_c - egui::vec2(2.0, 0.0), min_c + egui::vec2(2.0, 0.0)],
+								icon_stroke,
+							);
+							let max_c = egui::pos2(preview.right() - 14.0, bar_y);
+							painter.rect_stroke(
+								egui::Rect::from_center_size(max_c, egui::Vec2::splat(4.0)),
+								0,
+								icon_stroke,
+								egui::StrokeKind::Inside,
+							);
+							let close_c = egui::pos2(preview.right() - 7.0, bar_y);
+							painter.line_segment(
+								[
+									close_c - egui::vec2(2.0, 2.0),
+									close_c + egui::vec2(2.0, 2.0),
+								],
+								icon_stroke,
+							);
+							painter.line_segment(
+								[
+									close_c + egui::vec2(-2.0, 2.0),
+									close_c + egui::vec2(2.0, -2.0),
+								],
+								icon_stroke,
+							);
+						}
 					},
-				);
-				if response.clicked() && enabled {
+				) {
 					chosen = Some(is_windows);
 				}
 			}

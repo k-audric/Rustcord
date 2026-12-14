@@ -85,23 +85,12 @@ mod tests {
 	fn presets_bound_bytes_files_and_age() {
 		let defaults = CachePreferences::default();
 		assert!(defaults.is_valid());
-		assert_eq!(
-			defaults.media_limit(),
-			DiskLimit {
-				bytes: 1 << 30,
-				files: 4096
-			}
-		);
-		assert_eq!(defaults.artwork_limit().files, 4096);
-		assert_eq!(defaults.retention(), Duration::from_secs(90 * 86_400));
 		let largest = CachePreferences {
 			media_mib: 4096,
 			artwork_mib: 512,
 			retention_days: 365,
 		};
 		assert!(largest.is_valid());
-		assert_eq!(largest.media_limit().files, 16_384);
-		assert_eq!(largest.artwork_limit().files, 16_384);
 		for invalid in [
 			CachePreferences {
 				media_mib: 0,

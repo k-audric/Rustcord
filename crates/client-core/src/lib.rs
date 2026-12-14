@@ -484,9 +484,6 @@ impl PreparedStartup {
 	pub fn data(&self) -> &Startup {
 		&self.data
 	}
-	pub fn permission_state(&self) -> &permissions::Permissions {
-		&self.permissions
-	}
 	pub fn bytes(&self) -> usize {
 		self.bytes
 	}
@@ -4193,16 +4190,7 @@ impl State {
 				self.guild_tag_cache.clear();
 				self.read_state.reset();
 				self.notification_preferences = notifications::Preferences::default();
-				self.cancel_user_action();
-				self.cancel_server_action();
-				self.cancel_channel_list();
-				self.cancel_channel_action();
-				self.cancel_server_settings();
-				self.cancel_onboarding();
-				self.cancel_server_admin();
-				self.cancel_group_action();
-				self.cancel_invite_join();
-				self.cancel_guild_creation();
+				self.cancel_pending_requests();
 				self.user_actions.reset();
 				self.server_actions.reset();
 				self.channel_list.reset();
@@ -4658,16 +4646,7 @@ impl State {
 				);
 				self.member_search = Default::default();
 				self.cancel_message_actions();
-				self.cancel_user_action();
-				self.cancel_server_action();
-				self.cancel_channel_list();
-				self.cancel_channel_action();
-				self.cancel_server_settings();
-				self.cancel_onboarding();
-				self.cancel_server_admin();
-				self.cancel_group_action();
-				self.cancel_invite_join();
-				self.cancel_guild_creation();
+				self.cancel_pending_requests();
 				self.read_state.cancel();
 				self.clear_profile();
 				// The voice socket is independent and a RESUME replays roster changes, so the call,
@@ -4691,16 +4670,7 @@ impl State {
 			}
 			Event::Resync | Event::PermissionsChanged => {
 				self.cancel_message_actions();
-				self.cancel_user_action();
-				self.cancel_server_action();
-				self.cancel_channel_list();
-				self.cancel_channel_action();
-				self.cancel_server_settings();
-				self.cancel_onboarding();
-				self.cancel_server_admin();
-				self.cancel_group_action();
-				self.cancel_invite_join();
-				self.cancel_guild_creation();
+				self.cancel_pending_requests();
 				self.clear_direct_presences();
 				// Until the next READY, a missing record is unknown, not offline.
 				self.direct_presence_lossy = true;
@@ -4944,16 +4914,7 @@ impl State {
 				self.folders_pending = false;
 				self.folders_error = Some(failure.label());
 			}
-			self.cancel_user_action();
-			self.cancel_server_action();
-			self.cancel_channel_list();
-			self.cancel_channel_action();
-			self.cancel_server_settings();
-			self.cancel_onboarding();
-			self.cancel_server_admin();
-			self.cancel_group_action();
-			self.cancel_invite_join();
-			self.cancel_guild_creation();
+			self.cancel_pending_requests();
 			self.clear_direct_presences();
 			self.clear_cached_history();
 			self.clear_search();
@@ -4970,6 +4931,18 @@ impl State {
 			self.cancel_history();
 		}
 		self.freshness = Freshness::Stale;
+	}
+	fn cancel_pending_requests(&mut self) {
+		self.cancel_user_action();
+		self.cancel_server_action();
+		self.cancel_channel_list();
+		self.cancel_channel_action();
+		self.cancel_server_settings();
+		self.cancel_onboarding();
+		self.cancel_server_admin();
+		self.cancel_group_action();
+		self.cancel_invite_join();
+		self.cancel_guild_creation();
 	}
 	fn cancel_history(&mut self) {
 		self.history_navigation.clear();

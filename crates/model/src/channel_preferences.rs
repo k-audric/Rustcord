@@ -35,7 +35,6 @@ impl ChannelPreferences {
 	pub const MAX_LAST_CHANNELS: usize = 32;
 
 	pub fn is_valid(&self) -> bool {
-		// ponytail: duplicate scans are capped at 256 IDs; use a set if this limit grows.
 		self.favorites
 			.len()
 			.saturating_add(self.pinned.len())

@@ -1223,7 +1223,7 @@ fn amplify(sample: f32, gain: f32) -> f32 {
 		0.0
 	}
 }
-// ponytail: linear conversion is a fallback for devices lacking 48 kHz; use a band-limited resampler if aliasing is measured to matter.
+// Linear resampling fallback for devices without 48 kHz.
 struct Capture {
 	media_generation: u64,
 	previous: Option<f32>,

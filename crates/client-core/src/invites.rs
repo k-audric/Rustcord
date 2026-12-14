@@ -339,7 +339,6 @@ impl State {
 #[cfg(test)]
 mod join_tests {
 	use super::*;
-	/// Regression: invite challenges are single-use, scoped, expiring and redacted.
 	#[test]
 	fn invite_challenge_is_single_use_scoped_expiring_and_redacted() {
 		{

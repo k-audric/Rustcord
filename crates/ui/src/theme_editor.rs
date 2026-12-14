@@ -1,9 +1,10 @@
 //! Native theme drafts. Package and image IO belongs to the desktop worker.
-use crate::{ExtensionRequest, design, dialog, icons};
-use extensions::{
-	Background, BackgroundFit, BackgroundTarget, ExtensionKind, Manifest, Package, SectionOpacity,
-	Theme,
-};
+use crate::ExtensionRequest;
+#[cfg(test)]
+use crate::{design, dialog, icons};
+use extensions::{Background, BackgroundTarget, ExtensionKind, Manifest, Package, Theme};
+#[cfg(test)]
+use extensions::{BackgroundFit, SectionOpacity};
 use std::sync::{
 	Arc,
 	atomic::{AtomicU64, Ordering},
@@ -13,11 +14,15 @@ use std::sync::{
 enum EditorTab {
 	#[default]
 	Basics,
+	#[cfg(any(test, feature = "demo"))]
 	Background,
+	#[cfg(any(test, feature = "demo"))]
 	Colors,
+	#[cfg(any(test, feature = "demo"))]
 	Advanced,
 }
 impl EditorTab {
+	#[cfg(any(test, feature = "demo"))]
 	const ALL: [Self; 4] = [Self::Basics, Self::Background, Self::Colors, Self::Advanced];
 	#[cfg(feature = "demo")]
 	fn label(self) -> &'static str {
@@ -28,6 +33,7 @@ impl EditorTab {
 			Self::Advanced => "Advanced",
 		}
 	}
+	#[cfg(test)]
 	fn key(self) -> &'static str {
 		match self {
 			Self::Basics => "theme-editor-tab-basics",
@@ -38,6 +44,7 @@ impl EditorTab {
 	}
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ImageRegion {
 	TopBars,
@@ -48,6 +55,7 @@ enum ImageRegion {
 	MemberList,
 	InputArea,
 }
+#[cfg(test)]
 impl ImageRegion {
 	fn label_key(self) -> &'static str {
 		match self {
@@ -89,23 +97,34 @@ pub(crate) struct ThemeEditor {
 	pub cover: Option<Arc<egui::ColorImage>>,
 	pub dirty: bool,
 	pub preview: bool,
-	/// Which palette the editor changes; both are saved and applied per appearance.
+	#[cfg(test)]
 	dark: bool,
-	/// A newly opened editor starts on the palette the app is currently showing.
+	#[cfg(test)]
 	dark_pending: bool,
 	tab: EditorTab,
+	#[cfg(test)]
 	region: ImageRegion,
+	#[cfg(test)]
 	discard: bool,
+	#[cfg(test)]
 	show_errors: bool,
+	#[cfg(test)]
 	validation_error: Option<(EditorTab, &'static str)>,
+	#[cfg(test)]
 	reveal_advanced_colors: bool,
+	#[cfg(test)]
 	reveal_gradient: bool,
-	/// Open state of the Advanced disclosures, so they survive a repaint.
+	#[cfg(test)]
 	open_colors: bool,
+	#[cfg(test)]
 	open_gradient: bool,
+	#[cfg(test)]
 	open_effects: bool,
+	#[cfg(test)]
 	open_metrics: bool,
+	#[cfg(test)]
 	thumbnail: Option<egui::TextureHandle>,
+	#[cfg(test)]
 	cover_thumbnail: Option<egui::TextureHandle>,
 }
 
@@ -155,20 +174,34 @@ impl ThemeEditor {
 			cover: None,
 			dirty: false,
 			preview: false,
+			#[cfg(test)]
 			dark: true,
+			#[cfg(test)]
 			dark_pending: true,
 			tab: EditorTab::Basics,
+			#[cfg(test)]
 			region: ImageRegion::MessageList,
+			#[cfg(test)]
 			discard: false,
+			#[cfg(test)]
 			show_errors: false,
+			#[cfg(test)]
 			validation_error: None,
+			#[cfg(test)]
 			reveal_advanced_colors: false,
+			#[cfg(test)]
 			reveal_gradient: false,
+			#[cfg(test)]
 			open_colors: false,
+			#[cfg(test)]
 			open_gradient: false,
+			#[cfg(test)]
 			open_effects: false,
+			#[cfg(test)]
 			open_metrics: false,
+			#[cfg(test)]
 			thumbnail: None,
+			#[cfg(test)]
 			cover_thumbnail: None,
 		}
 	}
@@ -201,13 +234,19 @@ impl ThemeEditor {
 	pub fn receive_cover(&mut self, bytes: Vec<u8>, image: Arc<egui::ColorImage>) {
 		self.package.cover_image = bytes;
 		self.cover = Some(image);
-		self.cover_thumbnail = None;
+		#[cfg(test)]
+		{
+			self.cover_thumbnail = None;
+		}
 		self.dirty = true;
 	}
 	pub fn receive_image(&mut self, bytes: Vec<u8>, image: Arc<egui::ColorImage>) {
 		self.package.background_image = bytes;
 		self.image = Some(image);
-		self.thumbnail = None;
+		#[cfg(test)]
+		{
+			self.thumbnail = None;
+		}
 		self.dirty = true;
 		if let Some(theme) = self.package.theme.as_mut() {
 			for palette in [&mut theme.light, &mut theme.dark] {
@@ -227,11 +266,13 @@ impl ThemeEditor {
 	pub fn tab_key(&self) -> u8 {
 		self.tab as u8
 	}
+	#[cfg(test)]
 	fn follow_appearance(&mut self, ui: &egui::Ui) {
 		if std::mem::take(&mut self.dark_pending) {
 			self.dark = ui.visuals().dark_mode;
 		}
 	}
+	#[cfg(test)]
 	fn ready_to_save(&self) -> bool {
 		let manifest = &self.package.manifest;
 		[
@@ -244,6 +285,7 @@ impl ThemeEditor {
 		.all(|value| !value.trim().is_empty())
 			&& self.package.validate().is_ok()
 	}
+	#[cfg(test)]
 	fn invalid_gradient(&self) -> bool {
 		self.package.theme.as_ref().is_some_and(|theme| {
 			[&theme.light, &theme.dark].into_iter().any(|palette| {
@@ -255,6 +297,7 @@ impl ThemeEditor {
 			})
 		})
 	}
+	#[cfg(test)]
 	fn save_error(&self) -> (EditorTab, &'static str, Option<bool>, bool) {
 		let manifest = &self.package.manifest;
 		if manifest.name.trim().is_empty() || manifest.author.trim().is_empty() {
@@ -344,7 +387,7 @@ impl ThemeEditor {
 			false,
 		)
 	}
-	/// The settings shell keeps these actions outside its scrolling content.
+	#[cfg(test)]
 	pub fn toolbar(
 		&mut self,
 		ui: &mut egui::Ui,
@@ -491,6 +534,7 @@ impl ThemeEditor {
 		close
 	}
 
+	#[cfg(test)]
 	pub fn show(
 		&mut self,
 		ui: &mut egui::Ui,
@@ -1070,91 +1114,64 @@ impl ThemeEditor {
 		false
 	}
 
+	#[cfg(test)]
 	fn cover_card(
 		&mut self,
 		ui: &mut egui::Ui,
 		requests: &mut Vec<ExtensionRequest>,
 		changed: &mut bool,
 	) {
-		if self.cover_thumbnail.is_none()
-			&& let Some(image) = &self.cover
-			&& image
-				.resolution()
-				.iter()
-				.all(|side| *side <= ui.ctx().input(|input| input.max_texture_side))
-		{
-			self.cover_thumbnail = Some(ui.ctx().load_texture(
-				"theme-cover-thumbnail",
-				image.clone(),
-				egui::TextureOptions::LINEAR,
-			));
-		}
-		design::card(ui, |ui| {
-			ui.horizontal_wrapped(|ui| {
-				let (rect, _) =
-					ui.allocate_exact_size(egui::vec2(112.0, 63.0), egui::Sense::hover());
-				let colors = design::palette(ui);
-				ui.painter().rect_filled(rect, 6, colors.base);
-				if let Some(texture) = &self.cover_thumbnail {
-					design::paint_background_image(
-						ui.painter(),
-						rect,
-						texture,
-						Background {
-							opacity: 100,
-							..Default::default()
-						},
-					);
-				} else {
-					crate::icons::paint(
-						ui.painter(),
-						crate::icons::Icon::Image,
-						rect.shrink(20.0),
-						colors.muted,
-					);
-				}
-				ui.add_space(8.0);
-				ui.vertical(|ui| {
-					ui.label(design::medium(
+		let has_cover = self.cover.is_some();
+		let mut remove = false;
+		preview_card(
+			ui,
+			"theme-cover-thumbnail",
+			egui::vec2(112.0, 63.0),
+			&self.cover,
+			&mut self.cover_thumbnail,
+			|ui| {
+				ui.label(design::medium(
+					ui,
+					crate::i18n::translate_if_key(if has_cover {
+						"theme-editor-cover-card-custom-cover"
+					} else {
+						"theme-editor-cover-card-automatic-preview"
+					}),
+					14.0,
+				));
+				ui.horizontal_wrapped(|ui| {
+					if dialog::action(
 						ui,
-						crate::i18n::translate_if_key(if self.cover.is_some() {
-							"theme-editor-cover-card-custom-cover"
+						if has_cover {
+							"theme-editor-cover-card-replace-cover"
 						} else {
-							"theme-editor-cover-card-automatic-preview"
-						}),
-						14.0,
-					));
-					ui.horizontal_wrapped(|ui| {
-						if dialog::action(
+							"theme-editor-cover-card-choose-cover"
+						},
+						dialog::Action::Outline,
+					)
+					.clicked()
+					{
+						requests.push(ExtensionRequest::PickThemeCover);
+					}
+					if has_cover
+						&& dialog::action(
 							ui,
-							if self.cover.is_some() {
-								"theme-editor-cover-card-replace-cover"
-							} else {
-								"theme-editor-cover-card-choose-cover"
-							},
-							dialog::Action::Outline,
+							"theme-editor-cover-card-remove",
+							dialog::Action::Neutral,
 						)
 						.clicked()
-						{
-							requests.push(ExtensionRequest::PickThemeCover);
-						}
-						if self.cover.is_some()
-							&& dialog::action(
-								ui,
-								"theme-editor-cover-card-remove",
-								dialog::Action::Neutral,
-							)
-							.clicked()
-						{
-							self.package.cover_image.clear();
-							self.cover = None;
-							self.cover_thumbnail = None;
-							*changed = true;
-						}
-					});
+					{
+						remove = true;
+					}
 				});
-			});
-		});
+			},
+		);
+		if remove {
+			self.package.cover_image.clear();
+			self.cover = None;
+			self.cover_thumbnail = None;
+			*changed = true;
+		}
 		design::hint(
 			ui,
 			&crate::i18n::translate(
@@ -1163,107 +1180,80 @@ impl ThemeEditor {
 		);
 	}
 
+	#[cfg(test)]
 	fn image_card(
 		&mut self,
 		ui: &mut egui::Ui,
 		requests: &mut Vec<ExtensionRequest>,
 		changed: &mut bool,
 	) {
-		if self.thumbnail.is_none()
-			&& let Some(image) = &self.image
-			&& image
-				.resolution()
-				.iter()
-				.all(|side| *side <= ui.ctx().input(|input| input.max_texture_side))
-		{
-			self.thumbnail = Some(ui.ctx().load_texture(
-				"theme-image-thumbnail",
-				image.clone(),
-				egui::TextureOptions::LINEAR,
-			));
-		}
-		design::card(ui, |ui| {
-			ui.horizontal_wrapped(|ui| {
-				let (rect, _) =
-					ui.allocate_exact_size(egui::vec2(96.0, 68.0), egui::Sense::hover());
-				let colors = design::palette(ui);
-				ui.painter().rect_filled(rect, 6, colors.base);
-				if let Some(texture) = &self.thumbnail {
-					design::paint_background_image(
-						ui.painter(),
-						rect,
-						texture,
-						Background {
-							opacity: 100,
-							..Default::default()
-						},
-					);
-				} else {
-					crate::icons::paint(
-						ui.painter(),
-						crate::icons::Icon::Image,
-						rect.shrink(20.0),
-						colors.muted,
+		let resolution = self.image.as_ref().map(|image| image.resolution());
+		let selected = self.image.is_some();
+		let mut remove = false;
+		preview_card(
+			ui,
+			"theme-image-thumbnail",
+			egui::vec2(96.0, 68.0),
+			&self.image,
+			&mut self.thumbnail,
+			|ui| {
+				ui.label(design::medium(
+					ui,
+					crate::i18n::translate_if_key(if selected {
+						"theme-editor-image-card-background-image"
+					} else {
+						"theme-editor-image-card-no-image-selected"
+					}),
+					14.0,
+				));
+				if let Some(resolution) = resolution {
+					design::hint(
+						ui,
+						&format!(
+							"{} × {} {}",
+							resolution[0],
+							resolution[1],
+							crate::i18n::translate("theme-editor-image-card-pixels")
+						),
 					);
 				}
-				ui.add_space(8.0);
-				ui.vertical(|ui| {
-					let selected = self.image.is_some();
-					ui.label(design::medium(
+				ui.horizontal_wrapped(|ui| {
+					if dialog::action(
 						ui,
-						crate::i18n::translate_if_key(if selected {
-							"theme-editor-image-card-background-image"
+						if selected {
+							"theme-editor-image-card-replace-image"
 						} else {
-							"theme-editor-image-card-no-image-selected"
-						}),
-						14.0,
-					));
-					if let Some(image) = &self.image {
-						design::hint(
-							ui,
-							&format!(
-								"{} × {} {}",
-								image.resolution()[0],
-								image.resolution()[1],
-								crate::i18n::translate("theme-editor-image-card-pixels")
-							),
-						);
+							"theme-editor-image-card-choose-image"
+						},
+						dialog::Action::Outline,
+					)
+					.clicked()
+					{
+						requests.push(ExtensionRequest::PickThemeImage);
 					}
-					ui.horizontal_wrapped(|ui| {
-						if dialog::action(
+					if selected
+						&& dialog::action(
 							ui,
-							if selected {
-								"theme-editor-image-card-replace-image"
-							} else {
-								"theme-editor-image-card-choose-image"
-							},
-							dialog::Action::Outline,
+							"theme-editor-image-card-remove",
+							dialog::Action::Neutral,
 						)
 						.clicked()
-						{
-							requests.push(ExtensionRequest::PickThemeImage);
-						}
-						if selected
-							&& dialog::action(
-								ui,
-								"theme-editor-image-card-remove",
-								dialog::Action::Neutral,
-							)
-							.clicked()
-						{
-							self.package.background_image.clear();
-							self.image = None;
-							self.thumbnail = None;
-							if let Some(theme) = self.package.theme.as_mut() {
-								theme.light.background = None;
-								theme.dark.background = None;
-							}
-							*changed = true;
-						}
-					});
+					{
+						remove = true;
+					}
 				});
-			});
-		});
+			},
+		);
+		if remove {
+			self.package.background_image.clear();
+			self.image = None;
+			self.thumbnail = None;
+			if let Some(theme) = self.package.theme.as_mut() {
+				theme.light.background = None;
+				theme.dark.background = None;
+			}
+			*changed = true;
+		}
 		design::hint(
 			ui,
 			&crate::i18n::translate("theme-editor-image-card-png-or-jpeg-up-to-2-mib"),
@@ -1271,6 +1261,58 @@ impl ThemeEditor {
 	}
 }
 
+#[cfg(test)]
+fn preview_card(
+	ui: &mut egui::Ui,
+	texture_name: &str,
+	size: egui::Vec2,
+	image: &Option<std::sync::Arc<egui::ColorImage>>,
+	thumbnail: &mut Option<egui::TextureHandle>,
+	body: impl FnOnce(&mut egui::Ui),
+) {
+	if thumbnail.is_none()
+		&& let Some(image) = image
+		&& image
+			.resolution()
+			.iter()
+			.all(|side| *side <= ui.ctx().input(|input| input.max_texture_side))
+	{
+		*thumbnail = Some(ui.ctx().load_texture(
+			texture_name,
+			std::sync::Arc::clone(image),
+			egui::TextureOptions::LINEAR,
+		));
+	}
+	design::card(ui, |ui| {
+		ui.horizontal_wrapped(|ui| {
+			let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+			let colors = design::palette(ui);
+			ui.painter().rect_filled(rect, 6, colors.base);
+			if let Some(texture) = thumbnail {
+				design::paint_background_image(
+					ui.painter(),
+					rect,
+					texture,
+					Background {
+						opacity: 100,
+						..Default::default()
+					},
+				);
+			} else {
+				crate::icons::paint(
+					ui.painter(),
+					crate::icons::Icon::Image,
+					rect.shrink(20.0),
+					colors.muted,
+				);
+			}
+			ui.add_space(8.0);
+			ui.vertical(body);
+		});
+	});
+}
+
+#[cfg(test)]
 fn appearance_switch(ui: &mut egui::Ui, dark: &mut bool) {
 	ui.horizontal(|ui| {
 		ui.spacing_mut().item_spacing.x = 8.0;
@@ -1297,6 +1339,7 @@ fn appearance_switch(ui: &mut egui::Ui, dark: &mut bool) {
 	});
 }
 
+#[cfg(test)]
 fn map_palette(
 	mut base: design::Palette,
 	overrides: &std::collections::BTreeMap<String, String>,
@@ -1317,6 +1360,7 @@ fn map_palette(
 	base
 }
 
+#[cfg(test)]
 fn section_map(
 	ui: &mut egui::Ui,
 	texture: Option<&egui::TextureHandle>,
@@ -1345,6 +1389,7 @@ fn section_map(
 	changed
 }
 
+#[cfg(test)]
 fn section_controls(
 	ui: &mut egui::Ui,
 	selected: &mut ImageRegion,
@@ -1401,6 +1446,7 @@ fn section_controls(
 	changed
 }
 
+#[cfg(test)]
 fn section_diagram(
 	ui: &mut egui::Ui,
 	texture: Option<&egui::TextureHandle>,
@@ -1544,13 +1590,16 @@ fn section_diagram(
 	}
 }
 
+#[cfg(test)]
 fn rgba([r, g, b, a]: [u8; 4]) -> egui::Color32 {
 	egui::Color32::from_rgba_unmultiplied(r, g, b, a)
 }
+#[cfg(test)]
 fn hex(color: egui::Color32) -> String {
 	let [r, g, b, a] = color.to_srgba_unmultiplied();
 	format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
 }
+#[cfg(test)]
 fn colors(p: design::Palette) -> [(&'static str, egui::Color32); 18] {
 	[
 		("base", p.base),
@@ -1573,6 +1622,7 @@ fn colors(p: design::Palette) -> [(&'static str, egui::Color32); 18] {
 		("mention_text", p.mention_text),
 	]
 }
+#[cfg(test)]
 fn color_input(ui: &mut egui::Ui, value: &mut String) -> bool {
 	ui.allocate_ui_with_layout(
 		egui::vec2(180.0, 42.0),
@@ -1619,6 +1669,7 @@ fn color_input(ui: &mut egui::Ui, value: &mut String) -> bool {
 	)
 	.inner
 }
+#[cfg(test)]
 fn color_label(key: &str) -> &str {
 	match key {
 		"base" => "Window background",
@@ -1642,10 +1693,11 @@ fn color_label(key: &str) -> &str {
 		_ => key,
 	}
 }
-/// Settings rows align values at the right; narrow pages stack instead of clipping controls.
+#[cfg(test)]
 fn row(ui: &mut egui::Ui, label: &str, controls: impl FnOnce(&mut egui::Ui) -> bool) -> bool {
 	settings_row(ui, label, None, controls)
 }
+#[cfg(test)]
 fn settings_row(
 	ui: &mut egui::Ui,
 	label: &str,
@@ -1704,6 +1756,7 @@ fn settings_row(
 	})
 	.inner
 }
+#[cfg(test)]
 fn text_field(
 	ui: &mut egui::Ui,
 	label: &str,
@@ -1731,6 +1784,7 @@ fn text_field(
 	})
 	.inner
 }
+#[cfg(test)]
 fn color_override(
 	ui: &mut egui::Ui,
 	key: &str,
@@ -1778,6 +1832,7 @@ fn color_override(
 	}
 	changed
 }
+#[cfg(test)]
 fn metric(
 	ui: &mut egui::Ui,
 	label: &str,
@@ -1803,6 +1858,7 @@ fn metric(
 }
 
 /// Metric title with a quiet Reset on the right; returns whether Reset was pressed.
+#[cfg(test)]
 fn metric_label(ui: &mut egui::Ui, label: &str, overridden: bool) -> bool {
 	let label = crate::i18n::translate_if_key(label);
 	let mut reset = false;
@@ -1824,6 +1880,7 @@ fn metric_label(ui: &mut egui::Ui, label: &str, overridden: bool) -> bool {
 	reset
 }
 
+#[cfg(test)]
 fn pair_metric(
 	ui: &mut egui::Ui,
 	label: &str,

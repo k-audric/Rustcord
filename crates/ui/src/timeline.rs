@@ -512,6 +512,53 @@ pub(crate) fn compact_header(
 }
 const GROUPED_ROW_SAVINGS: f32 = 52.0;
 
+/// Hover action overlay child UI matching raised surface and shadow styling.
+#[allow(clippy::too_many_arguments)]
+fn hover_toolbar(
+	ui: &mut egui::Ui,
+	id: Id,
+	left: f32,
+	toolbar_top: f32,
+	width: f32,
+	shrink_x: f32,
+	colors: crate::design::Palette,
+) -> (egui::Ui, egui::Rect) {
+	let (opacity, y_offset) =
+		crate::design::popout_entrance(ui.ctx(), egui::Id::unique(("hover-actions", id)));
+	let toolbar_rect = egui::Rect::from_min_size(
+		egui::pos2(left, toolbar_top - 2.0 + y_offset * 0.5),
+		egui::vec2(width, 32.0),
+	);
+	// A child overlay keeps hover from changing wrapping or cached row heights.
+	let mut toolbar = ui.new_child(
+		egui::UiBuilder::new()
+			.id_salt("hover-actions")
+			.max_rect(toolbar_rect.shrink2(egui::vec2(shrink_x, 0.0)))
+			.layout(egui::Layout::left_to_right(egui::Align::Center)),
+	);
+	toolbar.multiply_opacity(opacity);
+	toolbar.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
+	toolbar.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
+	toolbar.spacing_mut().interact_size.y = 28.0;
+	toolbar.painter().add(
+		toolbar
+			.style()
+			.visuals
+			.popup_shadow
+			.as_shape(toolbar_rect, 8),
+	);
+	toolbar
+		.painter()
+		.rect_filled(toolbar_rect, 8.0, colors.raised);
+	toolbar.painter().rect_stroke(
+		toolbar_rect,
+		8.0,
+		crate::design::hairline(&toolbar),
+		egui::StrokeKind::Inside,
+	);
+	(toolbar, toolbar_rect)
+}
+
 /// Space above a new message group: cozy by default, tighter when compact spacing is on.
 pub(crate) fn group_gap(compact_messages: bool) -> i8 {
 	if compact_messages { 4 } else { 16 }
@@ -4078,8 +4125,7 @@ impl TimelineView {
 					.checked_sub(1)
 					.and_then(|i| display_message(state, self.rows[i].0));
 				let deleted = state.timeline.is_deleted(id);
-				// ponytail: reuse only settled ordinary text; dynamic media, references,
-				// spoilers and reactions need explicit layout invalidation before caching.
+				// Reuse only settled plain text; dynamic rows need layout invalidation.
 				if index < anchor
 					&& reuse_leading
 					&& self.measured_rows.contains(&id)
@@ -5663,39 +5709,14 @@ impl TimelineView {
 							.as_ref()
 							.is_some_and(|u| u.id == message.author.id);
 						if deleted {
-							let (opacity, y_offset) = crate::design::popout_entrance(
-								ui.ctx(),
-								egui::Id::unique(("hover-actions", id)),
-							);
-							let toolbar_rect = egui::Rect::from_min_size(
-								egui::pos2(rect.right() - 46.0, toolbar_top - 2.0 + y_offset * 0.5),
-								egui::vec2(36.0, 32.0),
-							);
-							let mut toolbar = ui.new_child(
-								egui::UiBuilder::new()
-									.id_salt("hover-actions")
-									.max_rect(toolbar_rect.shrink2(egui::vec2(4.0, 0.0)))
-									.layout(egui::Layout::left_to_right(egui::Align::Center)),
-							);
-							toolbar.multiply_opacity(opacity);
-							toolbar.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
-							toolbar.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
-							toolbar.spacing_mut().interact_size.y = 28.0;
-							toolbar.painter().add(
-								toolbar
-									.style()
-									.visuals
-									.popup_shadow
-									.as_shape(toolbar_rect, 8),
-							);
-							toolbar
-								.painter()
-								.rect_filled(toolbar_rect, 8.0, colors.raised);
-							toolbar.painter().rect_stroke(
-								toolbar_rect,
-								8.0,
-								crate::design::hairline(&toolbar),
-								egui::StrokeKind::Inside,
+							let (mut toolbar, toolbar_rect) = hover_toolbar(
+								ui,
+								id,
+								rect.right() - 46.0,
+								toolbar_top,
+								36.0,
+								4.0,
+								colors,
 							);
 							let menu = action_button(
 								&mut toolbar,
@@ -5770,43 +5791,14 @@ impl TimelineView {
 									+ usize::from(own)
 							};
 							let width = buttons as f32 * 30.0;
-							let (opacity, y_offset) = crate::design::popout_entrance(
-								ui.ctx(),
-								egui::Id::unique(("hover-actions", id)),
-							);
-							let toolbar_rect = egui::Rect::from_min_size(
-								egui::pos2(
-									(rect.right() - 16.0 - width).max(rect.left()),
-									toolbar_top - 2.0 + y_offset * 0.5,
-								),
-								egui::vec2(width, 32.0),
-							);
-							// A child overlay keeps hover from changing wrapping or cached row heights.
-							let mut toolbar = ui.new_child(
-								egui::UiBuilder::new()
-									.id_salt("hover-actions")
-									.max_rect(toolbar_rect)
-									.layout(egui::Layout::left_to_right(egui::Align::Center)),
-							);
-							toolbar.multiply_opacity(opacity);
-							toolbar.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
-							toolbar.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
-							toolbar.spacing_mut().interact_size.y = 28.0;
-							toolbar.painter().add(
-								toolbar
-									.style()
-									.visuals
-									.popup_shadow
-									.as_shape(toolbar_rect, 8),
-							);
-							toolbar
-								.painter()
-								.rect_filled(toolbar_rect, 8.0, colors.raised);
-							toolbar.painter().rect_stroke(
-								toolbar_rect,
-								8.0,
-								crate::design::hairline(&toolbar),
-								egui::StrokeKind::Inside,
+							let (mut toolbar, toolbar_rect) = hover_toolbar(
+								ui,
+								id,
+								(rect.right() - 16.0 - width).max(rect.left()),
+								toolbar_top,
+								width,
+								0.0,
+								colors,
 							);
 							if shift {
 								copy_action_button(
@@ -7428,7 +7420,6 @@ mod tests {
 		}
 	}
 
-	/// Verify message attachments render above rich embeds and link previews.
 	#[test]
 	fn attachments_render_above_embeds_and_link_previews() {
 		let mut state = loading_unread_channel(false);

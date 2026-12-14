@@ -677,7 +677,7 @@ impl Dave {
 			.epochs
 			.checked_add(1)
 			.ok_or("Call key transition budget exhausted")?;
-		// ponytail: cap long-lived MLS storage at 1024 transitions; rejoin creates a fresh provider.
+		// Cap MLS storage at 1024 transitions; rejoining creates a fresh provider.
 		if self.epochs > 1024 {
 			return Err("Call key transition budget exhausted; rejoin the call");
 		}

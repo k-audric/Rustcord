@@ -197,19 +197,6 @@ impl State {
 				.flatten()
 				.any(|(at, _, deadline)| *at == channel && *deadline > now)
 	}
-	/// Earliest expiry of any indicator the conversation list shows, for one repaint.
-	#[cfg(test)]
-	pub fn direct_typing_deadline(&self, now: Instant) -> Option<Instant> {
-		self.typing
-			.direct
-			.iter()
-			.flatten()
-			.filter(|(channel, _, deadline)| *deadline > now && self.direct_typing_scope(*channel))
-			.map(|(_, _, deadline)| *deadline)
-			.min()
-	}
-	/// This account's typing indicator for `channel`, at most once per `TYPING_RESEND`, and
-	/// only while it could send a message there.
 	pub fn prepare_typing(&mut self, channel: Id, now: Instant) -> Option<crate::Command> {
 		if !self.gateway_connected
 			|| self.freshness == Freshness::Unavailable
@@ -377,7 +364,6 @@ mod tests {
 			0,
 			"selected typists are separate"
 		);
-		assert!(state.direct_typing_deadline(now).is_some());
 		assert!(!state.direct_typing(Id(11), now + Duration::from_secs(11)));
 		// Opening the DM shows the typist who started before it was selected.
 		state.selected = Some(Id(11));

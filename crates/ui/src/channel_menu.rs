@@ -91,14 +91,6 @@ impl ChannelMenu {
 		self.requested = Some((channel, Intent::Dialog(Kind::Edit)));
 	}
 
-	/// Fixture-only: open the same creation dialog used by the channel menu.
-	#[cfg(feature = "demo")]
-	pub fn preview_creation(&mut self, channel: Id, generation: u64) {
-		debug_assert_eq!(CreateKind::Announcement.wire_kind(), 5);
-		self.generation = generation;
-		self.requested = Some((channel, Intent::Dialog(Kind::Create { root: false })));
-	}
-
 	pub fn open_create(&mut self, state: &State, channel: Id, root: bool) {
 		self.generation = state.generation;
 		self.requested = Some((channel, Intent::Dialog(Kind::Create { root })));
@@ -1759,7 +1751,8 @@ pub(super) fn debug_creation(mut state: State) {
 		.id;
 	let guild = state.channel(channel).unwrap().guild;
 	let mut menu = ChannelMenu::default();
-	menu.preview_creation(channel, state.generation);
+	debug_assert_eq!(CreateKind::Announcement.wire_kind(), 5);
+	menu.open_create(&state, channel, false);
 	let mut commands = Vec::new();
 	let mut frame = |menu: &mut ChannelMenu, state: &mut State, events, label| {
 		let output = ctx.run_ui(
@@ -2577,7 +2570,6 @@ mod tests {
 		}
 	}
 
-	/// Verify clicking inside the Add Role or Member search input retains the open popup.
 	#[test]
 	fn channel_permissions_add_target_popup_search_click_retains_open_popup() {
 		use client_core::channel_actions::{Event as ChannelEvent, Outcome};

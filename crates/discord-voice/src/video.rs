@@ -323,42 +323,23 @@ pub(crate) fn packetize(
 	}
 	let nalus = nalus(frame)?;
 	let mut packets = Vec::new();
-	for (index, nalu) in nalus.iter().enumerate() {
-		if nalu.is_empty() {
-			continue;
-		}
-		let last_nalu = index + 1 == nalus.len();
-		if nalu.len() <= MAX_PAYLOAD {
-			push(
-				&mut packets,
-				sequence,
-				timestamp,
-				ssrc,
-				nalu.to_vec(),
-				last_nalu,
-			)?;
-			continue;
-		}
-		if nalu.len() < 2 {
-			return Err("Invalid H264 NAL unit");
-		}
-		let indicator = (nalu[0] & 0xe0) | 28;
-		let kind = nalu[0] & 0x1f;
-		let mut offset = 1;
-		while offset < nalu.len() {
-			let take = (nalu.len() - offset).min(MAX_PAYLOAD - 2);
-			let mut payload = Vec::with_capacity(take + 2);
-			payload.push(indicator);
-			payload.push(
-				kind | if offset == 1 { 0x80 } else { 0 }
-					| if offset + take == nalu.len() { 0x40 } else { 0 },
-			);
-			payload.extend_from_slice(&nalu[offset..offset + take]);
-			let last = last_nalu && offset + take == nalu.len();
-			push(&mut packets, sequence, timestamp, ssrc, payload, last)?;
-			offset += take;
-		}
-	}
+	crate::video_codec::packetize_h264_nals(
+		&nalus,
+		MAX_PAYLOAD,
+		sequence,
+		timestamp,
+		ssrc,
+		|header, payload| {
+			if packets.len() == MAX_FRAGMENTS {
+				return Err("H264 frame exceeds fragment limit");
+			}
+			packets.push(Packet {
+				header,
+				payload: payload.to_vec(),
+			});
+			Ok(())
+		},
+	)?;
 	if packets.is_empty() {
 		return Err("H264 frame has no NAL units");
 	}
@@ -372,58 +353,23 @@ pub(crate) fn validate_source(frame: &[u8]) -> Result<(), &'static str> {
 	nalus(frame).map(|_| ())
 }
 
-fn push(
-	packets: &mut Vec<Packet>,
-	sequence: &mut u16,
-	timestamp: u32,
-	ssrc: u32,
-	payload: Vec<u8>,
-	marker: bool,
-) -> Result<(), &'static str> {
-	if packets.len() == MAX_FRAGMENTS {
-		return Err("H264 frame exceeds fragment limit");
-	}
-	let mut header = [0; RTP_HEADER];
-	header[0] = 0x80;
-	header[1] = 101 | u8::from(marker) << 7;
-	header[2..4].copy_from_slice(&sequence.to_be_bytes());
-	header[4..8].copy_from_slice(&timestamp.to_be_bytes());
-	header[8..12].copy_from_slice(&ssrc.to_be_bytes());
-	*sequence = sequence.wrapping_add(1);
-	packets.push(Packet { header, payload });
-	Ok(())
-}
-
 fn nalus(frame: &[u8]) -> Result<Vec<&[u8]>, &'static str> {
-	let mut starts = Vec::new();
-	let mut at = 0;
-	while at + 3 <= frame.len() {
-		let size = if frame[at..].starts_with(&[0, 0, 0, 1]) {
-			4
-		} else if frame[at..].starts_with(&[0, 0, 1]) {
-			3
-		} else {
-			at += 1;
-			continue;
-		};
-		if starts.len() == MAX_FRAGMENTS {
-			return Err("H264 frame exceeds fragment limit");
-		}
-		starts.push((at, size));
-		at += size;
-	}
-	if starts.is_empty() || starts[0].0 != 0 {
-		return Err("H264 frame is not Annex-B");
-	}
-	let mut out = Vec::with_capacity(starts.len());
-	for (index, (start, size)) in starts.iter().enumerate() {
-		let end = starts.get(index + 1).map_or(frame.len(), |next| next.0);
-		if start + size >= end {
-			return Err("H264 frame contains an empty NAL unit");
-		}
-		out.push(&frame[start + size..end]);
-	}
-	Ok(out)
+	let spans =
+		crate::video_codec::annex_b_spans(frame, MAX_FRAGMENTS).map_err(|err| match err {
+			crate::video_codec::AnnexBError::TooManyNals => "H264 frame exceeds fragment limit",
+			crate::video_codec::AnnexBError::NotAnnexB => "H264 frame is not Annex-B",
+		})?;
+	spans
+		.into_iter()
+		.map(|(start, end)| {
+			let nal = &frame[start..end];
+			if nal.is_empty() {
+				Err("H264 frame contains an empty NAL unit")
+			} else {
+				Ok(nal)
+			}
+		})
+		.collect()
 }
 
 #[cfg(test)]

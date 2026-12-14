@@ -2109,7 +2109,6 @@ mod tests {
 		assert!(!state.notification_allowed(Id(3)));
 	}
 
-	/// Verify voice channel permission overwrite editing accounts for channel-level VIEW_CHANNEL access.
 	#[test]
 	fn voice_channel_permission_overwrites_rely_on_channel_access_for_view_channel() {
 		use model::permissions as p;
@@ -2200,7 +2199,6 @@ mod tests {
 		);
 	}
 
-	/// Verify channel settings overwrite fallback allows permission management when snapshot lacks overwrites.
 	#[test]
 	fn channel_settings_with_manage_roles_overwrite_allows_permission_management_when_snapshot_empty()
 	 {

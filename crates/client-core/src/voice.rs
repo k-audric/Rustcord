@@ -1128,7 +1128,6 @@ impl ClientState {
 					if self.voice.dm_calls.len() >= MAX_DM_CALLS
 						|| (self.voice.dm_calls.len() + 1) * size_of::<Id>() > MAX_DM_CALL_BYTES
 					{
-						// ponytail: oldest call metadata is evicted; viewing that DM queries it again.
 						let evicted = self.voice.dm_calls.remove(0);
 						self.voice.dm_participants.retain(|(id, _)| *id != evicted);
 						self.voice.dm_ringing.retain(|(id, _)| *id != evicted);

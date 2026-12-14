@@ -1,5 +1,6 @@
 // Opt-in fixed-size aggregates. No strings or media enter the reporter queue.
 use std::{
+	fmt::Write as _,
 	io::Write,
 	sync::{
 		OnceLock,
@@ -424,6 +425,34 @@ struct Report {
 	queued_audio: u64,
 }
 
+impl Report {
+	fn zero(scope: Scope) -> Self {
+		Self {
+			scope,
+			encoder_counts: [0; 2],
+			decoder_counts: [0; 2],
+			at_ms: 0,
+			window_ms: 0,
+			video: [0; VIDEO_SLOTS],
+			video_sizes: VideoSizes::default(),
+			stream_audio: [0; 10],
+			device_playback: [0; 2],
+			signal: [0; SIGNAL_SLOTS],
+			capture: [0; 6],
+			capture_events: [0; CAPTURE_SLOTS],
+			capture_errors: [0; CAPTURE_ERROR_SLOTS],
+			stages: [[0; 3]; 11],
+			wakes: 0,
+			resets: 0,
+			drops: 0,
+			stalls: 0,
+			noise_frames: 0,
+			stream_ticks: [0; 8],
+			queued_audio: 0,
+		}
+	}
+}
+
 pub(crate) struct Metrics {
 	send: Option<&'static mpsc::SyncSender<Report>>,
 	since: Instant,
@@ -464,29 +493,7 @@ impl Metrics {
 		Self {
 			send: send.as_ref(),
 			since: Instant::now(),
-			report: Report {
-				scope,
-				encoder_counts: [0; 2],
-				decoder_counts: [0; 2],
-				at_ms: 0,
-				window_ms: 0,
-				video: [0; VIDEO_SLOTS],
-				video_sizes: VideoSizes::default(),
-				stream_audio: [0; 10],
-				device_playback: [0; 2],
-				signal: [0; SIGNAL_SLOTS],
-				capture: [0; 6],
-				capture_events: [0; CAPTURE_SLOTS],
-				capture_errors: [0; CAPTURE_ERROR_SLOTS],
-				stages: [[0; 3]; 11],
-				wakes: 0,
-				resets: 0,
-				drops: 0,
-				stalls: 0,
-				noise_frames: 0,
-				stream_ticks: [0; 8],
-				queued_audio: 0,
-			},
+			report: Report::zero(scope),
 		}
 	}
 
@@ -717,10 +724,10 @@ fn write_report(report: Report, bytes: &mut usize, writer: &mut impl Write) -> b
 		report.scope,
 		Scope::Transport | Scope::StreamSend | Scope::ScreenVideo
 	) {
-		line.push_str(&format!(" encoder={}", codec_label(report.encoder_counts)));
+		let _ = write!(line, " encoder={}", codec_label(report.encoder_counts));
 	}
 	if matches!(report.scope, Scope::Transport | Scope::StreamReceive) {
-		line.push_str(&format!(" decoder={}", codec_label(report.decoder_counts)));
+		let _ = write!(line, " decoder={}", codec_label(report.decoder_counts));
 	}
 	if matches!(report.scope, Scope::StreamSend | Scope::StreamReceive) {
 		let [
@@ -733,10 +740,11 @@ fn write_report(report: Report, bytes: &mut usize, writer: &mut impl Write) -> b
 			capture_ready,
 			audio_enabled,
 		] = report.stream_ticks;
-		line.push_str(&format!(
+		let _ = write!(
+			line,
 			" video_send={:?} video_receive={:?} stream_ticks: transport_key={transport_key} dave_ready={dave_ready} group_ready={group_ready} pending={pending} waiting={waiting} announced={announced} capture_ready={capture_ready} audio_enabled={audio_enabled} queued_audio={}",
 			report.stages[6], report.stages[7], report.queued_audio,
-		));
+		);
 	}
 	if report.video.iter().any(|count| *count != 0) {
 		let [
@@ -813,13 +821,10 @@ fn write_report(report: Report, bytes: &mut usize, writer: &mut impl Write) -> b
 			.saturating_mul(8000)
 			.checked_div(report.window_ms)
 			.unwrap_or(0);
-		line.push_str(&format!(" receive_transport: video_rtp_bytes={video_rtp_bytes} video_rtp_bps={video_rtp_bps} probe_packets={probe_packets} probe_bytes={probe_bytes} twcc_received={twcc_received} twcc_sent={twcc_sent} twcc_reported={twcc_reported} twcc_missing={twcc_missing} twcc_discarded={twcc_discarded} camera_send_drops={camera_send_drops}"));
-		line.push_str(&format!(
-			" av1_frames={av1_frames} av1_packets={av1_packets} session_av1={session_av1} repair: repair_expired={repair_expired} repair_late={repair_late} repair_response_ms={repair_response_ms} repair_budget_ms={repair_budget_ms}"
-		));
-		line.push_str(&format!(
-			" video: packets={packets} rtx={rtx} open_failed={open_failed} not_ready={not_ready} unknown_ssrc={unknown_ssrc} incomplete={incomplete} complete={complete} decrypt_failed={decrypt_failed} gated={gated} queue_full={queue_full} keyframes={keyframes} keyframes_without_params={keyframes_without_params} pli_sent={pli_sent} awaiting_ticks={awaiting_ticks} decoder_errors={decoder_errors} pictures={pictures} picture_gap_ms={picture_gap_ms} stall_ticks={stall_ticks} decode_queue_ms={decode_queue_ms} stale_frames={stale_frames} encoded_bytes={encoded_bytes} encoded_bps={encoded_bps} receiver_reports_sent={receiver_reports_sent} nacks_sent={nacks_sent} repaired_packets={repaired_packets} playout_late={playout_late} playout_resets={playout_resets} playout_drops={playout_drops} playout_depth={playout_depth} padding_packets={padding_packets} av_audio_reports={av_audio_reports} av_video_reports={av_video_reports} av_video_synced={av_video_synced} av_offset_ms={av_offset_ms} av_device_offset_ms={av_device_offset_ms} playout_rewinds={playout_rewinds} playout_source_changes={playout_source_changes} playout_expired={playout_expired} playout_pressure={playout_pressure} playout_ahead={playout_ahead} av_timeline_rebases={av_timeline_rebases} h264_frames={h264_frames} h265_frames={h265_frames} h264_packets={h264_packets} h265_packets={h265_packets} payload_rejected={payload_rejected} codec_switches={codec_switches} session_h264={session_h264} session_h265={session_h265}"
-		));
+		let _ = write!(
+			line,
+			" receive_transport: video_rtp_bytes={video_rtp_bytes} video_rtp_bps={video_rtp_bps} probe_packets={probe_packets} probe_bytes={probe_bytes} twcc_received={twcc_received} twcc_sent={twcc_sent} twcc_reported={twcc_reported} twcc_missing={twcc_missing} twcc_discarded={twcc_discarded} camera_send_drops={camera_send_drops} av1_frames={av1_frames} av1_packets={av1_packets} session_av1={session_av1} repair: repair_expired={repair_expired} repair_late={repair_late} repair_response_ms={repair_response_ms} repair_budget_ms={repair_budget_ms} video: packets={packets} rtx={rtx} open_failed={open_failed} not_ready={not_ready} unknown_ssrc={unknown_ssrc} incomplete={incomplete} complete={complete} decrypt_failed={decrypt_failed} gated={gated} queue_full={queue_full} keyframes={keyframes} keyframes_without_params={keyframes_without_params} pli_sent={pli_sent} awaiting_ticks={awaiting_ticks} decoder_errors={decoder_errors} pictures={pictures} picture_gap_ms={picture_gap_ms} stall_ticks={stall_ticks} decode_queue_ms={decode_queue_ms} stale_frames={stale_frames} encoded_bytes={encoded_bytes} encoded_bps={encoded_bps} receiver_reports_sent={receiver_reports_sent} nacks_sent={nacks_sent} repaired_packets={repaired_packets} playout_late={playout_late} playout_resets={playout_resets} playout_drops={playout_drops} playout_depth={playout_depth} padding_packets={padding_packets} av_audio_reports={av_audio_reports} av_video_reports={av_video_reports} av_video_synced={av_video_synced} av_offset_ms={av_offset_ms} av_device_offset_ms={av_device_offset_ms} playout_rewinds={playout_rewinds} playout_source_changes={playout_source_changes} playout_expired={playout_expired} playout_pressure={playout_pressure} playout_ahead={playout_ahead} av_timeline_rebases={av_timeline_rebases} h264_frames={h264_frames} h265_frames={h265_frames} h264_packets={h264_packets} h265_packets={h265_packets} payload_rejected={payload_rejected} codec_switches={codec_switches} session_h264={session_h264} session_h265={session_h265}"
+		);
 	}
 	if report.capture_events.iter().any(|count| *count != 0)
 		|| report.capture_errors.iter().any(|count| *count != 0)
@@ -835,15 +840,17 @@ fn write_report(report: Report, bytes: &mut usize, writer: &mut impl Write) -> b
 			microphone_discarded,
 		] = report.capture_events;
 		let [not_available, invalidated, busy, other] = report.capture_errors;
-		line.push_str(&format!(
+		let _ = write!(
+			line,
 			" capture: opened={opened} call_ended={call_ended} revision={revision} default_changed={default_changed} device_error={device_error} microphone_error={microphone_error} open_failed={open_failed} microphone_discarded={microphone_discarded} capture_errors: not_available={not_available} invalidated={invalidated} busy={busy} other={other}"
-		));
+		);
 	}
 	if report.device_playback.iter().any(|value| *value != 0) {
 		let [empty_frames, stale_frames] = report.device_playback;
-		line.push_str(&format!(
+		let _ = write!(
+			line,
 			" device_playback: device_empty_frames={empty_frames} device_stale_frames={stale_frames}"
-		));
+		);
 	}
 	if report.stream_audio.iter().any(|value| *value != 0) {
 		let [
@@ -858,15 +865,20 @@ fn write_report(report: Report, bytes: &mut usize, writer: &mut impl Write) -> b
 			bridge_drops,
 			bridge_underruns,
 		] = report.stream_audio;
-		line.push_str(&format!(" stream_audio: decoded_samples={decoded_samples} concealed_samples={concealed_samples} audio_decode_errors={decode_errors} audio_rebufferings={rebufferings} rate_up_samples={rate_up_samples} rate_down_samples={rate_down_samples} audio_buffer_ms={buffer_ms} audio_target_ms={target_ms} bridge_drops={bridge_drops} bridge_underruns={bridge_underruns}"));
+		let _ = write!(
+			line,
+			" stream_audio: decoded_samples={decoded_samples} concealed_samples={concealed_samples} audio_decode_errors={decode_errors} audio_rebufferings={rebufferings} rate_up_samples={rate_up_samples} rate_down_samples={rate_down_samples} audio_buffer_ms={buffer_ms} audio_target_ms={target_ms} bridge_drops={bridge_drops} bridge_underruns={bridge_underruns}"
+		);
 	}
 	if report.video_sizes.last != 0 {
 		let (width, height) = VideoSizes::dimensions(report.video_sizes.last);
 		let (min_width, min_height) = VideoSizes::dimensions(report.video_sizes.min);
 		let (max_width, max_height) = VideoSizes::dimensions(report.video_sizes.max);
-		line.push_str(&format!(
-			" video_size: last={width}x{height} min={min_width}x{min_height} max={max_width}x{max_height} changes={}", report.video_sizes.changes
-		));
+		let _ = write!(
+			line,
+			" video_size: last={width}x{height} min={min_width}x{min_height} max={max_width}x{max_height} changes={}",
+			report.video_sizes.changes
+		);
 	}
 	if report.signal.iter().any(|count| *count != 0) {
 		let [
@@ -888,16 +900,18 @@ fn write_report(report: Report, bytes: &mut usize, writer: &mut impl Write) -> b
 			subscribe_sent,
 			sink_wants_sent,
 		] = report.signal;
-		line.push_str(&format!(
+		let _ = write!(
+			line,
 			" signal: text={text} binary={binary} other={other} ready={ready} session={session} clients={clients} sender={sender} prepare_transition={prepare_transition} execute_transition={execute_transition} prepare_epoch={prepare_epoch} external_sender={external_sender} proposals={proposals} commit={commit} key_package_sent={key_package_sent} transition_ready_sent={transition_ready_sent} subscribe_sent={subscribe_sent} sink_wants_sent={sink_wants_sent}"
-		));
+		);
 	}
 	if matches!(report.scope, Scope::ScreenAudio) {
 		let [inputs, started, excluded, chunks, ready, dropped] = report.capture;
-		line.push_str(&format!(
+		let _ = write!(
+			line,
 			" capture_read={:?} capture_queue={:?} capture_restart={:?} app_inputs={inputs} app_captures={started} app_excluded={excluded} app_chunks={chunks} app_ready={ready} app_dropped={dropped}",
 			report.stages[8], report.stages[9], report.stages[10],
-		));
+		);
 	}
 	line.push('\n');
 	if line.len() > *bytes {
@@ -913,29 +927,9 @@ mod tests {
 	use super::*;
 
 	fn audio_report() -> Report {
-		Report {
-			scope: Scope::Audio,
-			encoder_counts: [0; 2],
-			decoder_counts: [0; 2],
-			at_ms: 0,
-			window_ms: 5_000,
-			video: [0; VIDEO_SLOTS],
-			video_sizes: VideoSizes::default(),
-			stream_audio: [0; 10],
-			device_playback: [0; 2],
-			signal: [0; SIGNAL_SLOTS],
-			capture: [0; 6],
-			capture_events: [0; CAPTURE_SLOTS],
-			capture_errors: [0; CAPTURE_ERROR_SLOTS],
-			stages: [[0; 3]; 11],
-			wakes: 0,
-			resets: 0,
-			drops: 0,
-			stalls: 0,
-			noise_frames: 0,
-			stream_ticks: [0; 8],
-			queued_audio: 0,
-		}
+		let mut report = Report::zero(Scope::Audio);
+		report.window_ms = 5_000;
+		report
 	}
 
 	fn render(report: Report) -> String {

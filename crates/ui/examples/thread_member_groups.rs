@@ -163,11 +163,17 @@ fn main() {
 		pronouns: String::new(),
 		joined_at: None,
 	};
+	let name_colors = |state: &client_core::State, user_id, profile: &model::GuildProfile| {
+		state
+			.profile_roles(user_id, profile)
+			.into_iter()
+			.find(|role| role.color != 0)
+			.map(p::Role::colors)
+	};
 	profile.roles.clear();
 	assert_eq!(state.profile_role_ids(user.id, &profile), &[Id(999)]);
 	assert!(
-		state
-			.profile_name_colors(&user, &profile)
+		name_colors(&state, user.id, &profile)
 			.unwrap()
 			.secondary
 			.is_some()
@@ -178,19 +184,16 @@ fn main() {
 	};
 	member.roles.clear();
 	assert!(state.profile_role_ids(user.id, &profile).is_empty());
-	assert_eq!(state.profile_name_colors(&user, &profile), None);
+	assert_eq!(name_colors(&state, user.id, &profile), None);
 	state.members = None;
 	assert_eq!(state.profile_role_ids(user.id, &profile), &[Id(999)]);
-	assert!(state.profile_name_colors(&user, &profile).is_some());
+	assert!(name_colors(&state, user.id, &profile).is_some());
 	let own = state.user.as_ref().unwrap().clone();
 	state.permissions.guilds.get_mut(&guild).unwrap().member = Some(p::Member {
 		roles: vec![],
 		timeout_until: None,
 	});
 	assert!(state.profile_role_ids(own.id, &profile).is_empty());
-	assert_eq!(state.profile_name_colors(&own, &profile), None);
-	let mut webhook = user.clone();
-	webhook.webhook = true;
-	assert_eq!(state.profile_name_colors(&webhook, &profile), None);
+	assert_eq!(name_colors(&state, own.id, &profile), None);
 	println!("Thread gradients, muted offline names and current profile assignments verified.");
 }

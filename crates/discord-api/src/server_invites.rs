@@ -1,4 +1,4 @@
-use crate::{DiscordApi, Failure};
+use crate::{DiscordApi, Failure, reconcile_failure, write_failure};
 use discord_protocol::server_invites as wire;
 use model::{
 	Id,
@@ -129,21 +129,6 @@ impl DiscordApi {
 		}
 	}
 }
-fn reconcile_failure(failure: Failure) -> Failure {
-	if failure.ends_session() {
-		failure
-	} else {
-		Failure::Ambiguous
-	}
-}
-fn write_failure(failure: Failure) -> Failure {
-	if failure == Failure::Capacity {
-		Failure::Ambiguous
-	} else {
-		failure
-	}
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;

@@ -43,7 +43,7 @@ fn frame_with_maximized(
 
 		// The desktop shows resize handles alongside the strip; include them
 		// so corner clicks are tested against the real hit-testing stack.
-		crate::design::window_resize(ui.ctx());
+		crate::design::window_resize_if(ui.ctx(), cfg!(target_os = "windows"));
 	});
 	let commands = output.viewport_output[&egui::ViewportId::ROOT]
 		.commands

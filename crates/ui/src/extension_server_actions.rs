@@ -1,17 +1,8 @@
 //! Extension server controls reuse the same permission and stale-state admission as the UI.
-use crate::MessagingUi;
+use crate::{MessagingUi, extension_actions::id};
 use client_core::{Command, State};
 use extensions::{AppAction, RolePatch, ServerSettingsPatch};
 use model::{Id, Patch, server_admin, server_roles, server_settings};
-
-fn id(value: &str) -> Result<Id, String> {
-	value
-		.parse::<u64>()
-		.ok()
-		.filter(|value| *value != 0)
-		.map(Id)
-		.ok_or_else(|| "Invalid identifier".into())
-}
 
 fn optional_id(value: Option<String>, clear: bool) -> Result<Patch<Id>, String> {
 	if clear {
@@ -83,13 +74,6 @@ fn role_edit(value: RolePatch) -> Result<server_roles::Edit, String> {
 			value.unicode_emoji.map_or(Patch::Absent, Patch::Value)
 		},
 	})
-}
-
-fn queue(command: Option<Command>, commands: &mut Vec<Command>) -> Result<(), String> {
-	commands.push(command.ok_or(
-		"This action is unavailable with the current permissions, loaded data or pending operation",
-	)?);
-	Ok(())
 }
 
 impl MessagingUi {
@@ -198,7 +182,11 @@ impl MessagingUi {
 			),
 			_ => return Err("Unsupported app action".into()),
 		};
-		queue(command, commands)
+		crate::extension_actions::queue(
+			command,
+			commands,
+			"This action is unavailable with the current permissions, loaded data or pending operation",
+		)
 	}
 }
 

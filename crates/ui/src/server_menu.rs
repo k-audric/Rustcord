@@ -107,8 +107,7 @@ impl ServerMenu {
 		}
 		false
 	}
-	/// "Show All Channels" and "Browse Channels", once the opt-in settings are known.
-	pub fn channel_list_items(&mut self, ui: &mut egui::Ui, state: &State, guild: Id) {
+	pub(crate) fn show_all_item(&mut self, ui: &mut egui::Ui, state: &State, guild: Id) {
 		let Some(opt_in) = state.channel_list_opt_in(guild) else {
 			return;
 		};
@@ -129,6 +128,13 @@ impl ServerMenu {
 				Some((guild, client_core::channel_list::Change::ShowAll(!show_all)));
 			ui.close();
 		}
+	}
+	/// "Show All Channels" and "Browse Channels", once the opt-in settings are known.
+	pub fn channel_list_items(&mut self, ui: &mut egui::Ui, state: &State, guild: Id) {
+		if state.channel_list_opt_in(guild).is_none() {
+			return;
+		}
+		self.show_all_item(ui, state, guild);
 		if crate::context_menu::action(
 			ui,
 			crate::context_menu::Leading::Icon(icons::Icon::Search),
@@ -390,22 +396,64 @@ impl ServerMenu {
 			_ => None,
 		}
 	}
-	pub fn rail_read_item(&mut self, ui: &mut egui::Ui, state: &State, guild: Id) {
-		if ui
-			.add_enabled_ui(state.can_mark_guild_read(guild), |ui| {
-				crate::context_menu::action(
-					ui,
-					crate::context_menu::Leading::Icon(icons::Icon::Check),
-					"server-menu-read-item-mark-as-read",
-					false,
-				)
-			})
-			.inner
+	fn mute_items(&mut self, ui: &mut egui::Ui, state: &State, guild: Id) {
+		if state.server_notification_settings(guild).muted == Some(true)
+			&& crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(icons::Icon::Bell),
+				"Unmute Server",
+				false,
+			)
 			.clicked()
 		{
-			self.mark_read_requested = Some(guild);
+			self.notification_write_requested = Some((
+				guild,
+				client_core::server_actions::NotificationOptions {
+					muted: Some(false),
+					..Default::default()
+				},
+			));
 			ui.close();
 		}
+		crate::context_menu::submenu_with_options(
+			ui,
+			crate::context_menu::Leading::Icon(icons::Icon::Bell),
+			"Mute Server",
+			None,
+			egui::PopupCloseBehavior::CloseOnClick,
+			|ui| self.mute_submenu_contents(ui, guild),
+		);
+	}
+	fn hide_muted_item_raw(&mut self, ui: &mut egui::Ui, guild: Id, hide_muted: bool) {
+		if crate::context_menu::checkbox_with_leading(
+			ui,
+			crate::context_menu::Leading::Icon(icons::Icon::EyeSlash),
+			"channel-menu-sidebar-context-hide-muted-channels",
+			hide_muted,
+			false,
+		)
+		.clicked()
+		{
+			self.hide_muted_requested = Some((guild, !hide_muted));
+			ui.close();
+		}
+	}
+	fn edit_profile_item(&mut self, ui: &mut egui::Ui, state: &State, guild: Id, label: &str) {
+		if state.user.is_some()
+			&& crate::context_menu::action(
+				ui,
+				crate::context_menu::Leading::Icon(icons::Icon::Pencil),
+				label,
+				false,
+			)
+			.clicked()
+		{
+			self.edit_profile_requested = Some(guild);
+			ui.close();
+		}
+	}
+	pub fn rail_read_item(&mut self, ui: &mut egui::Ui, state: &State, guild: Id) {
+		let _ = self.read_item(ui, state, guild);
 	}
 	pub fn rail_invite_item(
 		&mut self,
@@ -422,7 +470,7 @@ impl ServerMenu {
 				crate::context_menu::action(
 					ui,
 					crate::context_menu::Leading::Icon(icons::Icon::AddPeople),
-					"Invite to Server",
+					"server-menu-header-create-invite",
 					false,
 				)
 			})
@@ -436,36 +484,8 @@ impl ServerMenu {
 		false
 	}
 	pub fn rail_mute_items(&mut self, ui: &mut egui::Ui, state: &State, guild: Id) {
-		let current = state.server_notification_settings(guild);
 		let available = state.can_update_server_notifications(guild);
-		ui.add_enabled_ui(available, |ui| {
-			if current.muted == Some(true)
-				&& crate::context_menu::action(
-					ui,
-					crate::context_menu::Leading::Icon(icons::Icon::Bell),
-					"Unmute Server",
-					false,
-				)
-				.clicked()
-			{
-				self.notification_write_requested = Some((
-					guild,
-					client_core::server_actions::NotificationOptions {
-						muted: Some(false),
-						..Default::default()
-					},
-				));
-				ui.close();
-			}
-			crate::context_menu::submenu_with_options(
-				ui,
-				crate::context_menu::Leading::Icon(icons::Icon::Bell),
-				"Mute Server",
-				None,
-				egui::PopupCloseBehavior::CloseOnClick,
-				|ui| self.mute_submenu_contents(ui, guild),
-			);
-		});
+		ui.add_enabled_ui(available, |ui| self.mute_items(ui, state, guild));
 	}
 	pub fn rail_notifications_menu(
 		&mut self,
@@ -495,111 +515,24 @@ impl ServerMenu {
 			&& (state.demo || state.gateway_connected)
 			&& !state.channel_action_pending())
 			|| state.can_update_server_notifications(guild);
-		let response = ui
-			.add_enabled_ui(available, |ui| {
-				crate::context_menu::checkbox_with_leading(
-					ui,
-					crate::context_menu::Leading::Icon(icons::Icon::EyeSlash),
-					"channel-menu-sidebar-context-hide-muted-channels",
-					hide_muted,
-					false,
-				)
-			})
-			.inner;
-		if response.clicked() {
-			self.hide_muted_requested = Some((guild, !hide_muted));
-			ui.close();
-		}
+		ui.add_enabled_ui(available, |ui| {
+			self.hide_muted_item_raw(ui, guild, hide_muted);
+		});
 	}
 	pub fn rail_show_all_item(&mut self, ui: &mut egui::Ui, state: &State, guild: Id) {
-		let Some(opt_in) = state.channel_list_opt_in(guild) else {
-			return;
-		};
-		let show_all = !opt_in;
-		let response = ui
-			.add_enabled_ui(state.can_change_channel_list(guild), |ui| {
-				crate::context_menu::checkbox_with_leading(
-					ui,
-					crate::context_menu::Leading::Icon(icons::Icon::Hash),
-					"channel-browser-show-all-channels",
-					show_all,
-					false,
-				)
-			})
-			.inner;
-		if response.clicked() {
-			self.channel_list_requested =
-				Some((guild, client_core::channel_list::Change::ShowAll(!show_all)));
-			ui.close();
-		}
+		self.show_all_item(ui, state, guild);
 	}
 	pub fn rail_settings_item(&mut self, ui: &mut egui::Ui, state: &State, guild: Id) -> bool {
-		if Self::has_settings(state, guild)
-			&& crate::context_menu::action(
-				ui,
-				crate::context_menu::Leading::Icon(icons::Icon::Gear),
-				"server-menu-settings-item-server-settings",
-				false,
-			)
-			.clicked()
-		{
-			self.settings_requested = Some(guild);
-			ui.close();
-			return true;
-		}
-		false
+		self.settings_item(ui, state, guild)
 	}
 	pub fn rail_privacy_item(&mut self, ui: &mut egui::Ui, state: &mut State, guild: Id) {
-		if crate::context_menu::action(
-			ui,
-			crate::context_menu::Leading::Icon(icons::Icon::Lock),
-			"Privacy Settings",
-			false,
-		)
-		.clicked()
-		{
-			self.open_privacy(state, guild);
-			ui.close();
-		}
+		let _ = self.privacy_item(ui, state, guild);
 	}
 	pub fn rail_edit_profile_item(&mut self, ui: &mut egui::Ui, state: &State, guild: Id) {
-		if state.user.is_some()
-			&& crate::context_menu::action(
-				ui,
-				crate::context_menu::Leading::Icon(icons::Icon::Pencil),
-				"Edit Per-server Profile",
-				false,
-			)
-			.clicked()
-		{
-			self.edit_profile_requested = Some(guild);
-			ui.close();
-		}
+		self.edit_profile_item(ui, state, guild, "Edit Per-server Profile");
 	}
 	pub fn rail_leave_item(&mut self, ui: &mut egui::Ui, state: &mut State, guild: Id) -> bool {
-		if state.leave_server_reason(guild).is_some() {
-			return false;
-		}
-		let available = !state.server_action_pending()
-			&& !state.server_invite_pending()
-			&& (state.demo || state.gateway_connected);
-		if ui
-			.add_enabled_ui(available, |ui| {
-				crate::context_menu::action(
-					ui,
-					crate::context_menu::Leading::Icon(icons::Icon::ArrowRight),
-					"Leave Server",
-					true,
-				)
-			})
-			.inner
-			.clicked()
-		{
-			self.open_leave(state, guild);
-			ui.close();
-			return true;
-		}
-		false
+		self.leave_item(ui, state, guild)
 	}
 	pub fn rail_copy_info_menu(&self, ui: &mut egui::Ui, state: &State, guild: Id) {
 		let name = state.guild(guild).map(|g| g.name.clone());
@@ -611,17 +544,7 @@ impl ServerMenu {
 			egui::PopupCloseBehavior::CloseOnClick,
 			|ui| {
 				ui.set_width(180.0);
-				if crate::context_menu::action(
-					ui,
-					crate::context_menu::Leading::IdBadge,
-					"Copy Server ID",
-					false,
-				)
-				.clicked()
-				{
-					design::copy_text(ui.ctx(), guild.0.to_string(), "Copied server ID");
-					ui.close();
-				}
+				self.copy_id_item(ui, guild);
 				if let Some(name) = name
 					&& crate::context_menu::action(
 						ui,
@@ -859,60 +782,14 @@ impl ServerMenu {
 						ui.close();
 					}
 				}
-				if state.user.is_some()
-					&& crate::context_menu::action(
-						ui,
-						crate::context_menu::Leading::Icon(icons::Icon::Pencil),
-						"Edit Server Profile",
-						false,
-					)
-					.clicked()
-				{
-					self.edit_profile_requested = Some(guild);
-					ui.close();
-				}
+				self.edit_profile_item(ui, state, guild, "Edit Server Profile");
 				self.notifications_item(ui, state, guild);
 				if state.can_update_server_notifications(guild) {
-					if state.server_notification_settings(guild).muted == Some(true)
-						&& crate::context_menu::action(
-							ui,
-							crate::context_menu::Leading::Icon(icons::Icon::Bell),
-							"Unmute Server",
-							false,
-						)
-						.clicked()
-					{
-						self.notification_write_requested = Some((
-							guild,
-							client_core::server_actions::NotificationOptions {
-								muted: Some(false),
-								..Default::default()
-							},
-						));
-						ui.close();
-					}
-					crate::context_menu::submenu_with_options(
-						ui,
-						crate::context_menu::Leading::Icon(icons::Icon::Bell),
-						"Mute Server",
-						None,
-						egui::PopupCloseBehavior::CloseOnClick,
-						|ui| self.mute_submenu_contents(ui, guild),
-					);
+					self.mute_items(ui, state, guild);
 				}
 				self.privacy_item(ui, state, guild);
 				if let Some(hide_muted) = state.hides_muted_channels(guild) {
-					let response = crate::context_menu::checkbox_with_leading(
-						ui,
-						crate::context_menu::Leading::Icon(icons::Icon::EyeSlash),
-						"channel-menu-sidebar-context-hide-muted-channels",
-						hide_muted,
-						false,
-					);
-					if response.clicked() {
-						self.hide_muted_requested = Some((guild, !hide_muted));
-						ui.close();
-					}
+					self.hide_muted_item_raw(ui, guild, hide_muted);
 				}
 				self.channel_list_items(ui, state, guild);
 				if ui

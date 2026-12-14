@@ -280,7 +280,6 @@ impl CallCues {
 					.any(|user| *user != 0 && !previous_streamers.contains(user))
 			})
 			.then_some(Sound::ScreenShareOn);
-		// ponytail: membership scans are capped at 64 IDs; no per-frame set allocation.
 		let membership_cue = self.peers.replace(peers).and_then(|previous| {
 			if previous
 				.iter()

@@ -388,8 +388,6 @@ impl Icon {
 	}
 }
 
-/// Decoded per upload rather than cached: the texture owns the pixels afterwards, and a
-/// retained copy would keep 1.7 MB alive for the whole session.
 fn decoded() -> egui::ColorImage {
 	let image = image::load_from_memory_with_format(ATLAS, image::ImageFormat::Png)
 		.expect("bundled icon atlas")

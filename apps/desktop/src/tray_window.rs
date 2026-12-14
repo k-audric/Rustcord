@@ -286,50 +286,6 @@ fn usable(
 
 #[cfg(test)]
 mod tests {
-	use super::{HIDE_CONFIRM_FRAMES, HideOutcome, hide_outcome};
-
-	#[test]
-	fn hide_confirmed_when_window_disappears_or_minimizes() {
-		assert_eq!(
-			hide_outcome(0, Some(false), None),
-			HideOutcome::Hidden,
-			"an unmapped window is hidden"
-		);
-		assert_eq!(
-			hide_outcome(0, Some(true), Some(true)),
-			HideOutcome::Hidden,
-			"a minimized window is hidden even though it stays mapped"
-		);
-	}
-
-	#[test]
-	fn hide_stays_pending_within_the_frame_budget() {
-		assert_eq!(
-			hide_outcome(0, Some(true), Some(false)),
-			HideOutcome::Pending,
-			"the compositor gets frames to apply the hide"
-		);
-		assert_eq!(
-			hide_outcome(HIDE_CONFIRM_FRAMES - 1, Some(true), None),
-			HideOutcome::Pending,
-			"unknown minimized state does not fail the hide early"
-		);
-	}
-
-	#[test]
-	fn hide_fails_when_window_stays_visible_past_the_budget() {
-		assert_eq!(
-			hide_outcome(HIDE_CONFIRM_FRAMES, Some(true), Some(false)),
-			HideOutcome::Failed,
-			"a still visible window means the compositor ignored the hide"
-		);
-		assert_eq!(
-			hide_outcome(HIDE_CONFIRM_FRAMES, Some(true), None),
-			HideOutcome::Failed,
-			"missing minimized state cannot confirm a hide either"
-		);
-	}
-
 	/// niri and Sway drop Wayland minimize requests: hiding to the tray there left the close
 	/// cancelled and the window on screen, so nothing could close it.
 	#[test]

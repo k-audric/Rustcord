@@ -770,73 +770,61 @@ impl LocalStore {
 		)?;
 		Ok(())
 	}
-	/// Application-wide opt-in; an absent override never enables activity sharing.
-	pub fn game_activity_enabled(&self) -> Result<bool> {
+	fn singleton_bool(&self, select_sql: &str, default: bool) -> Result<bool> {
 		let stored = self
 			.0
-			.query_row(
-				"SELECT enabled FROM game_activity WHERE singleton=1",
-				[],
-				|row| {
-					Ok(match row.get_ref(0)? {
-						rusqlite::types::ValueRef::Integer(enabled @ 0..=1) => Some(enabled == 1),
-						_ => None,
-					})
-				},
-			)
+			.query_row(select_sql, [], |row| {
+				Ok(match row.get_ref(0)? {
+					rusqlite::types::ValueRef::Integer(enabled @ 0..=1) => Some(enabled == 1),
+					_ => None,
+				})
+			})
 			.optional()?;
 		match stored {
-			None => Ok(false),
+			None => Ok(default),
 			Some(Some(enabled)) => Ok(enabled),
 			Some(None) => Err(StoreError::Incompatible),
 		}
 	}
-	pub fn save_game_activity_enabled(&self, enabled: bool) -> Result<()> {
-		if enabled {
-			self.0.execute(
-				"INSERT INTO game_activity(singleton,enabled) VALUES(1,1)
-                ON CONFLICT(singleton) DO UPDATE SET enabled=1",
-				[],
-			)?;
+	fn save_singleton_bool(
+		&self,
+		store_override: bool,
+		upsert_sql: &str,
+		delete_sql: &str,
+	) -> Result<()> {
+		if store_override {
+			self.0.execute(upsert_sql, [])?;
 		} else {
-			self.0
-				.execute("DELETE FROM game_activity WHERE singleton=1", [])?;
+			self.0.execute(delete_sql, [])?;
 		}
 		Ok(())
+	}
+	/// Application-wide opt-in; an absent override never enables activity sharing.
+	pub fn game_activity_enabled(&self) -> Result<bool> {
+		self.singleton_bool("SELECT enabled FROM game_activity WHERE singleton=1", false)
+	}
+	pub fn save_game_activity_enabled(&self, enabled: bool) -> Result<()> {
+		self.save_singleton_bool(
+			enabled,
+			"INSERT INTO game_activity(singleton,enabled) VALUES(1,1)
+                ON CONFLICT(singleton) DO UPDATE SET enabled=1",
+			"DELETE FROM game_activity WHERE singleton=1",
+		)
 	}
 	/// Application-wide opt-out; an absent override keeps the tray icon enabled.
 	pub fn minimize_to_tray(&self) -> Result<bool> {
-		let stored = self
-			.0
-			.query_row(
-				"SELECT enabled FROM minimize_to_tray WHERE singleton=1",
-				[],
-				|row| {
-					Ok(match row.get_ref(0)? {
-						rusqlite::types::ValueRef::Integer(enabled @ 0..=1) => Some(enabled == 1),
-						_ => None,
-					})
-				},
-			)
-			.optional()?;
-		match stored {
-			None => Ok(true),
-			Some(Some(enabled)) => Ok(enabled),
-			Some(None) => Err(StoreError::Incompatible),
-		}
+		self.singleton_bool(
+			"SELECT enabled FROM minimize_to_tray WHERE singleton=1",
+			true,
+		)
 	}
 	pub fn save_minimize_to_tray(&self, enabled: bool) -> Result<()> {
-		if enabled {
-			self.0
-				.execute("DELETE FROM minimize_to_tray WHERE singleton=1", [])?;
-		} else {
-			self.0.execute(
-				"INSERT INTO minimize_to_tray(singleton,enabled) VALUES(1,0)
+		self.save_singleton_bool(
+			!enabled,
+			"INSERT INTO minimize_to_tray(singleton,enabled) VALUES(1,0)
                 ON CONFLICT(singleton) DO UPDATE SET enabled=0",
-				[],
-			)?;
-		}
-		Ok(())
+			"DELETE FROM minimize_to_tray WHERE singleton=1",
+		)
 	}
 	/// Application-wide settings survive account logout; missing override means defaults.
 	pub fn reading_preferences(&self) -> Result<ReadingPreferences> {
@@ -2381,51 +2369,6 @@ mod tests {
 		));
 	}
 	#[test]
-	fn emoticon_conversion_defaults_off_and_persists_across_reopens() {
-		let legacy: AppPreferences = serde_json::from_str("{}").unwrap();
-		assert!(!legacy.convert_emoticons);
-		let root = std::env::temp_dir().join(format!("rustcord-emoticons-{}", std::process::id()));
-		std::fs::create_dir(&root).unwrap();
-		let path = root.join("preferences.sqlite3");
-		for enabled in [true, false] {
-			{
-				let store = LocalStore::open(&path).unwrap();
-				let mut preferences = store.app_preferences().unwrap();
-				assert_eq!(preferences.convert_emoticons, !enabled);
-				preferences.convert_emoticons = enabled;
-				store.save_app_preferences(&preferences).unwrap();
-			}
-			let store = LocalStore::open(&path).unwrap();
-			assert_eq!(store.app_preferences().unwrap().convert_emoticons, enabled);
-		}
-		std::fs::remove_dir_all(root).unwrap();
-	}
-
-	#[test]
-	fn collapsed_message_requests_defaults_open_and_persists_across_reopens() {
-		let legacy: AppPreferences = serde_json::from_str("{}").unwrap();
-		assert!(!legacy.message_requests_collapsed);
-		let root =
-			std::env::temp_dir().join(format!("rustcord-message-requests-{}", std::process::id()));
-		std::fs::create_dir(&root).unwrap();
-		let path = root.join("preferences.sqlite3");
-		for collapsed in [true, false] {
-			{
-				let store = LocalStore::open(&path).unwrap();
-				let mut preferences = store.app_preferences().unwrap();
-				assert_eq!(preferences.message_requests_collapsed, !collapsed);
-				preferences.message_requests_collapsed = collapsed;
-				store.save_app_preferences(&preferences).unwrap();
-			}
-			let store = LocalStore::open(&path).unwrap();
-			assert_eq!(
-				store.app_preferences().unwrap().message_requests_collapsed,
-				collapsed
-			);
-		}
-		std::fs::remove_dir_all(root).unwrap();
-	}
-	#[test]
 	fn app_preferences_round_trip_and_reject_invalid_replacement() {
 		let store = LocalStore::initialize(Connection::open_in_memory().unwrap()).unwrap();
 		assert_eq!(store.app_preferences().unwrap(), AppPreferences::default());
@@ -2505,6 +2448,8 @@ mod tests {
 			},
 			hide_blocked_messages: true,
 			hide_ignored_messages: true,
+			convert_emoticons: true,
+			message_requests_collapsed: true,
 			voice_noise_suppression: true,
 			voice_processing: Some(model::voice_settings::VoiceProcessing::from_legacy(true)),
 			voice_always_preview_video: true,

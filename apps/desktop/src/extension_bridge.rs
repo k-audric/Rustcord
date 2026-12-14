@@ -1,5 +1,5 @@
 //! Maps the bounded extension worker to native UI requests; no plugin runs here.
-use crate::extensions::{Event, ExtensionHost, InstallSource, InstalledExtension, Job, Starter};
+use crate::extensions::{Event, ExtensionHost, InstallSource, InstalledExtension, Job};
 use client_core::State;
 use eframe::egui;
 use extensions::{
@@ -181,7 +181,6 @@ pub struct Bridge {
 	scope: Option<(u64, Option<String>)>,
 	pending: BTreeMap<u64, Pending>,
 	installed: Vec<InstalledExtension>,
-	starters: BTreeMap<String, Starter>,
 	disabled: BTreeSet<String>,
 	catalog: BTreeMap<String, CatalogEntry>,
 	imported: Option<InstallSource>,
@@ -207,6 +206,17 @@ pub struct Bridge {
 	/// (deep-copied) every frame.
 	published_interface: Option<ui::PluginInterface>,
 }
+fn enabled_plugins_in<'a>(
+	installed: &'a [InstalledExtension],
+	disabled: &'a BTreeSet<String>,
+	capability: Capability,
+) -> impl Iterator<Item = &'a InstalledExtension> + Clone {
+	installed.iter().filter(move |entry| {
+		entry.error.is_none()
+			&& !disabled.contains(&entry.manifest.id)
+			&& entry.manifest.capabilities.contains(&capability)
+	})
+}
 impl Bridge {
 	fn tick_pending(&self, generation: u64, id: &str) -> bool {
 		self.pending
@@ -217,17 +227,16 @@ impl Bridge {
 		std::mem::take(&mut self.rich_presence_changed)
 	}
 
+	fn enabled_plugins(
+		&self,
+		capability: Capability,
+	) -> impl Iterator<Item = &InstalledExtension> + Clone {
+		enabled_plugins_in(&self.installed, &self.disabled, capability)
+	}
+
 	/// Deterministic precedence for the bounded installed set. Disabled/failed plugins never publish.
 	pub fn rich_presence(&self) -> Option<&extensions::CustomRichPresence> {
-		self.installed
-			.iter()
-			.filter(|entry| entry.error.is_none() && !self.disabled.contains(&entry.manifest.id))
-			.filter(|entry| {
-				entry
-					.manifest
-					.capabilities
-					.contains(&Capability::RichPresence)
-			})
+		self.enabled_plugins(Capability::RichPresence)
 			.filter(|entry| entry.rich_presence.is_some())
 			.min_by_key(|entry| &entry.manifest.id)
 			.and_then(|entry| entry.rich_presence.as_deref())
@@ -235,15 +244,7 @@ impl Bridge {
 
 	/// Interface tweaks requested by enabled, working plugins that declare the capability.
 	pub fn interface_tweaks(&self) -> BTreeSet<extensions::InterfaceTweak> {
-		self.installed
-			.iter()
-			.filter(|entry| entry.error.is_none() && !self.disabled.contains(&entry.manifest.id))
-			.filter(|entry| {
-				entry
-					.manifest
-					.capabilities
-					.contains(&Capability::InterfaceTweaks)
-			})
+		self.enabled_plugins(Capability::InterfaceTweaks)
 			.flat_map(|entry| entry.interface_tweaks.iter().copied())
 			.collect()
 	}
@@ -251,15 +252,7 @@ impl Bridge {
 	/// The interface the enabled granted plugin with the lowest id last returned, with its
 	/// owning plugin id. Disabled, failed and ungranted plugins never publish.
 	pub fn plugin_interface(&self) -> Option<ui::PluginInterface> {
-		self.installed
-			.iter()
-			.filter(|entry| entry.error.is_none() && !self.disabled.contains(&entry.manifest.id))
-			.filter(|entry| {
-				entry
-					.manifest
-					.capabilities
-					.contains(&Capability::InterfaceUi)
-			})
+		self.enabled_plugins(Capability::InterfaceUi)
 			.filter_map(|entry| entry.interface_ui.as_ref().map(|tree| (entry, tree)))
 			.min_by_key(|(entry, _)| &entry.manifest.id)
 			.map(|(entry, tree)| ui::PluginInterface {
@@ -282,16 +275,7 @@ impl Bridge {
 		if !self.start_screen_loaded {
 			return;
 		}
-		let plugins = self
-			.installed
-			.iter()
-			.filter(|entry| entry.error.is_none() && !self.disabled.contains(&entry.manifest.id))
-			.filter(|entry| {
-				entry
-					.manifest
-					.capabilities
-					.contains(&Capability::StartScreen)
-			})
+		let plugins = enabled_plugins_in(&self.installed, &self.disabled, Capability::StartScreen)
 			.map(|entry| (entry.manifest.id.as_str(), &entry.start_screen));
 		self.start_screen.reconcile(account, plugins);
 	}
@@ -311,10 +295,7 @@ impl Bridge {
 		}
 		self.api_proxy_loaded = true;
 		self.api_proxy_saved = self
-			.installed
-			.iter()
-			.filter(|entry| entry.error.is_none() && !self.disabled.contains(&entry.manifest.id))
-			.filter(|entry| entry.manifest.capabilities.contains(&Capability::ApiProxy))
+			.enabled_plugins(Capability::ApiProxy)
 			.filter(|entry| entry.api_proxy.is_some())
 			.min_by_key(|entry| &entry.manifest.id)
 			.and_then(|entry| entry.api_proxy.clone())
@@ -796,11 +777,7 @@ impl Bridge {
 						);
 					}
 				}
-				Ok(Event::Loaded {
-					catalog,
-					installed,
-					starters,
-				}) => {
+				Ok(Event::Loaded { catalog, installed }) => {
 					if let Some(catalog) = catalog {
 						self.catalog = catalog
 							.entries
@@ -809,10 +786,6 @@ impl Bridge {
 							.map(|entry| (entry.manifest.id.clone(), entry))
 							.collect();
 					}
-					self.starters = starters
-						.into_iter()
-						.map(|entry| (source_id(&entry.source).to_owned(), entry))
-						.collect();
 					self.disabled = installed
 						.iter()
 						.filter(|e| e.error.is_some())
@@ -1653,17 +1626,11 @@ impl Bridge {
 		}
 	}
 	fn source_for(&self, id: &str, sha256: &str, reviewed: bool) -> Option<InstallSource> {
-		self.starters
+		self.catalog
 			.get(id)
-			.filter(|entry| reviewed && source_hash(&entry.source) == sha256)
-			.map(|entry| entry.source.clone())
-			.or_else(|| {
-				self.catalog
-					.get(id)
-					.filter(|entry| reviewed && entry.sha256 == sha256)
-					.cloned()
-					.map(InstallSource::Catalog)
-			})
+			.filter(|entry| reviewed && entry.sha256 == sha256)
+			.cloned()
+			.map(InstallSource::Catalog)
 			.or_else(|| {
 				self.imported
 					.as_ref()
@@ -1704,35 +1671,6 @@ impl Bridge {
 				)
 			})
 			.collect();
-		for (id, starter) in &self.starters {
-			if entries.contains_key(id) {
-				continue;
-			}
-			let InstallSource::Bundled {
-				manifest, sha256, ..
-			} = &starter.source
-			else {
-				continue;
-			};
-			entries.insert(
-				id.clone(),
-				ExtensionEntry {
-					manifest: manifest.clone(),
-					description: starter.description.into(),
-					preview: None,
-					theme_preview: starter.theme.clone(),
-					cover_image: None,
-					local_theme: false,
-					sha256: sha256.clone(),
-					reviewed: true,
-					download_bytes: starter.download_bytes,
-					enabled: false,
-					update_available: false,
-					update_manifest: None,
-					cleanup_pending: false,
-				},
-			);
-		}
 		for installed in &self.installed {
 			let available = entries.get(&installed.manifest.id).filter(|entry| {
 				!installed.local_theme
@@ -1923,16 +1861,14 @@ impl Bridge {
 fn source_id(source: &InstallSource) -> &str {
 	match source {
 		InstallSource::Catalog(entry) => &entry.manifest.id,
-		InstallSource::Local { manifest, .. } | InstallSource::Bundled { manifest, .. } => {
-			&manifest.id
-		}
+		InstallSource::Local { manifest, .. } => &manifest.id,
 	}
 }
 
 fn source_hash(source: &InstallSource) -> &str {
 	match source {
 		InstallSource::Catalog(entry) => &entry.sha256,
-		InstallSource::Local { sha256, .. } | InstallSource::Bundled { sha256, .. } => sha256,
+		InstallSource::Local { sha256, .. } => sha256,
 	}
 }
 
@@ -2709,27 +2645,11 @@ mod tests {
 			download_bytes: 100,
 			release_url: "https://example.org/release.json".into(),
 		};
-		let starter = Starter {
-			source: InstallSource::Bundled {
-				bytes: b"synthetic",
-				sha256: catalog.sha256.clone(),
-				manifest: catalog.manifest.clone(),
-			},
-			theme: None,
-			description: "Synthetic fixture",
-			download_bytes: 100,
-		};
-		let mut bridge = Bridge {
+		let bridge = Bridge {
 			imported: Some(imported),
-			starters: BTreeMap::from([(id.clone(), starter)]),
 			catalog: BTreeMap::from([(id.clone(), catalog)]),
 			..Default::default()
 		};
-		assert!(matches!(
-			bridge.source_for(&id, &"b".repeat(64), true),
-			Some(InstallSource::Bundled { .. })
-		));
-		bridge.starters.clear();
 		assert!(matches!(
 			bridge.source_for(&id, &"b".repeat(64), true),
 			Some(InstallSource::Catalog(_))

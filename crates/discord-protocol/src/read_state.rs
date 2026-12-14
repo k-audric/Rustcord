@@ -131,11 +131,6 @@ pub struct LatestChannel {
 	#[serde(default)]
 	pub last_message_id: Patch<Id>,
 }
-#[derive(Deserialize)]
-pub struct PassiveUpdate {
-	#[serde(default, deserialize_with = "nullable_account_entries")]
-	pub updated_channels: Vec<LatestChannel>,
-}
 
 #[cfg(test)]
 mod tests {
@@ -190,18 +185,5 @@ mod tests {
 		assert!(
 			crate::decode::<Snapshot>(&serde_json::to_vec(&oversized["entries"]).unwrap()).is_err()
 		);
-		let update:PassiveUpdate=crate::decode(br#"{"updated_channels":[{"id":"1"},{"id":"2","last_message_id":null},{"id":"3","last_message_id":"4"}]}"#).unwrap();
-		assert!(matches!(
-			update.updated_channels[0].last_message_id,
-			Patch::Absent
-		));
-		assert!(matches!(
-			update.updated_channels[1].last_message_id,
-			Patch::Null
-		));
-		assert!(matches!(
-			update.updated_channels[2].last_message_id,
-			Patch::Value(Id(4))
-		));
 	}
 }

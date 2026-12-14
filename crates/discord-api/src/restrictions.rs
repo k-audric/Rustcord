@@ -146,10 +146,7 @@ mod tests {
 		Arc,
 		atomic::{AtomicUsize, Ordering},
 	};
-	use tokio::{
-		io::{AsyncReadExt, AsyncWriteExt},
-		net::TcpListener,
-	};
+	use tokio::net::TcpListener;
 
 	/// Answers each request with the next body as HTTP 403 and reports how many arrived.
 	async fn serve(bodies: &'static [&'static str]) -> (DiscordApi, Arc<AtomicUsize>) {
@@ -169,20 +166,15 @@ mod tests {
 		let count = served.clone();
 		tokio::spawn(async move {
 			for body in bodies {
-				let (mut socket, _) = listener.accept().await.unwrap();
-				let mut buffer = [0; 4096];
-				let _ = socket.read(&mut buffer).await.unwrap();
+				let (mut socket, _) = crate::test_http::accept(&listener).await;
 				count.fetch_add(1, Ordering::SeqCst);
-				socket
-					.write_all(
-						format!(
-							"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-							body.len()
-						)
-						.as_bytes(),
-					)
-					.await
-					.unwrap();
+				crate::test_http::reply(
+					&mut socket,
+					status,
+					"Content-Type: application/json\r\n",
+					body,
+				)
+				.await;
 			}
 		});
 		(api, served)

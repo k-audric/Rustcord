@@ -13,9 +13,8 @@ use std::{
 const MAX_WINDOWS: usize = 16; // The shared row/byte budget below evicts sooner for long windows.
 /// Hover preloads may hold only a few windows, so a sweep cannot push out visited conversations.
 const MAX_SPECULATIVE: usize = 3;
-/// ponytail: trusting an untouched window assumes the gateway delivered every edit, deletion and
-/// reaction for the channel since it was parked (unverified for very large guilds). The age cap
-/// bounds that risk; a per-channel server revision would allow longer trust.
+/// Trusting a parked window assumes the gateway delivered every edit, deletion and reaction
+/// (unverified for very large guilds); the age cap bounds drift.
 const TRUST_AGE: Duration = Duration::from_secs(5 * 60);
 const MAX_ROWS: usize = 1500 - 25; // Reserve the one bounded search/pins page.
 const MAX_BYTES: usize = 16 * 1024 * 1024 - 66 * 1024; // Page plus query/view metadata.

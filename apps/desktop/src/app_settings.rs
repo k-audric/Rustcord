@@ -295,20 +295,11 @@ impl MinimumWindow for winit::window::Window {
 /// that the output's integer scale is not the one winit applies.
 pub(crate) trait MinimumMonitor {
 	fn size(&self) -> winit::dpi::PhysicalSize<u32>;
-
-	/// The output's integer scale. The minimum ignores it because winit converts with the
-	/// surface's scale; the regression test sets it so a revert to the monitor scale fails.
-	#[allow(dead_code)]
-	fn scale_factor(&self) -> f64;
 }
 
 impl MinimumMonitor for winit::monitor::MonitorHandle {
 	fn size(&self) -> winit::dpi::PhysicalSize<u32> {
 		winit::monitor::MonitorHandle::size(self)
-	}
-
-	fn scale_factor(&self) -> f64 {
-		winit::monitor::MonitorHandle::scale_factor(self)
 	}
 }
 
@@ -767,46 +758,6 @@ mod tests {
 	}
 
 	#[test]
-	fn collapsed_message_requests_restore_and_track_user_changes() {
-		let mut settings = Settings {
-			loaded: true,
-			..Default::default()
-		};
-		settings.current.message_requests_collapsed = true;
-		let mut ui = ui::MessagingUi::default();
-		settings.apply(&mut ui);
-		assert!(ui.message_requests_collapsed);
-		settings.observe(&ui);
-		assert!(!settings.state.dirty);
-
-		ui.message_requests_collapsed = false;
-		settings.observe(&ui);
-		assert!(!settings.current.message_requests_collapsed);
-		assert!(settings.state.dirty);
-	}
-
-	#[test]
-	fn blocked_and_ignored_filter_restores_and_tracks_user_changes() {
-		let mut settings = Settings {
-			loaded: true,
-			..Default::default()
-		};
-		settings.current.hide_blocked_messages = true;
-		settings.current.hide_ignored_messages = true;
-		let mut ui = ui::MessagingUi::default();
-		settings.apply(&mut ui);
-		assert!(ui.hide_blocked_messages && ui.hide_ignored_messages);
-		settings.observe(&ui);
-		assert!(!settings.state.dirty);
-
-		ui.hide_ignored_messages = false;
-		settings.observe(&ui);
-		assert!(settings.current.hide_blocked_messages);
-		assert!(!settings.current.hide_ignored_messages);
-		assert!(settings.state.dirty);
-	}
-
-	#[test]
 	fn legacy_preferences_without_voice_settings_keep_suppression_disabled() {
 		let current: AppPreferences = serde_json::from_str("{}").unwrap();
 		assert!(!current.voice_noise_suppression);
@@ -853,16 +804,11 @@ mod tests {
 
 	struct TestMonitor {
 		size: winit::dpi::PhysicalSize<u32>,
-		scale: f64,
 	}
 
 	impl MinimumMonitor for TestMonitor {
 		fn size(&self) -> winit::dpi::PhysicalSize<u32> {
 			self.size
-		}
-
-		fn scale_factor(&self) -> f64 {
-			self.scale
 		}
 	}
 
@@ -879,7 +825,6 @@ mod tests {
 		};
 		let monitor = TestMonitor {
 			size: winit::dpi::PhysicalSize::new(1920, 1080),
-			scale: 2.0,
 		};
 		let mut applied = None;
 		update_window_minimum(&window, &monitor, &mut applied);

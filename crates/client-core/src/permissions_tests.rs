@@ -1614,9 +1614,12 @@ fn member_requests_survive_guild_hydration_and_follow_current_permissions() {
 		assert_eq!(resolved(&state, &member), (Some(Id(11)), Some(0x112233)));
 		let mut chat = message(100, Id(20));
 		chat.author_roles = member.roles.clone();
-		assert_eq!(state.message_author_color(&chat), Some(0x112233));
+		assert_eq!(
+			state.message_author_colors(&chat).map(|c| c.primary),
+			Some(0x112233)
+		);
 		chat.author.webhook = true;
-		assert_eq!(state.message_author_color(&chat), None);
+		assert_eq!(state.message_author_colors(&chat), None);
 		chat.author.webhook = false;
 		state.members = Some(crate::MemberList {
 			guild: Some(Id(10)),
@@ -1634,7 +1637,7 @@ fn member_requests_survive_guild_hydration_and_follow_current_permissions() {
 			freshness: Freshness::Fresh,
 		});
 		assert_eq!(
-			state.message_author_color(&chat),
+			state.message_author_colors(&chat).map(|c| c.primary),
 			Some(0x112233),
 			"empty live membership keeps the message snapshot"
 		);
@@ -1654,7 +1657,7 @@ fn member_requests_survive_guild_hydration_and_follow_current_permissions() {
 			freshness: Freshness::Fresh,
 		});
 		assert_eq!(
-			state.message_author_color(&chat),
+			state.message_author_colors(&chat).map(|c| c.primary),
 			Some(0x445566),
 			"populated live membership refreshes the name color"
 		);
@@ -1668,7 +1671,10 @@ fn member_requests_survive_guild_hydration_and_follow_current_permissions() {
 			},
 		);
 		assert_eq!(resolved(&state, &member), (Some(Id(11)), Some(0x778899)));
-		assert_eq!(state.message_author_color(&chat), Some(0x778899));
+		assert_eq!(
+			state.message_author_colors(&chat).map(|c| c.primary),
+			Some(0x778899)
+		);
 		permission(
 			&mut state,
 			PermissionEvent::RoleRemoved {

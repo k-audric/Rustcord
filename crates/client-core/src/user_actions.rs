@@ -710,10 +710,6 @@ impl State {
 			u32::try_from(messages).unwrap_or(u32::MAX),
 		)
 	}
-	pub fn home_request_count(&self) -> u32 {
-		let (friends, messages) = self.home_request_parts();
-		friends.saturating_add(messages)
-	}
 	pub(crate) fn forget_direct_inbox(&mut self, channel: Id) {
 		self.user_actions.message_requests.remove(&channel);
 		self.user_actions.spam_directs.remove(&channel);
@@ -3307,7 +3303,6 @@ mod tests {
 		finish(&mut state, new, Ok(()));
 		assert_eq!(state.user_blocked(Id(2)), Some(true));
 	}
-	/// Regression: a friendship challenge is scoped, single-use and resumes its write.
 	#[test]
 	fn friend_captcha_is_scoped_single_use_and_resumes_the_same_write() {
 		{

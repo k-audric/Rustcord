@@ -93,6 +93,189 @@ pub(super) fn bounded(value: &str) -> String {
 	value.chars().take(QUERY_CHARS).collect()
 }
 
+pub(super) struct ModalKeys {
+	pub blocked: bool,
+	pub up: bool,
+	pub down: bool,
+	pub enter: bool,
+	pub escape: bool,
+}
+
+pub(super) fn restore_modal_focus(
+	ctx: &egui::Context,
+	modal_name: &'static str,
+	previous_focus: &mut Option<egui::Id>,
+) {
+	let modal = ctx.memory(|memory| memory.top_modal_layer());
+	if modal.is_none() {
+		if let Some(id) = previous_focus.take() {
+			ctx.memory_mut(|memory| memory.request_focus(id));
+		}
+	} else if modal
+		== Some(egui::LayerId::new(
+			egui::Order::Foreground,
+			egui::Id::unique(modal_name),
+		)) {
+		// Finish the modal's closing pass before restoring or changing focus.
+		ctx.request_repaint();
+	}
+}
+
+pub(super) fn modal_nav_keys(
+	ctx: &egui::Context,
+	query_id: egui::Id,
+	composing: &mut bool,
+) -> (ModalKeys, bool) {
+	// Idle Wayland/Fcitx emits empty preedits; only real composition or its dismissal
+	// frame should block navigation or Enter.
+	let ime_frame =
+		*composing || ctx.input(|input| input.events.iter().any(crate::ime_updates_text));
+	ctx.input(|input| {
+		for event in &input.events {
+			match event {
+				egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
+					*composing = !text.is_empty();
+				}
+				egui::Event::Ime(egui::ImeEvent::Commit(_)) => *composing = false,
+				_ => {}
+			}
+		}
+	});
+	let blocked = *composing || ime_frame;
+	let query_focused = ctx.memory(|memory| memory.focused()) == Some(query_id);
+	let (up, down, enter, escape) = ctx.input_mut(|input| {
+		if blocked {
+			input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+			return (false, false, false, false);
+		}
+		(
+			query_focused && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+			query_focused && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+			query_focused && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+			input.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+		)
+	});
+	// Cancel directional focus scheduled by egui before widgets consume this frame's keys.
+	if up || down {
+		ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+	}
+	(
+		ModalKeys {
+			blocked,
+			up,
+			down,
+			enter,
+			escape,
+		},
+		query_focused,
+	)
+}
+
+pub(super) fn modal_shell(
+	ctx: &egui::Context,
+	modal_name: &'static str,
+) -> (egui::Modal, design::ModalMotion, bool, i8) {
+	let narrow = ctx.content_rect().width() < 420.0;
+	let margin: i8 = if narrow { 12 } else { 16 };
+	let modal_id = egui::Id::unique(modal_name);
+	let motion = design::modal_motion(ctx, modal_id);
+	let modal = egui::Modal::new(modal_id)
+		.backdrop_color(crate::dialog::backdrop_faded(ctx, motion.eased))
+		.frame(design::fade_frame(
+			crate::dialog::frame(ctx).inner_margin(margin),
+			motion.opacity,
+		));
+	(modal, motion, narrow, margin)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn modal_query_bar(
+	ui: &mut egui::Ui,
+	modal_id: egui::Id,
+	query_id: egui::Id,
+	query: &mut String,
+	focus: &mut bool,
+	query_focused: bool,
+	height: f32,
+	font_size: f32,
+	hint: &str,
+	accessible_name: &str,
+	max_chars: usize,
+	max_bytes: usize,
+) -> bool {
+	let colors = design::palette(ui);
+	let focus_t = ui.ctx().animate_bool_with_time(
+		modal_id.with("query-focus-t"),
+		query_focused,
+		design::anim_time(ui.ctx(), 0.1),
+	);
+	let hairline = design::hairline(ui);
+	let mut changed = false;
+	egui::Frame::new()
+		.fill(colors.raised)
+		.stroke(egui::Stroke::new(
+			egui::lerp(hairline.width..=1.5, focus_t),
+			hairline
+				.color
+				.lerp_to_gamma(colors.accent.gamma_multiply(0.85), focus_t),
+		))
+		.corner_radius(10)
+		.inner_margin(egui::Margin::symmetric(12, 0))
+		.show(ui, |ui| {
+			ui.set_height(height);
+			ui.horizontal_centered(|ui| {
+				ui.spacing_mut().item_spacing.x = 8.0;
+				icons::inline(
+					ui,
+					icons::Icon::Search,
+					18.0,
+					colors.muted.lerp_to_gamma(colors.text_strong, focus_t),
+				);
+				let input = ui.add(
+					egui::TextEdit::singleline(query)
+						.align(egui::Align2::LEFT_CENTER)
+						.id(query_id)
+						.event_filter(egui::EventFilter {
+							horizontal_arrows: true,
+							vertical_arrows: true,
+							escape: true,
+							..Default::default()
+						})
+						.frame(egui::Frame::NONE)
+						.font(egui::FontId::proportional(font_size))
+						.hint_text(hint)
+						.char_limit(max_chars)
+						.desired_width(ui.available_width().max(60.0)),
+				);
+				let input = input.accessible_name(accessible_name);
+				if *focus {
+					input.request_focus();
+					*focus = false;
+				}
+				changed = input.changed();
+			});
+		});
+	if query.chars().count() > max_chars {
+		*query = query.chars().take(max_chars).collect();
+	}
+	if query.capacity() > max_bytes {
+		*query = std::mem::take(query).into_boxed_str().into_string();
+	}
+	changed
+}
+
+pub(super) fn step_selection(selected: &mut usize, len: usize, up: bool, down: bool) {
+	*selected = (*selected).min(len.saturating_sub(1));
+	if len > 0 {
+		if down {
+			*selected = (*selected + 1) % len;
+		}
+		if up {
+			*selected = (*selected + len - 1) % len;
+		}
+	}
+}
+
 /// Writes `bounded(value).to_lowercase()` into `buffer`, allocating only for non-ASCII text.
 fn lowercase_bounded_into(buffer: &mut String, value: &str) {
 	buffer.clear();
@@ -795,135 +978,38 @@ impl Switcher {
 		avatars: &mut Avatars,
 	) -> Option<Target> {
 		if !self.open {
-			let modal = ctx.memory(|memory| memory.top_modal_layer());
-			if modal.is_none() {
-				if let Some(id) = self.previous_focus.take() {
-					ctx.memory_mut(|memory| memory.request_focus(id));
-				}
-			} else if modal
-				== Some(egui::LayerId::new(
-					egui::Order::Foreground,
-					egui::Id::unique("conversation-switcher"),
-				)) {
-				// Finish the modal's closing pass before restoring or changing focus.
-				ctx.request_repaint();
-			}
+			restore_modal_focus(ctx, "conversation-switcher", &mut self.previous_focus);
 			return None;
 		}
-		let ime_frame =
-			self.composing || ctx.input(|input| input.events.iter().any(crate::ime_updates_text));
-		ctx.input(|input| {
-			for event in &input.events {
-				match event {
-					egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
-						self.composing = !text.is_empty()
-					}
-					egui::Event::Ime(egui::ImeEvent::Commit(_)) => self.composing = false,
-					_ => {}
-				}
-			}
-		});
-		let blocked = self.composing || ime_frame;
-		let query_focused = ctx.memory(|memory| memory.focused())
-			== Some(egui::Id::unique("conversation-switcher-query"));
-		let (up, down, enter, escape) = ctx.input_mut(|input| {
-			if blocked {
-				input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-				return (false, false, false, false);
-			}
-			(
-				query_focused && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-				query_focused && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-				query_focused && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-				input.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
-			)
-		});
-		// egui schedules directional focus before widgets consume this frame's keys.
-		// Cancel that first-frame movement too, before the field's focus filter is installed.
-		if up || down {
-			ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
-		}
+		let query_id = egui::Id::unique("conversation-switcher-query");
+		let (keys, query_focused) = modal_nav_keys(ctx, query_id, &mut self.composing);
+		let blocked = keys.blocked;
+		let (up, down, enter) = (keys.up, keys.down, keys.enter);
 		let mut target = None;
-		let mut cancel = escape;
+		let mut cancel = keys.escape;
 		let colors = design::palette_for(ctx);
-		let narrow = ctx.content_rect().width() < 420.0;
-		let margin: i8 = if narrow { 12 } else { 16 };
 		let modal_id = egui::Id::unique("conversation-switcher");
-		let motion = design::modal_motion(ctx, modal_id);
-		let modal = egui::Modal::new(modal_id)
-			.backdrop_color(crate::dialog::backdrop_faded(ctx, motion.eased))
-			.frame(design::fade_frame(
-				crate::dialog::frame(ctx).inner_margin(margin),
-				motion.opacity,
-			));
+		let (modal, motion, narrow, margin) = modal_shell(ctx, "conversation-switcher");
 		let response = modal.show(ctx, |ui| {
 			ui.multiply_opacity(motion.opacity);
 			ui.set_width(
 				(ctx.content_rect().width() - f32::from(margin) * 2.0 - 32.0).clamp(200.0, 560.0),
 			);
 			ui.spacing_mut().item_spacing.y = 8.0;
-			let mut changed = false;
-			let focus_t = ctx.animate_bool_with_time(
-				modal_id.with("query-focus-t"),
+			let changed = modal_query_bar(
+				ui,
+				modal_id,
+				query_id,
+				&mut self.query,
+				&mut self.focus,
 				query_focused,
-				design::anim_time(ctx, 0.1),
+				48.0,
+				16.0,
+				&crate::i18n::translate("switcher-show-where-would-you-like-to-go"),
+				&crate::i18n::translate("find-conversation"),
+				QUERY_CHARS,
+				QUERY_BYTES,
 			);
-			let hairline = design::hairline(ui);
-			egui::Frame::new()
-				.fill(colors.raised)
-				.stroke(egui::Stroke::new(
-					egui::lerp(hairline.width..=1.5, focus_t),
-					hairline
-						.color
-						.lerp_to_gamma(colors.accent.gamma_multiply(0.85), focus_t),
-				))
-				.corner_radius(10)
-				.inner_margin(egui::Margin::symmetric(12, 0))
-				.show(ui, |ui| {
-					ui.set_height(48.0);
-					ui.horizontal_centered(|ui| {
-						ui.spacing_mut().item_spacing.x = 8.0;
-						icons::inline(
-							ui,
-							icons::Icon::Search,
-							18.0,
-							colors.muted.lerp_to_gamma(colors.text_strong, focus_t),
-						);
-						let input = ui.add(
-							egui::TextEdit::singleline(&mut self.query)
-								.align(egui::Align2::LEFT_CENTER)
-								.id(egui::Id::unique("conversation-switcher-query"))
-								.event_filter(egui::EventFilter {
-									horizontal_arrows: true,
-									vertical_arrows: true,
-									escape: true,
-									..Default::default()
-								})
-								.frame(egui::Frame::NONE)
-								.font(egui::FontId::proportional(16.0))
-								.hint_text(crate::i18n::translate(
-									"switcher-show-where-would-you-like-to-go",
-								))
-								.char_limit(QUERY_CHARS)
-								.desired_width(ui.available_width().max(60.0)),
-						);
-						let input =
-							input.accessible_name(crate::i18n::translate("find-conversation"));
-						if self.focus {
-							input.request_focus();
-							self.focus = false;
-						}
-						changed = input.changed();
-					});
-				});
-			if self.query.chars().count() > QUERY_CHARS {
-				self.query = bounded(&self.query);
-			}
-			if self.query.capacity() > QUERY_BYTES {
-				self.query = std::mem::take(&mut self.query)
-					.into_boxed_str()
-					.into_string();
-			}
 			if changed {
 				self.selected = 0;
 			}
@@ -964,17 +1050,9 @@ impl Switcher {
 			let (_, search_text) = parse_query_filter(&query_lower);
 			let query_words: Vec<_> = search_text.split_whitespace().collect();
 			let choices = &self.choices;
-			self.selected = self.selected.min(choices.len().saturating_sub(1));
-			if !choices.is_empty() {
-				if down {
-					self.selected = (self.selected + 1) % choices.len();
-				}
-				if up {
-					self.selected = (self.selected + choices.len() - 1) % choices.len();
-				}
-				if enter {
-					target = Some(choices[self.selected].target);
-				}
+			step_selection(&mut self.selected, choices.len(), up, down);
+			if !choices.is_empty() && enter {
+				target = Some(choices[self.selected].target);
 			}
 			ui.add_space(2.0);
 			ui.label(design::eyebrow(

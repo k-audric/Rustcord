@@ -12,17 +12,104 @@ use std::{
 	},
 };
 
-type Scope = (u64, Id, u64);
+pub(crate) type Scope = (u64, Id, u64);
 type Selected = Result<Option<(String, egui::ColorImage)>, &'static str>;
 const MAX_INPUT: usize = 8 * 1024 * 1024;
-struct Choosing {
+
+struct Choosing<T> {
 	scope: Scope,
-	result: mpsc::Receiver<Selected>,
+	result: mpsc::Receiver<Result<T, &'static str>>,
 	cancelled: Arc<AtomicBool>,
+	disconnect_error: &'static str,
 }
+
+pub(crate) struct ScopedPicker<T> {
+	choosing: Option<Choosing<T>>,
+}
+
+impl<T> Default for ScopedPicker<T> {
+	fn default() -> Self {
+		Self { choosing: None }
+	}
+}
+
+impl<T: Send + 'static> ScopedPicker<T> {
+	#[allow(clippy::too_many_arguments)]
+	pub(crate) fn start<Fut>(
+		&mut self,
+		scope: Scope,
+		busy_error: &'static str,
+		disconnect_error: &'static str,
+		cancelled_value: T,
+		runtime: &tokio::runtime::Handle,
+		context: &egui::Context,
+		work: impl FnOnce(Arc<AtomicBool>) -> Fut,
+	) -> Result<(), &'static str>
+	where
+		Fut: std::future::Future<Output = Result<T, &'static str>> + Send + 'static,
+	{
+		if self.choosing.is_some() {
+			return Err(busy_error);
+		}
+		let (send, result) = mpsc::sync_channel(1);
+		let cancelled = Arc::new(AtomicBool::new(false));
+		let flag = cancelled.clone();
+		let fut = work(flag.clone());
+		let context = context.clone();
+		runtime.spawn(async move {
+			let out = fut.await;
+			let _ = send.send(if flag.load(Ordering::Acquire) {
+				Ok(cancelled_value)
+			} else {
+				out
+			});
+			context.request_repaint();
+		});
+		self.choosing = Some(Choosing {
+			scope,
+			result,
+			cancelled,
+			disconnect_error,
+		});
+		Ok(())
+	}
+
+	pub(crate) fn cancel(&self) {
+		if let Some(choosing) = &self.choosing {
+			choosing.cancelled.store(true, Ordering::Release);
+		}
+	}
+
+	pub(crate) fn poll(
+		&mut self,
+		generation: u64,
+		valid: impl FnOnce(Id) -> bool,
+	) -> Option<(Scope, Result<T, &'static str>)> {
+		let choosing = self.choosing.as_ref()?;
+		if choosing.scope.0 != generation || !valid(choosing.scope.1) {
+			self.cancel();
+		}
+		let result = match choosing.result.try_recv() {
+			Ok(result) => result,
+			Err(mpsc::TryRecvError::Empty) => return None,
+			Err(mpsc::TryRecvError::Disconnected) => Err(choosing.disconnect_error),
+		};
+		let choosing = self.choosing.take()?;
+		(!choosing.cancelled.load(Ordering::Acquire)).then_some((choosing.scope, result))
+	}
+}
+
+impl<T> Drop for ScopedPicker<T> {
+	fn drop(&mut self) {
+		if let Some(choosing) = &self.choosing {
+			choosing.cancelled.store(true, Ordering::Release);
+		}
+	}
+}
+
 #[derive(Default)]
 pub struct GroupIcon {
-	choosing: Option<Choosing>,
+	picker: ScopedPicker<Option<(String, egui::ColorImage)>>,
 }
 impl GroupIcon {
 	pub fn start(
@@ -59,48 +146,34 @@ impl GroupIcon {
 		+ Send
 		+ 'static,
 	) -> Result<(), &'static str> {
-		if self.choosing.is_some() {
-			return Err("Close the previous image picker first");
-		}
 		let dialog = platform::save::icon_source(parent, title);
-		let (send, result) = mpsc::sync_channel(1);
-		let cancelled = Arc::new(AtomicBool::new(false));
-		let flag = cancelled.clone();
-		let context = context.clone();
-		runtime.spawn(async move {
-			let result = match dialog.await {
-				Some(path) if !flag.load(Ordering::Acquire) => {
-					let decode_flag = flag.clone();
-					tokio::task::spawn_blocking(move || {
-						if decode_flag.load(Ordering::Acquire) {
-							Ok(None)
-						} else {
-							decode_fn(&path).map(Some)
-						}
-					})
-					.await
-					.unwrap_or(Err("Image preparation interrupted; choose it again"))
-				}
-				_ => Ok(None),
-			};
-			let _ = send.send(if flag.load(Ordering::Acquire) {
-				Ok(None)
-			} else {
-				result
-			});
-			context.request_repaint();
-		});
-		self.choosing = Some(Choosing {
+		self.picker.start(
 			scope,
-			result,
-			cancelled,
-		});
-		Ok(())
+			"Close the previous image picker first",
+			"Image preparation interrupted; choose it again",
+			None,
+			runtime,
+			context,
+			move |flag| async move {
+				match dialog.await {
+					Some(path) if !flag.load(Ordering::Acquire) => {
+						tokio::task::spawn_blocking(move || {
+							if flag.load(Ordering::Acquire) {
+								Ok(None)
+							} else {
+								decode_fn(&path).map(Some)
+							}
+						})
+						.await
+						.unwrap_or(Err("Image preparation interrupted; choose it again"))
+					}
+					_ => Ok(None),
+				}
+			},
+		)
 	}
 	pub fn cancel(&self) {
-		if let Some(choosing) = &self.choosing {
-			choosing.cancelled.store(true, Ordering::Release);
-		}
+		self.picker.cancel();
 	}
 	pub fn poll(&mut self, state: &client_core::State) -> Option<(Scope, Selected)> {
 		self.poll_scoped(state.generation, |id| state.is_group_dm(id))
@@ -115,42 +188,58 @@ impl GroupIcon {
 		generation: u64,
 		valid: impl FnOnce(Id) -> bool,
 	) -> Option<(Scope, Selected)> {
-		let choosing = self.choosing.as_ref()?;
-		if choosing.scope.0 != generation || !valid(choosing.scope.1) {
-			self.cancel();
-		}
-		let result = match choosing.result.try_recv() {
-			Ok(result) => result,
-			Err(mpsc::TryRecvError::Empty) => return None,
-			Err(mpsc::TryRecvError::Disconnected) => {
-				Err("Image preparation interrupted; choose it again")
-			}
-		};
-		let choosing = self.choosing.take()?;
-		(!choosing.cancelled.load(Ordering::Acquire)).then_some((choosing.scope, result))
-	}
-}
-impl Drop for GroupIcon {
-	fn drop(&mut self) {
-		self.cancel();
+		self.picker.poll(generation, valid)
 	}
 }
 
-fn read_bytes(path: &Path) -> Result<Vec<u8>, &'static str> {
-	let metadata =
-		std::fs::symlink_metadata(path).map_err(|_| "Could not open the chosen image")?;
+pub(crate) fn image_limits() -> image::Limits {
+	let mut limits = image::Limits::default();
+	limits.max_image_width = Some(4096);
+	limits.max_image_height = Some(4096);
+	limits.max_alloc = Some(64 * 1024 * 1024);
+	limits
+}
+
+pub(crate) fn read_bounded_bytes(
+	path: &Path,
+	max_input: usize,
+	check_path: bool,
+	err_open: &'static str,
+	err_regular: &'static str,
+	err_size: &'static str,
+	err_read: &'static str,
+) -> Result<Vec<u8>, &'static str> {
+	if check_path && (!path.is_absolute() || path.as_os_str().as_encoded_bytes().len() > 4096) {
+		return Err("Choose a local image with a supported path");
+	}
+	let metadata = std::fs::symlink_metadata(path).map_err(|_| err_open)?;
 	if !metadata.is_file() || metadata.file_type().is_symlink() {
-		return Err("Choose a regular image file");
+		return Err(err_regular);
 	}
-	if metadata.len() == 0 || metadata.len() > MAX_INPUT as u64 {
-		return Err("Choose an image up to 8 MB");
+	if metadata.len() == 0 || metadata.len() > max_input as u64 {
+		return Err(err_size);
 	}
-	let file = std::fs::File::open(path).map_err(|_| "Could not open the chosen image")?;
+	let file = std::fs::File::open(path).map_err(|_| err_open)?;
 	let mut bytes = Vec::with_capacity(metadata.len() as usize);
-	file.take(MAX_INPUT as u64 + 1)
+	file.take(max_input as u64 + 1)
 		.read_to_end(&mut bytes)
-		.map_err(|_| "Could not read the chosen image")?;
+		.map_err(|_| err_read)?;
+	if bytes.is_empty() || bytes.len() > max_input {
+		return Err(err_size);
+	}
 	Ok(bytes)
+}
+
+fn read_bytes(path: &Path) -> Result<Vec<u8>, &'static str> {
+	read_bounded_bytes(
+		path,
+		MAX_INPUT,
+		false,
+		"Could not open the chosen image",
+		"Choose a regular image file",
+		"Choose an image up to 8 MB",
+		"Could not read the chosen image",
+	)
 }
 
 fn read(path: &Path, output_edge: u32) -> Result<(String, egui::ColorImage), &'static str> {
@@ -170,11 +259,7 @@ fn decode_banner(bytes: &[u8]) -> Result<(String, egui::ColorImage), &'static st
 	let mut reader = image::ImageReader::new(Cursor::new(bytes))
 		.with_guessed_format()
 		.map_err(|_| "Choose a PNG, JPEG, GIF or WebP image")?;
-	let mut limits = image::Limits::default();
-	limits.max_image_width = Some(4096);
-	limits.max_image_height = Some(4096);
-	limits.max_alloc = Some(64 * 1024 * 1024);
-	reader.limits(limits);
+	reader.limits(image_limits());
 	let decoded = reader
 		.decode()
 		.map_err(|_| "Image is unsupported or too large; use at most 4096 × 4096 pixels")?;
@@ -250,11 +335,7 @@ pub(crate) fn decode_png(
 	let mut reader = image::ImageReader::new(Cursor::new(bytes))
 		.with_guessed_format()
 		.map_err(|_| "Choose a PNG, JPEG, GIF or WebP image")?;
-	let mut limits = image::Limits::default();
-	limits.max_image_width = Some(4096);
-	limits.max_image_height = Some(4096);
-	limits.max_alloc = Some(64 * 1024 * 1024);
-	reader.limits(limits);
+	reader.limits(image_limits());
 	let image = reader
 		.decode()
 		.map_err(|_| "Image is unsupported or too large; use at most 4096 × 4096 pixels")?;
@@ -317,16 +398,20 @@ mod tests {
 	fn stale_picker_retains_single_slot_until_completion_and_discards_result() {
 		let (send, result) = mpsc::sync_channel(1);
 		let mut picker = GroupIcon {
-			choosing: Some(Choosing {
-				scope: (1, Id(1), 1),
-				result,
-				cancelled: Arc::new(AtomicBool::new(false)),
-			}),
+			picker: ScopedPicker {
+				choosing: Some(Choosing {
+					scope: (1, Id(1), 1),
+					result,
+					cancelled: Arc::new(AtomicBool::new(false)),
+					disconnect_error: "Image preparation interrupted; choose it again",
+				}),
+			},
 		};
 		let state = client_core::State::default();
 		assert!(picker.poll(&state).is_none());
 		assert!(
 			picker
+				.picker
 				.choosing
 				.as_ref()
 				.unwrap()
@@ -335,7 +420,7 @@ mod tests {
 		);
 		send.send(Err("old result")).unwrap();
 		assert!(picker.poll(&state).is_none());
-		assert!(picker.choosing.is_none());
+		assert!(picker.picker.choosing.is_none());
 		let mut state = test_support::chat_demo_state();
 		let mut group = state.channels[0].clone();
 		group.id = Id(987);
@@ -345,10 +430,11 @@ mod tests {
 		state.invalidate_navigation();
 		let scope = (state.generation, Id(987), 2);
 		let (send, result) = mpsc::sync_channel(1);
-		picker.choosing = Some(Choosing {
+		picker.picker.choosing = Some(Choosing {
 			scope,
 			result,
 			cancelled: Arc::new(AtomicBool::new(false)),
+			disconnect_error: "Image preparation interrupted; choose it again",
 		});
 		send.send(Ok(None)).unwrap();
 		let (received_scope, result) = picker.poll(&state).unwrap();

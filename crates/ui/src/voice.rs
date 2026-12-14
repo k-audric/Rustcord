@@ -3294,27 +3294,12 @@ impl MessagingUi {
 							egui::PopupCloseBehavior::CloseOnClickOutside,
 							|ui| {
 								ui.set_width(248.0);
-								if crate::context_menu::radio(
+								device_radio_list(
 									ui,
-									"System default",
-									self.voice_inputs
-										.first()
-										.map(|(_, name)| name.as_str()),
-									self.voice_input.is_none(),
-								)
-								.clicked()
-								{
-									self.voice_input = None;
-								}
-								for (dev_id, name) in &self.voice_inputs {
-									let selected =
-										self.voice_input.as_deref() == Some(dev_id.as_str());
-									if crate::context_menu::radio(ui, name, None, selected)
-										.clicked()
-									{
-										self.voice_input = Some(dev_id.clone());
-									}
-								}
+									&self.voice_inputs,
+									&mut self.voice_input,
+									true,
+								);
 								crate::context_menu::separator(ui);
 								if crate::context_menu::action(
 									ui,
@@ -3371,27 +3356,12 @@ impl MessagingUi {
 							egui::PopupCloseBehavior::CloseOnClickOutside,
 							|ui| {
 								ui.set_width(248.0);
-								if crate::context_menu::radio(
+								device_radio_list(
 									ui,
-									"System default",
-									self.voice_outputs
-										.first()
-										.map(|(_, name)| name.as_str()),
-									self.voice_output.is_none(),
-								)
-								.clicked()
-								{
-									self.voice_output = None;
-								}
-								for (dev_id, name) in &self.voice_outputs {
-									let selected =
-										self.voice_output.as_deref() == Some(dev_id.as_str());
-									if crate::context_menu::radio(ui, name, None, selected)
-										.clicked()
-									{
-										self.voice_output = Some(dev_id.clone());
-									}
-								}
+									&self.voice_outputs,
+									&mut self.voice_output,
+									true,
+								);
 								crate::context_menu::separator(ui);
 								if crate::context_menu::action(
 									ui,
@@ -3580,31 +3550,8 @@ impl MessagingUi {
 		});
 		let (rect, _) =
 			ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), egui::Sense::hover());
-		let level = ((self.voice_preview_level.unwrap_or(-100.0) + 80.0) / 80.0).clamp(0.0, 1.0);
 		let bars = (rect.width() / 9.0).floor().max(1.0) as usize;
-		for index in 0..bars {
-			let fraction = index as f32 / bars as f32;
-			let color = if fraction < level {
-				if fraction > 0.9 {
-					colors.danger
-				} else if fraction > 0.7 {
-					colors.warning
-				} else {
-					colors.positive
-				}
-			} else {
-				colors.border
-			};
-			let left = rect.left() + index as f32 * rect.width() / bars as f32;
-			ui.painter().rect_filled(
-				egui::Rect::from_min_size(
-					egui::pos2(left, rect.top()),
-					egui::vec2((rect.width() / bars as f32 - 3.0).max(1.0), rect.height()),
-				),
-				2.0,
-				color,
-			);
-		}
+		paint_level_bars(ui, rect, self.voice_preview_level, bars, 1.0, 0.0, colors);
 		if !self.voice_preview_status.is_empty() {
 			ui.label(
 				RichText::new(crate::i18n::translate_if_key(self.voice_preview_status))
@@ -3809,39 +3756,25 @@ impl MessagingUi {
 		}
 		if self.voice_settings_open() {
 			design::card_divider(ui);
-			let width = ui.available_width();
-			let (rect, _) = ui.allocate_exact_size(
-				egui::vec2(width, (width * 9.0 / 16.0).clamp(160.0, 300.0)),
-				egui::Sense::hover(),
+			let (rect, has_picture) = camera_preview_box(
+				ui,
+				160.0,
+				300.0,
+				self.camera_test_texture
+					.as_ref()
+					.or(self.voice_camera_preview.as_ref()),
+				colors,
 			);
-			ui.painter().rect_filled(rect, 12, colors.base);
-			let texture = self
-				.camera_test_texture
-				.as_ref()
-				.or(self.voice_camera_preview.as_ref());
-			let has_picture = texture.is_some();
-			if let Some(texture) = texture {
-				let size = texture.resolution_vec2();
-				let scale = (rect.width() / size.x).min(rect.height() / size.y);
-				egui::Image::new(texture)
-					.uv(egui::Rect::from_min_max(
-						egui::pos2(1.0, 0.0),
-						egui::pos2(0.0, 1.0),
-					))
-					.corner_radius(12)
-					.paint_at(
-						ui,
-						egui::Rect::from_center_size(rect.center(), size * scale),
-					);
-			}
 			if !has_picture || self.camera_test_requested {
 				let center = if has_picture {
 					egui::pos2(rect.center().x, rect.bottom() - 34.0)
 				} else {
 					rect.center()
 				};
-				let button_rect =
-					egui::Rect::from_center_size(center, egui::vec2(184.0_f32.min(width), 44.0));
+				let button_rect = egui::Rect::from_center_size(
+					center,
+					egui::vec2(184.0_f32.min(rect.width()), 44.0),
+				);
 				crate::design::in_rect(ui, button_rect, |ui| {
 					ui.add_enabled_ui(!demo && self.camera_test_available, |ui| {
 						let (icon, label) = if self.camera_test_requested {
@@ -3921,23 +3854,12 @@ impl MessagingUi {
 							));
 							return;
 						}
-						if crate::context_menu::radio(
+						device_radio_list(
 							ui,
-							"System default",
-							None,
-							self.voice_camera_device.is_none(),
-						)
-						.clicked()
-						{
-							self.voice_camera_device = None;
-						}
-						for (dev_id, name) in &self.voice_cameras {
-							let selected =
-								self.voice_camera_device.as_deref() == Some(dev_id.as_str());
-							if crate::context_menu::radio(ui, name, None, selected).clicked() {
-								self.voice_camera_device = Some(dev_id.clone());
-							}
-						}
+							&self.voice_cameras,
+							&mut self.voice_camera_device,
+							false,
+						);
 						crate::context_menu::separator(ui);
 						crate::context_menu::section_header(ui, "Frame Rate");
 						for (rate, label) in [
@@ -4059,30 +3981,16 @@ impl MessagingUi {
 			.show(ctx, |d| {
 				d.content(|ui| {
 					ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-					let width = ui.available_width();
-					let (rect, _) = ui.allocate_exact_size(
-						egui::vec2(width, (width * 9.0 / 16.0).clamp(180.0, 260.0)),
-						egui::Sense::hover(),
+					let (rect, has_picture) = camera_preview_box(
+						ui,
+						180.0,
+						260.0,
+						self.camera_test_texture
+							.as_ref()
+							.or(self.voice_camera_preview.as_ref()),
+						colors,
 					);
-					ui.painter().rect_filled(rect, 12, colors.base);
-					let texture = self
-						.camera_test_texture
-						.as_ref()
-						.or(self.voice_camera_preview.as_ref());
-					if let Some(texture) = texture {
-						let size = texture.resolution_vec2();
-						let scale = (rect.width() / size.x).min(rect.height() / size.y);
-						egui::Image::new(texture)
-							.uv(egui::Rect::from_min_max(
-								egui::pos2(1.0, 0.0),
-								egui::pos2(0.0, 1.0),
-							))
-							.corner_radius(12)
-							.paint_at(
-								ui,
-								egui::Rect::from_center_size(rect.center(), size * scale),
-							);
-					} else {
+					if !has_picture {
 						let message = if !self.camera_test_status.is_empty() {
 							self.camera_test_status
 						} else if !self.camera_test_blocked.is_empty() {
@@ -7639,18 +7547,71 @@ fn voice_dialog_checkbox(ui: &mut egui::Ui, label: &str, checked: &mut bool) -> 
 	response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn voice_input_level_meter(
+fn device_radio_list(
 	ui: &mut egui::Ui,
+	devices: &[(String, String)],
+	selected: &mut Option<String>,
+	show_default_detail: bool,
+) {
+	let default_detail = show_default_detail
+		.then(|| devices.first().map(|(_, name)| name.as_str()))
+		.flatten();
+	if crate::context_menu::radio(ui, "System default", default_detail, selected.is_none())
+		.clicked()
+	{
+		*selected = None;
+	}
+	for (dev_id, name) in devices {
+		let is_selected = selected.as_deref() == Some(dev_id.as_str());
+		if crate::context_menu::radio(ui, name, None, is_selected).clicked() {
+			*selected = Some(dev_id.clone());
+		}
+	}
+}
+
+fn camera_preview_box(
+	ui: &mut egui::Ui,
+	min_h: f32,
+	max_h: f32,
+	texture: Option<&egui::TextureHandle>,
+	colors: design::Palette,
+) -> (egui::Rect, bool) {
+	let width = ui.available_width();
+	let (rect, _) = ui.allocate_exact_size(
+		egui::vec2(width, (width * 9.0 / 16.0).clamp(min_h, max_h)),
+		egui::Sense::hover(),
+	);
+	ui.painter().rect_filled(rect, 12, colors.base);
+	if let Some(texture) = texture {
+		let size = texture.resolution_vec2();
+		let scale = (rect.width() / size.x).min(rect.height() / size.y);
+		egui::Image::new(texture)
+			.uv(egui::Rect::from_min_max(
+				egui::pos2(1.0, 0.0),
+				egui::pos2(0.0, 1.0),
+			))
+			.corner_radius(12)
+			.paint_at(
+				ui,
+				egui::Rect::from_center_size(rect.center(), size * scale),
+			);
+	}
+	(rect, texture.is_some())
+}
+
+fn paint_level_bars(
+	ui: &mut egui::Ui,
+	rect: egui::Rect,
 	level_db: Option<f32>,
-	threshold_db: Option<i16>,
+	bars: usize,
+	min_bar_w: f32,
+	y_inset: f32,
 	colors: design::Palette,
 ) {
-	let (rect, _) =
-		ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), egui::Sense::hover());
 	let level = ((level_db.unwrap_or(-100.0) + 80.0) / 80.0).clamp(0.0, 1.0);
-	let bars = 24usize;
 	let step = rect.width() / bars as f32;
-	let bar_w = (step - 3.0).max(2.0);
+	let bar_w = (step - 3.0).max(min_bar_w);
+	let bar_h = rect.height() - y_inset * 2.0;
 	for index in 0..bars {
 		let fraction = index as f32 / bars as f32;
 		let color = if fraction < level {
@@ -7667,13 +7628,24 @@ fn voice_input_level_meter(
 		let left = rect.left() + index as f32 * step;
 		ui.painter().rect_filled(
 			egui::Rect::from_min_size(
-				egui::pos2(left, rect.top() + 2.0),
-				egui::vec2(bar_w, rect.height() - 4.0),
+				egui::pos2(left, rect.top() + y_inset),
+				egui::vec2(bar_w, bar_h),
 			),
 			2.0,
 			color,
 		);
 	}
+}
+
+fn voice_input_level_meter(
+	ui: &mut egui::Ui,
+	level_db: Option<f32>,
+	threshold_db: Option<i16>,
+	colors: design::Palette,
+) {
+	let (rect, _) =
+		ui.allocate_exact_size(egui::vec2(ui.available_width(), 16.0), egui::Sense::hover());
+	paint_level_bars(ui, rect, level_db, 24, 2.0, 2.0, colors);
 	if let Some(db) = threshold_db {
 		let tx = rect.left() + ((f32::from(db) + 80.0) / 80.0).clamp(0.0, 1.0) * rect.width();
 		ui.painter().line_segment(

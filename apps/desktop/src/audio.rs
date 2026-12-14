@@ -1024,7 +1024,6 @@ impl Playback {
 		}
 		if !gate.paused.load(Ordering::Acquire) {
 			let volume = f32::from_bits(gate.volume.load(Ordering::Relaxed));
-			// ponytail: linear rate conversion; use a band-limited resampler if quality measurements require it.
 			for output in data.chunks_exact_mut(channels) {
 				if self.frame >= frames as f64 {
 					break;
@@ -1148,6 +1147,8 @@ mod tests {
 			listener.local_addr().unwrap()
 		))
 		.unwrap();
+		let headers_sent = Arc::new(Notify::new());
+		let notify_sent = headers_sent.clone();
 		let server = tokio::spawn(async move {
 			let (mut socket, _) = listener.accept().await.unwrap();
 			let mut request = [0; 8192];
@@ -1158,6 +1159,7 @@ mod tests {
 				.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n")
 				.await
 				.unwrap();
+			notify_sent.notify_one();
 			std::future::pending::<()>().await;
 		});
 		let gate = Arc::new(Gate::default());
@@ -1165,7 +1167,7 @@ mod tests {
 		let cancel_gate = gate.clone();
 		let cancel_wake = wake.clone();
 		let cancel = tokio::spawn(async move {
-			tokio::time::sleep(Duration::from_millis(50)).await;
+			headers_sent.notified().await;
 			cancel_gate.generation.store(1, Ordering::Release);
 			cancel_wake.notify_one();
 		});

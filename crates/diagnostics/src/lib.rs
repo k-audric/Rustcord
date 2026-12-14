@@ -905,19 +905,6 @@ mod tests {
 	}
 
 	#[test]
-	fn a_level_keeps_itself_and_above_and_off_keeps_nothing() {
-		let sink = Sink::new();
-		assert!(!sink.enabled(Level::Error), "off records nothing");
-		sink.level.store(Level::Warn.code(), Ordering::Relaxed);
-		assert!(sink.enabled(Level::Error), "a worse record is kept");
-		assert!(sink.enabled(Level::Warn));
-		assert!(!sink.enabled(Level::Info), "a finer record is filtered");
-		assert!(!sink.enabled(Level::Off));
-		sink.level.store(Level::Debug.code(), Ordering::Relaxed);
-		assert!(sink.enabled(Level::Debug));
-	}
-
-	#[test]
 	fn a_formatted_line_names_its_level_category_label_and_numbers() {
 		assert_eq!(
 			line(

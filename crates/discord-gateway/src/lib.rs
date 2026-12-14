@@ -998,6 +998,48 @@ fn bulk_subscription_packet(changes: &[(Id, bool)]) -> Frame {
 	)
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn sync_guild_subs<S>(
+	socket: &mut S,
+	guild_subs: &mut GuildSubscriptions,
+	desired: &BTreeSet<Id>,
+	old_thread_guild: Option<Id>,
+	limiter: &mut OutboundLimiter,
+	viewed_guild_open: bool,
+	streaming_guilds: &[Id],
+	send_now: Option<Instant>,
+	respect_limiter: Option<&mut Option<Instant>>,
+) -> bool
+where
+	S: futures_util::Sink<Frame> + Unpin,
+{
+	let diff = guild_subs.diff(desired, old_thread_guild);
+	let record_always = respect_limiter.is_none();
+	if !diff.is_empty() {
+		if let Some(deadline) = respect_limiter
+			&& let Some(wait) = limiter.next_normal_at(Instant::now(), 1)
+		{
+			*deadline = Some(deadline.map_or(wait, |d| d.min(wait)));
+			return true;
+		}
+		let packet = bulk_subscription_packet(&diff);
+		if !matches!(
+			timeout(Duration::from_secs(5), socket.send(packet)).await,
+			Ok(Ok(()))
+		) {
+			return false;
+		}
+		let send_now = send_now.unwrap_or_else(Instant::now);
+		limiter.record_normal(send_now);
+		limiter.log_send(37, send_now);
+		guild_subs.apply(&diff);
+	}
+	if viewed_guild_open && (record_always || !diff.is_empty()) {
+		guild_subs.record_active_streaming(streaming_guilds);
+	}
+	true
+}
+
 fn emit_voice_snapshots(
 	rows: Vec<client_core::voice::RosterEntry>,
 	guild: Option<Id>,
@@ -1201,80 +1243,6 @@ pub fn debug_thread_member_check(guild: Id, channel: Id, request: u64) -> Member
 		serde_json::json!([])
 	);
 	list
-}
-
-/// Synthetic member stream used by the offline example; never opens a connection.
-#[cfg(debug_assertions)]
-pub fn debug_member_list_check() {
-	use serde_json::json;
-	let mut active = ActiveMembers::new(MemberSubscription {
-		thread: false,
-		guild: Id(1),
-		channel: Id(2),
-		request: 1,
-		list_id: "everyone".into(),
-		ranges: vec![[0, 99]],
-	});
-	let read =
-		|value: serde_json::Value| decode::<MemberUpdate>(value.to_string().as_bytes()).unwrap();
-	active
-		.update(read(
-			json!({"guild_id":"1","id":"everyone","ops":[{"op":"SYNC","range":[0,99],"items":[]}]}),
-		))
-		.unwrap();
-	assert!(
-		!active.synced && active.awaiting_sync,
-		"ambiguous empty replies must keep retrying"
-	);
-	let groups: Vec<_> = (1..=100)
-		.map(|id| json!({"id":id.to_string(),"count":1}))
-		.collect();
-	active.update(read(json!({"guild_id":"1","id":"everyone","member_count":1,"groups":groups,"ops":[{"op":"SYNC","range":[0,99],"items":[{"member":{"user":{"id":"3","username":"Synthetic"},"roles":["1"]},"presence":{"status":"online","activities":[{"type":0,"name":"Synthetic game"}]}}]}]}))).unwrap();
-	assert!(active.synced && !active.awaiting_sync);
-	assert_eq!(
-		active.people().next().unwrap().status.as_deref(),
-		Some("online")
-	);
-	assert_eq!(
-		active.people().next().unwrap().activities[0].name,
-		"Synthetic game"
-	);
-	active.update(read(json!({"guild_id":"1","id":"everyone","ops":[{"op":"UPDATE","index":0,"item":{"member":{"user":{"id":"3","username":"Renamed"},"roles":["2"]}}}]}))).unwrap();
-	assert_eq!(active.total, 200);
-	assert_eq!(active.groups.len(), 100);
-	assert_eq!(
-		active.people().next().unwrap().activities[0].name,
-		"Synthetic game"
-	);
-	assert_eq!(active.people().next().unwrap().roles, vec![Id(2)]);
-	assert!(active.update(read(json!({"guild_id":"1","id":"everyone","ops":[{"op":"DELETE","index":0},{"op":"SYNC","range":[9,1],"items":[]}]}))).is_err());
-	assert_eq!(
-		active.people().next().unwrap().user.name,
-		"Renamed",
-		"failed operations must be atomic"
-	);
-	active
-		.update(read(
-			json!({"guild_id":"1","id":"everyone","ops":[{"op":"INVALIDATE","range":[0,99]}]}),
-		))
-		.unwrap();
-	assert!(active.awaiting_sync && active.synced);
-	active.update(read(json!({"guild_id":"1","id":"everyone","ops":[{"op":"UPDATE","index":0,"item":{"member":{"user":{"id":"3","username":"Renamed"}},"presence":{"status":"offline","activities":[]}}}]}))).unwrap();
-	assert!(
-		active.awaiting_sync,
-		"incremental updates cannot cancel recovery"
-	);
-	assert_eq!(
-		active.people().next().unwrap().status.as_deref(),
-		Some("offline")
-	);
-	assert!(active.people().next().unwrap().activities.is_empty());
-	active.update(read(json!({"guild_id":"1","id":"everyone","ops":[{"op":"UPDATE","index":0,"item":{"member":{"user":{"id":"3","username":"Renamed"}},"presence":null}}]}))).unwrap();
-	assert!(active.people().next().unwrap().status.is_none());
-	active.retarget_ranges(vec![[200, 299]]);
-	active.update(read(json!({"guild_id":"1","id":"everyone","member_count":0,"groups":[],"ops":[{"op":"SYNC","range":[200,299],"items":[]}]}))).unwrap();
-	assert_eq!(active.total, 0);
-	assert!(active.synced && !active.awaiting_sync && active.people().next().is_none());
 }
 
 impl ActiveMembers {
@@ -2395,21 +2363,20 @@ async fn run_session(
 										&& old.subscription.guild != subscription.guild
 								})
 								.map(|old| old.subscription.guild);
-							let diff = guild_subs.diff(&desired, old_thread_guild);
-							if !diff.is_empty() {
-								let packet = bulk_subscription_packet(&diff);
-								if !matches!(
-									timeout(Duration::from_secs(5), socket.send(packet)).await,
-									Ok(Ok(()))
-								) {
-									break;
-								}
-								limiter.record_normal(send_now);
-								limiter.log_send(37, send_now);
-								guild_subs.apply(&diff);
-							}
-							if viewed_guild_open {
-								guild_subs.record_active_streaming(&streaming_guilds);
+							if !sync_guild_subs(
+								&mut socket,
+								&mut guild_subs,
+								&desired,
+								old_thread_guild,
+								&mut limiter,
+								viewed_guild_open,
+								&streaming_guilds,
+								Some(send_now),
+								None,
+							)
+							.await
+							{
+								break;
 							}
 							// Discord may still hold these ranges from an earlier visit, and would then
 							// send no SYNC for a list this client no longer has. Move them away first.
@@ -2497,22 +2464,20 @@ async fn run_session(
 							&known_guilds,
 							viewed_guild_open,
 						);
-						let diff = guild_subs.diff(&desired, old_thread_guild);
-						if !diff.is_empty() {
-							let packet = bulk_subscription_packet(&diff);
-							if !matches!(
-								timeout(Duration::from_secs(5), socket.send(packet)).await,
-								Ok(Ok(()))
-							) {
-								break;
-							}
-							let send_now = Instant::now();
-							limiter.record_normal(send_now);
-							limiter.log_send(37, send_now);
-							guild_subs.apply(&diff);
-						}
-						if viewed_guild_open {
-							guild_subs.record_active_streaming(&streaming_guilds);
+						if !sync_guild_subs(
+							&mut socket,
+							&mut guild_subs,
+							&desired,
+							old_thread_guild,
+							&mut limiter,
+							viewed_guild_open,
+							&streaming_guilds,
+							None,
+							None,
+						)
+						.await
+						{
+							break;
 						}
 					}
 					if active_members.is_none() && guild_subs.active.is_empty() {
@@ -2533,28 +2498,20 @@ async fn run_session(
 					&known_guilds,
 					viewed_guild_open,
 				);
-				let diff = guild_subs.diff(&bg_desired, None);
-				if !diff.is_empty() {
-					let now = Instant::now();
-					if let Some(wait) = limiter.next_normal_at(now, 1) {
-						member_send_deadline =
-							Some(member_send_deadline.map_or(wait, |d| d.min(wait)));
-					} else {
-						let packet = bulk_subscription_packet(&diff);
-						if !matches!(
-							timeout(Duration::from_secs(5), socket.send(packet)).await,
-							Ok(Ok(()))
-						) {
-							break;
-						}
-						let send_now = Instant::now();
-						limiter.record_normal(send_now);
-						limiter.log_send(37, send_now);
-						guild_subs.apply(&diff);
-						if viewed_guild_open {
-							guild_subs.record_active_streaming(&streaming_guilds);
-						}
-					}
+				if !sync_guild_subs(
+					&mut socket,
+					&mut guild_subs,
+					&bg_desired,
+					None,
+					&mut limiter,
+					viewed_guild_open,
+					&streaming_guilds,
+					None,
+					Some(&mut member_send_deadline),
+				)
+				.await
+				{
+					break;
 				}
 			}
 			let presence_deadline = active_members
@@ -4300,16 +4257,14 @@ mod tests {
                 Arc::new(SessionSecret::from_owner_input("synthetic-owner-session".into()).unwrap()),
                 "wss://gateway.discord.gg/".into(),watch::channel(None).1,mpsc::channel(1).1,None,
                 |event| {
+					let is_startup = matches!(&event, Event::Startup(_));
 					if let Event::Startup(startup) = &event {
-						let (channels, permissions) = (&startup.channels, startup.permission_state());
-                        assert!(channels.iter().any(|c| c.id == Id(5) && c.guild == Some(Id(2))));
-                        assert_eq!(permissions.guilds[&Id(2)].owner,Some(Id(9)));
-                        assert_eq!(permissions.guilds[&Id(2)].member.as_ref().unwrap().roles,Vec::<Id>::new());
+						assert!(startup.channels.iter().any(|c| c.id == Id(5) && c.guild == Some(Id(2))));
 						let client_core::read_state::Event::Snapshot {entries,version,partial} = &startup.read_state else { panic!("startup read snapshot missing") };
-                        assert!(entries.as_ref().is_some_and(Vec::is_empty));
-                        assert_eq!(*version,None);
-                        assert!(!partial);
-                    }
+						assert!(entries.as_ref().is_some_and(Vec::is_empty));
+						assert_eq!(*version,None);
+						assert!(!partial);
+					}
                     if matches!(event,Event::Permissions(_)) {permission_changes.fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
                     if let Event::Permissions(client_core::permissions::Event::Channel {channel,guild,overwrites})=&event {
                         assert_eq!((*channel,*guild),(Id(4),None));
@@ -4352,6 +4307,10 @@ mod tests {
                     let unavailable=matches!(&event,Event::Permissions(client_core::permissions::Event::UnavailableGuild(Id(2))));
                     let generation=state.generation;
                     state.apply(client_core::Envelope {generation,event});
+                    if is_startup {
+                        assert_eq!(state.permissions.guilds[&Id(2)].owner,Some(Id(9)));
+                        assert_eq!(state.permissions.guilds[&Id(2)].member.as_ref().unwrap().roles,Vec::<Id>::new());
+                    }
                     if unavailable {
                         assert!(!state.can_view(Id(4)));
                         assert_eq!(state.read_marker(Id(4)),None);

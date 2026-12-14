@@ -41,17 +41,35 @@ struct Response {
 	out_of_date: bool,
 }
 
-pub fn decode_response(bytes: &[u8]) -> Result<Decoded, DecodeError> {
-	if bytes.len() > MAX_SETTINGS_RESPONSE {
+pub(crate) fn decode_settings_envelope(
+	bytes: &[u8],
+	max_bytes: usize,
+) -> Result<Vec<u8>, DecodeError> {
+	if bytes.len() > max_bytes {
 		return Err(DecodeError);
 	}
 	let response: Response = serde_json::from_slice(bytes).map_err(|_| DecodeError)?;
 	if response.out_of_date {
 		return Err(DecodeError);
 	}
-	let wire = STANDARD
-		.decode(response.settings)
-		.map_err(|_| DecodeError)?;
+	STANDARD.decode(response.settings).map_err(|_| DecodeError)
+}
+
+pub(crate) fn decode_data_version(bytes: &[u8]) -> Result<u32, DecodeError> {
+	let mut data_version = None;
+	for field in fields(bytes)? {
+		if field.number == 3 {
+			if data_version.is_some() {
+				return Err(DecodeError);
+			}
+			data_version = Some(u32::try_from(field.integer()?).map_err(|_| DecodeError)?);
+		}
+	}
+	Ok(data_version.unwrap_or_default())
+}
+
+pub fn decode_response(bytes: &[u8]) -> Result<Decoded, DecodeError> {
+	let wire = decode_settings_envelope(bytes, MAX_SETTINGS_RESPONSE)?;
 	let mut settings = Settings::default();
 	let mut other_fields = Vec::new();
 	let mut unknown = HashMap::new();

@@ -166,47 +166,25 @@ fn play_sync(
 	}
 
 	let duration = Duration::from_secs_f64(resampled.len() as f64 / f64::from(config.sample_rate));
+	macro_rules! start_format {
+		($sample:ty) => {
+			build_stream::<$sample>(
+				&device,
+				config,
+				resampled,
+				volume,
+				&generation,
+				request,
+				&finished,
+				&progress_milli,
+			)
+		};
+	}
 	let stream = match supported.sample_format() {
-		cpal::SampleFormat::F32 => build_stream::<f32>(
-			&device,
-			config,
-			resampled,
-			volume,
-			&generation,
-			request,
-			&finished,
-			&progress_milli,
-		),
-		cpal::SampleFormat::I16 => build_stream::<i16>(
-			&device,
-			config,
-			resampled,
-			volume,
-			&generation,
-			request,
-			&finished,
-			&progress_milli,
-		),
-		cpal::SampleFormat::I32 => build_stream::<i32>(
-			&device,
-			config,
-			resampled,
-			volume,
-			&generation,
-			request,
-			&finished,
-			&progress_milli,
-		),
-		cpal::SampleFormat::U16 => build_stream::<u16>(
-			&device,
-			config,
-			resampled,
-			volume,
-			&generation,
-			request,
-			&finished,
-			&progress_milli,
-		),
+		cpal::SampleFormat::F32 => start_format!(f32),
+		cpal::SampleFormat::I16 => start_format!(i16),
+		cpal::SampleFormat::I32 => start_format!(i32),
+		cpal::SampleFormat::U16 => start_format!(u16),
 		_ => return Err("Unsupported output audio format"),
 	}?;
 

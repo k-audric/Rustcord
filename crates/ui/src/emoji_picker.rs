@@ -447,7 +447,6 @@ pub(crate) struct Picker {
 	stickers: crate::stickers::Browser,
 	reaction: Option<(Target, egui::Rect, egui::Id)>,
 	last_trigger_rect: Option<egui::Rect>,
-	// ponytail: session-only usage; persist if cross-launch favorites are needed.
 	frequent: Vec<(Used, u32)>,
 	open: bool,
 	pending_open: bool,

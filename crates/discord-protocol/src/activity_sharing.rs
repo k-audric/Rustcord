@@ -2,10 +2,12 @@
 //! Schema: discord-userdoccers/discord-protos discord_users/v1/PreloadedUserSettings.proto.
 use crate::{
 	DecodeError,
-	guild_folders::{fields, fixed64_field, integer_wrapper, message},
+	guild_folders::{
+		decode_data_version, decode_settings_envelope, fields, fixed64_field, integer_wrapper,
+		message,
+	},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde::Deserialize;
 
 pub use crate::guild_folders::MAX_SETTINGS_RESPONSE;
 const MAX_STATUS_BYTES: usize = 16 * 1024;
@@ -24,22 +26,7 @@ pub struct Settings {
 }
 
 pub fn decode_response(bytes: &[u8]) -> Result<Settings, DecodeError> {
-	#[derive(Deserialize)]
-	struct Response {
-		settings: String,
-		#[serde(default)]
-		out_of_date: bool,
-	}
-	if bytes.len() > MAX_SETTINGS_RESPONSE {
-		return Err(DecodeError);
-	}
-	let response: Response = serde_json::from_slice(bytes).map_err(|_| DecodeError)?;
-	if response.out_of_date {
-		return Err(DecodeError);
-	}
-	let wire = STANDARD
-		.decode(response.settings)
-		.map_err(|_| DecodeError)?;
+	let wire = decode_settings_envelope(bytes, MAX_SETTINGS_RESPONSE)?;
 	let mut version = None;
 	let mut status = None;
 	let mut voice = None;
@@ -49,20 +36,7 @@ pub fn decode_response(bytes: &[u8]) -> Result<Settings, DecodeError> {
 				if version.is_some() {
 					return Err(DecodeError);
 				}
-				let mut data_version = None;
-				for field in fields(field.message()?)? {
-					if field.number == 3 {
-						if data_version.is_some() {
-							return Err(DecodeError);
-						}
-						let value = field.integer()?;
-						if value > u32::MAX.into() {
-							return Err(DecodeError);
-						}
-						data_version = Some(value);
-					}
-				}
-				version = Some(data_version.unwrap_or_default());
+				version = Some(u64::from(decode_data_version(field.message()?)?));
 			}
 			5 => {
 				if voice.is_some() {

@@ -167,19 +167,6 @@ impl Poller {
 				.iter()
 				.any(|(watched, current)| *watched == action && current == chord)
 	}
-
-	pub(super) fn toggle_mask(&self) -> u8 {
-		self.chords
-			.iter()
-			.filter(|(_, chord)| focus_independent(&chord.key))
-			.fold(0, |mask, (action, _)| {
-				mask | match action {
-					KeybindAction::ToggleMute => 1,
-					KeybindAction::ToggleDeafen => 2,
-					_ => 0,
-				}
-			})
-	}
 }
 
 fn focus_independent(key: &str) -> bool {

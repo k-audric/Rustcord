@@ -103,26 +103,29 @@ impl Calls {
 		self.superseded = None;
 		self.users.clear();
 	}
-	/// A fresh READY: Discord dropped every voice state bound to the previous session.
-	pub(super) fn session_reset(&mut self) {
-		self.own_session = None;
+	fn clear_active(&mut self) {
 		self.active = None;
 		self.active_guild = None;
 		self.active_session = None;
 		self.negotiation_server = None;
 		self.early_servers.clear();
 		self.session_confirmed = false;
+		self.stream = None;
+		self.watch = None;
+		self.camera = false;
+	}
+	/// A fresh READY: Discord dropped every voice state bound to the previous session.
+	pub(super) fn session_reset(&mut self) {
+		self.own_session = None;
+		self.clear_active();
 		self.muted = false;
 		self.deafened = false;
-		self.camera = false;
 		self.sent_state = None;
 		self.state_deadline = None;
 		self.departing = None;
 		self.departing_session = None;
 		self.departure_deadline = None;
 		self.superseded = None;
-		self.stream = None;
-		self.watch = None;
 		self.guild_voice_users.clear();
 		self.guild_voice_epoch.clear();
 		self.channel_info_queried.clear();
@@ -140,15 +143,7 @@ impl Calls {
 		self.allowed.remove(&channel);
 		self.guild_voice_users.retain(|_, (ch, _)| *ch != channel);
 		if self.active.is_some_and(|(active, _)| active == channel) {
-			self.active = None;
-			self.active_guild = None;
-			self.active_session = None;
-			self.negotiation_server = None;
-			self.early_servers.clear();
-			self.session_confirmed = false;
-			self.stream = None;
-			self.watch = None;
-			self.camera = false;
+			self.clear_active();
 		}
 	}
 	pub(super) fn has_call(&self) -> bool {
@@ -495,15 +490,7 @@ impl Calls {
 						self.camera = false;
 						return Ok(Some(self.state_frame(None, self.departing_guild)));
 					}
-					self.active = None;
-					self.active_guild = None;
-					self.active_session = None;
-					self.negotiation_server = None;
-					self.early_servers.clear();
-					self.session_confirmed = false;
-					self.stream = None;
-					self.watch = None;
-					self.camera = false;
+					self.clear_active();
 				}
 				return Ok(None);
 			}
@@ -1327,15 +1314,7 @@ impl Calls {
 			requesting_to_speak: participant.requesting_to_speak,
 		}))?;
 		if own && self.active.is_some() && !matches_active {
-			self.active = None;
-			self.active_guild = None;
-			self.active_session = None;
-			self.negotiation_server = None;
-			self.early_servers.clear();
-			self.session_confirmed = false;
-			self.stream = None;
-			self.watch = None;
-			self.camera = false;
+			self.clear_active();
 		}
 		Ok(())
 	}
@@ -1369,15 +1348,7 @@ impl Calls {
 						.active
 						.is_some_and(|(channel, _)| channel == call.channel_id)
 					{
-						self.active = None;
-						self.active_guild = None;
-						self.active_session = None;
-						self.negotiation_server = None;
-						self.early_servers.clear();
-						self.session_confirmed = false;
-						self.stream = None;
-						self.watch = None;
-						self.camera = false;
+						self.clear_active();
 					}
 					emit(Event::Voice(voice::Event::Deleted {
 						channel: call.channel_id,

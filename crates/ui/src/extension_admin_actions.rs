@@ -1,5 +1,5 @@
 //! Approved channel and server proposals reuse the native admission paths.
-use crate::MessagingUi;
+use crate::{MessagingUi, extension_actions::id};
 use client_core::{
 	Command, State,
 	channel_actions::{Action, CreateKind, Edit, Mute},
@@ -7,22 +7,6 @@ use client_core::{
 };
 use extensions::{AppAction, ChannelEditInput, PermissionOverwriteInput};
 use model::{Id, Patch};
-
-fn id(value: &str) -> Result<Id, String> {
-	value
-		.parse::<u64>()
-		.ok()
-		.filter(|value| *value != 0)
-		.map(Id)
-		.ok_or_else(|| "Invalid identifier".into())
-}
-
-fn queue(command: Option<Command>, commands: &mut Vec<Command>) -> Result<(), String> {
-	commands.push(command.ok_or(
-		"This action is unavailable with the current permissions, data or pending operation",
-	)?);
-	Ok(())
-}
 
 fn overwrite(value: PermissionOverwriteInput) -> Result<model::permissions::Overwrite, String> {
 	Ok(model::permissions::Overwrite {
@@ -230,7 +214,11 @@ impl MessagingUi {
 			}
 			other => return self.apply_extension_server_action(state, other, commands),
 		};
-		queue(command, commands)
+		crate::extension_actions::queue(
+			command,
+			commands,
+			"This action is unavailable with the current permissions, data or pending operation",
+		)
 	}
 }
 

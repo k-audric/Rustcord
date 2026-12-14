@@ -20,6 +20,118 @@ pub struct ArchivesUi {
 }
 
 impl ArchivesUi {
+	fn archive_controls(
+		ui: &mut egui::Ui,
+		view: &client_core::archives::View,
+		allowed: bool,
+		reload_first: bool,
+		request: &mut Option<(Kind, Option<model::archives::Cursor>)>,
+	) {
+		let reload = |ui: &mut egui::Ui, request: &mut Option<_>| {
+			if ui
+				.add_enabled_ui(allowed && !view.loading, |ui| {
+					crate::icons::button(
+						ui,
+						crate::icons::Icon::Reload,
+						24.0,
+						"archives-action-reload",
+					)
+				})
+				.inner
+				.clicked()
+			{
+				*request = Some((view.kind, None));
+			}
+		};
+		let page_action = |ui: &mut egui::Ui, request: &mut Option<_>| {
+			let action = if view.error.is_some() {
+				Some(("archives-action-retry", view.before))
+			} else {
+				view.page
+					.as_ref()
+					.and_then(|page| page.next)
+					.map(|before| ("archives-action-older", Some(before)))
+			};
+			if let Some((label, before)) = action
+				&& ui
+					.add_enabled_ui(allowed && !view.loading, |ui| {
+						crate::dialog::action(ui, label, crate::dialog::Action::Neutral)
+					})
+					.inner
+					.clicked()
+			{
+				*request = Some((view.kind, before));
+			}
+		};
+		if reload_first {
+			reload(ui, request);
+			page_action(ui, request);
+		} else {
+			page_action(ui, request);
+			reload(ui, request);
+		}
+	}
+
+	fn archive_status_and_loading(
+		ui: &mut egui::Ui,
+		view: &client_core::archives::View,
+		allowed: bool,
+	) {
+		if !allowed {
+			crate::dialog::notice(
+				ui,
+				crate::dialog::Level::Warning,
+				"archives-show-archives-are-unavailable-while-disconnected-or-without-channel-access",
+			);
+		}
+		if let Some(error) = view.error {
+			crate::dialog::notice(ui, crate::dialog::Level::Error, error);
+		}
+		if view.loading {
+			crate::skeleton::cards(
+				ui,
+				&crate::i18n::translate("archives-show-loading-older-threads"),
+				crate::skeleton::Card {
+					height: CARD_HEIGHT,
+					avatar: 0.0,
+					gap: CARD_GAP,
+					lines: 0,
+				},
+				4,
+			);
+		}
+	}
+
+	#[allow(clippy::too_many_arguments)]
+	fn finish_frame(
+		&mut self,
+		state: &mut State,
+		commands: &mut Vec<Command>,
+		parent: model::Id,
+		close: bool,
+		request: Option<(Kind, Option<model::archives::Cursor>)>,
+		target: Option<model::Id>,
+		active_target: Option<model::Id>,
+	) {
+		if close {
+			self.filter.clear();
+			commands.push(state.clear_archives());
+		} else if let Some((kind, before)) = request {
+			if let Some(command) = state.request_archives(parent, kind, before) {
+				commands.push(command);
+			}
+		} else if let Some(target) = target
+			&& let Some(command) = state.open_archived_thread(target)
+		{
+			commands.push(command);
+		} else if let Some(target) = active_target {
+			commands.push(state.clear_archives());
+			if let Some(command) = state.select(target) {
+				commands.push(command);
+			}
+		}
+	}
+
 	pub fn show_panel(
 		&mut self,
 		ui: &mut egui::Ui,
@@ -181,118 +293,38 @@ impl ArchivesUi {
 						}
 					}
 					ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-						if ui
-							.add_enabled_ui(allowed && !view.loading, |ui| {
-								crate::icons::button(
-									ui,
-									crate::icons::Icon::Reload,
-									24.0,
-									"archives-action-reload",
-								)
-							})
-							.inner
-							.clicked()
-						{
-							request = Some((view.kind, None));
-						}
-						let action = if view.error.is_some() {
-							Some(("archives-action-retry", view.before))
-						} else {
-							view.page
-								.as_ref()
-								.and_then(|page| page.next)
-								.map(|before| ("archives-action-older", Some(before)))
-						};
-						if let Some((label, before)) = action
-							&& ui
-								.add_enabled_ui(allowed && !view.loading, |ui| {
-									crate::dialog::action(ui, label, crate::dialog::Action::Neutral)
-								})
-								.inner
-								.clicked()
-						{
-							request = Some((view.kind, before));
-						}
+						Self::archive_controls(ui, view, allowed, true, &mut request);
 					});
 				});
-				if !allowed {
-					crate::dialog::notice(
+				Self::archive_status_and_loading(ui, view, allowed);
+				if !view.loading
+					&& let Some(page) = &view.page
+				{
+					older_threads_list(
 						ui,
-						crate::dialog::Level::Warning,
-						"archives-show-archives-are-unavailable-while-disconnected-or-without-channel-access",
+						("drawer-archive-page", view.request),
+						None,
+						page,
+						&matches,
+						allowed && !view.loading,
+						state,
+						avatars,
+						&colors,
+						&mut target,
 					);
-				}
-				if let Some(error) = view.error {
-					crate::dialog::notice(ui, crate::dialog::Level::Error, error);
-				}
-				if view.loading {
-					crate::skeleton::cards(
-						ui,
-						&crate::i18n::translate("archives-show-loading-older-threads"),
-						crate::skeleton::Card {
-							height: CARD_HEIGHT,
-							avatar: 0.0,
-							gap: CARD_GAP,
-							lines: 0,
-						},
-						4,
-					);
-				} else if let Some(page) = &view.page {
-					let older: Vec<_> = page
-						.threads
-						.iter()
-						.filter(|thread| matches(&thread.name))
-						.collect();
-					if older.is_empty() {
-						crate::dialog::hint(
-							ui,
-							if page.threads.is_empty() {
-								"archives-show-no-older-threads-returned"
-							} else {
-								"archives-show-no-older-thread-matches-this-search"
-							},
-						);
-					} else {
-						egui::ScrollArea::vertical()
-							.id_salt(("drawer-archive-page", view.request))
-							.auto_shrink([false, false])
-							.show_rows(ui, CARD_HEIGHT, older.len(), |ui, range| {
-								ui.set_max_width((ui.available_width() - 10.0).max(80.0));
-								ui.spacing_mut().item_spacing.y = CARD_GAP;
-								for thread in &older[range] {
-									ui.push_id(thread.id, |ui| {
-										ui.add_enabled_ui(allowed && !view.loading, |ui| {
-											if thread_card(ui, state, thread, avatars, &colors)
-												.clicked()
-											{
-												target = Some(thread.id);
-											}
-										});
-									});
-								}
-							});
-					}
 				}
 			}
 		}
 
-		if close_drawer {
-			self.filter.clear();
-			commands.push(state.clear_archives());
-		} else if let Some((kind, before)) = request {
-			if let Some(command) = state.request_archives(parent, kind, before) {
-				commands.push(command);
-			}
-		} else if let Some(target) = target
-			&& let Some(command) = state.open_archived_thread(target)
-		{
-			commands.push(command);
-		} else if let Some(target) = active_target {
-			commands.push(state.clear_archives());
-			if let Some(command) = state.select(target) {
-				commands.push(command);
-			}
-		}
+		self.finish_frame(
+			state,
+			commands,
+			parent,
+			close_drawer,
+			request,
+			target,
+			active_target,
+		);
 	}
 
 	pub fn show(
@@ -411,104 +443,24 @@ impl ArchivesUi {
 									request = Some((kind, None));
 								}
 							}
-							let action = if view.error.is_some() {
-								Some(("archives-action-retry", view.before))
-							} else {
-								view.page
-									.as_ref()
-									.and_then(|page| page.next)
-									.map(|before| ("archives-action-older", Some(before)))
-							};
-							if let Some((label, before)) = action
-								&& ui
-									.add_enabled_ui(allowed && !view.loading, |ui| {
-										crate::dialog::action(
-											ui,
-											label,
-											crate::dialog::Action::Neutral,
-										)
-									})
-									.inner
-									.clicked()
-							{
-								request = Some((view.kind, before));
-							}
-							if ui
-								.add_enabled_ui(allowed && !view.loading, |ui| {
-									crate::icons::button(
-										ui,
-										crate::icons::Icon::Reload,
-										24.0,
-										"archives-action-reload",
-									)
-								})
-								.inner
-								.clicked()
-							{
-								request = Some((view.kind, None));
-							}
+							Self::archive_controls(ui, view, allowed, false, &mut request);
 						});
 					});
 					ui.add_space(6.0);
-					if !allowed {
-						crate::dialog::notice(
-							ui,
-							crate::dialog::Level::Warning,
-							"archives-show-archives-are-unavailable-while-disconnected-or-without-channel-access",
-						);
-					}
-					if let Some(error) = view.error {
-						crate::dialog::notice(ui, crate::dialog::Level::Error, error);
-					}
-					// Every archive request clears its page, so a loading view lists no threads.
-					if view.loading {
-						crate::skeleton::cards(
-							ui,
-							&crate::i18n::translate("archives-show-loading-older-threads"),
-							crate::skeleton::Card {
-								height: CARD_HEIGHT,
-								avatar: 0.0,
-								gap: CARD_GAP,
-								lines: 0,
-							},
-							// The older list holds about four cards before it scrolls.
-							4,
-						);
-					}
+					Self::archive_status_and_loading(ui, view, allowed);
 					if let Some(page) = &view.page {
-						let older: Vec<_> = page
-							.threads
-							.iter()
-							.filter(|thread| matches(&thread.name))
-							.collect();
-						egui::ScrollArea::vertical()
-							.id_salt(("archive-page", view.request))
-							.max_height(300.0)
-							.show_rows(ui, CARD_HEIGHT, older.len(), |ui, range| {
-								ui.set_max_width((ui.available_width() - 10.0).max(80.0));
-								ui.spacing_mut().item_spacing.y = CARD_GAP;
-								for thread in &older[range] {
-									ui.push_id(thread.id, |ui| {
-										ui.add_enabled_ui(allowed && !view.loading, |ui| {
-											if thread_card(ui, state, thread, avatars, &colors)
-												.clicked()
-											{
-												target = Some(thread.id);
-											}
-										});
-									});
-								}
-							});
-						if older.is_empty() && !view.loading {
-							crate::dialog::hint(
-								ui,
-								if page.threads.is_empty() {
-									"archives-show-no-older-threads-returned"
-								} else {
-									"archives-show-no-older-thread-matches-this-search"
-								},
-							);
-						}
+						older_threads_list(
+							ui,
+							("archive-page", view.request),
+							Some(300.0),
+							page,
+							&matches,
+							allowed && !view.loading,
+							state,
+							avatars,
+							&colors,
+							&mut target,
+						);
 					}
 				});
 			},
@@ -557,23 +509,74 @@ impl ArchivesUi {
 		if create {
 			self.create_requested = Some(parent);
 		}
-		if response.close {
-			self.filter.clear();
-			commands.push(state.clear_archives());
-		} else if let Some((kind, before)) = request {
-			if let Some(command) = state.request_archives(parent, kind, before) {
-				commands.push(command);
-			}
-		} else if let Some(target) = target
-			&& let Some(command) = state.open_archived_thread(target)
-		{
-			commands.push(command);
-		} else if let Some(target) = active_target {
-			commands.push(state.clear_archives());
-			if let Some(command) = state.select(target) {
-				commands.push(command);
-			}
+		self.finish_frame(
+			state,
+			commands,
+			parent,
+			response.close,
+			request,
+			target,
+			active_target,
+		);
+	}
+}
+
+#[allow(clippy::too_many_arguments)]
+fn older_threads_list(
+	ui: &mut egui::Ui,
+	id_salt: (&'static str, u64),
+	max_height: Option<f32>,
+	page: &model::archives::Page,
+	matches: &dyn Fn(&str) -> bool,
+	enabled: bool,
+	state: &State,
+	avatars: &mut crate::avatars::Avatars,
+	colors: &crate::design::Palette,
+	target: &mut Option<model::Id>,
+) {
+	let older: Vec<_> = page
+		.threads
+		.iter()
+		.filter(|thread| matches(&thread.name))
+		.collect();
+	if max_height.is_none() && older.is_empty() {
+		crate::dialog::hint(
+			ui,
+			if page.threads.is_empty() {
+				"archives-show-no-older-threads-returned"
+			} else {
+				"archives-show-no-older-thread-matches-this-search"
+			},
+		);
+		return;
+	}
+	let mut scroll = egui::ScrollArea::vertical().id_salt(id_salt);
+	scroll = match max_height {
+		Some(height) => scroll.max_height(height),
+		None => scroll.auto_shrink([false, false]),
+	};
+	scroll.show_rows(ui, CARD_HEIGHT, older.len(), |ui, range| {
+		ui.set_max_width((ui.available_width() - 10.0).max(80.0));
+		ui.spacing_mut().item_spacing.y = CARD_GAP;
+		for thread in &older[range] {
+			ui.push_id(thread.id, |ui| {
+				ui.add_enabled_ui(enabled, |ui| {
+					if thread_card(ui, state, thread, avatars, colors).clicked() {
+						*target = Some(thread.id);
+					}
+				});
+			});
 		}
+	});
+	if max_height.is_some() && older.is_empty() {
+		crate::dialog::hint(
+			ui,
+			if page.threads.is_empty() {
+				"archives-show-no-older-threads-returned"
+			} else {
+				"archives-show-no-older-thread-matches-this-search"
+			},
+		);
 	}
 }
 

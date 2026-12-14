@@ -160,8 +160,7 @@ impl Capture {
 					"glcolorscale ! video/x-raw(memory:GLMemory),format=RGBA,{preview_size} ! gldownload ! videoconvert ! video/x-raw,format=BGRA"
 				),
 			),
-			// ponytail: CPU scaling avoids mixing VAMemory and legacy VASurface buffers;
-			// add legacy GPU postprocessing only if measured scaling cost warrants it.
+			// Scale on CPU to avoid mixing VAMemory and legacy VASurface buffers.
 			Mode::VaCopy | Mode::VaLegacy => (
 				format!("videoconvertscale add-borders=true ! video/x-raw,format=NV12,{size}"),
 				format!(

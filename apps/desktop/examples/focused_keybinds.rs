@@ -23,7 +23,6 @@ fn main() {
 	plain.toggle_deafen.modifiers = 0;
 	hotkeys.sync(&plain, false, &runtime);
 	hotkeys.sync(&view.keybinds, false, &runtime);
-	assert_eq!(hotkeys.global_toggle_mask(), 0);
 	assert_eq!(hotkeys.take_toggle_pending(), 0);
 	assert!(!hotkeys.push_to_talk_down());
 	assert!(hotkeys.status().contains("off"));

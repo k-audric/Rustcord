@@ -45,9 +45,6 @@ impl Components {
 		self.search = Default::default();
 		self.remote_search = false;
 	}
-	pub(crate) fn modal_id(&self) -> Option<Id> {
-		self.modal.as_ref().map(|(_, id, _)| *id)
-	}
 	pub(crate) fn set_files(&mut self, custom_id: &str, files: Vec<(usize, String)>) {
 		if self.modal.is_none()
 			|| custom_id.chars().count() > 100

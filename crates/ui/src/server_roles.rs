@@ -1698,6 +1698,137 @@ fn fixed_label(ui: &mut egui::Ui, text: &str, width: f32, strong: bool) {
 		},
 	);
 }
+pub(crate) type PermissionEntry = (u128, &'static str, &'static str);
+
+pub(crate) fn filter_permissions(values: &[PermissionEntry], query: &str) -> Vec<PermissionEntry> {
+	values
+		.iter()
+		.copied()
+		.filter(|&(_, label, detail)| {
+			if query.is_empty() {
+				return true;
+			}
+			let label = crate::i18n::translate_if_key(label).to_lowercase();
+			let detail = crate::i18n::translate_if_key(detail).to_lowercase();
+			label.contains(query) || detail.contains(query)
+		})
+		.collect()
+}
+
+pub(crate) const TEXT_THREAD_PERMISSIONS: &[PermissionEntry] = &[
+	(
+		p::SEND_MESSAGES_IN_THREADS,
+		"channel-permissions-add-send-messages-in-threads",
+		"channel-permissions-add-allows-members-to-reply-in-threads",
+	),
+	(
+		p::CREATE_PUBLIC_THREADS,
+		"channel-permissions-add-create-public-threads",
+		"channel-permissions-add-allows-members-to-start-public-threads",
+	),
+	(
+		p::CREATE_PRIVATE_THREADS,
+		"channel-permissions-add-create-private-threads",
+		"channel-permissions-add-allows-members-to-start-private-threads",
+	),
+	(
+		p::EMBED_LINKS,
+		"channel-permissions-add-embed-links",
+		"channel-permissions-add-shows-previews-for-links-members-send",
+	),
+	(
+		p::ATTACH_FILES,
+		"channel-permissions-add-attach-files",
+		"channel-permissions-add-allows-members-to-upload-files-and-media",
+	),
+	(
+		p::ADD_REACTIONS,
+		"channel-permissions-add-add-reactions",
+		"channel-permissions-add-allows-members-to-add-new-emoji-reactions",
+	),
+	(
+		p::USE_EXTERNAL_EMOJIS,
+		"channel-permissions-add-use-external-emoji",
+		"channel-permissions-add-allows-emoji-from-other-servers",
+	),
+	(
+		p::USE_EXTERNAL_STICKERS,
+		"channel-permissions-add-use-external-stickers",
+		"channel-permissions-add-allows-stickers-from-other-servers",
+	),
+	(
+		p::MENTION_EVERYONE,
+		"channel-permissions-add-mention-everyone-here-and-all-roles",
+		"channel-permissions-add-allows-mentions-that-notify-everyone-or-entire-roles",
+	),
+	(
+		p::MANAGE_MESSAGES,
+		"channel-permissions-add-manage-messages",
+		"channel-permissions-add-allows-members-to-delete-others-messages",
+	),
+	(
+		p::PIN_MESSAGES,
+		"channel-permissions-add-pin-messages",
+		"channel-permissions-add-allows-members-to-pin-and-unpin-messages",
+	),
+];
+
+pub(crate) const TEXT_HISTORY_PERMISSIONS: &[PermissionEntry] = &[
+	(
+		p::MANAGE_THREADS,
+		"channel-permissions-add-manage-threads",
+		"channel-permissions-add-allows-members-to-manage-and-delete-threads",
+	),
+	(
+		p::READ_MESSAGE_HISTORY,
+		"channel-permissions-add-read-message-history",
+		"channel-permissions-add-allows-members-to-read-previous-messages",
+	),
+	(
+		p::SEND_TTS_MESSAGES,
+		"channel-permissions-add-send-text-to-speech-messages",
+		"channel-permissions-add-allows-messages-read-aloud-with-text-to-speech",
+	),
+];
+
+pub(crate) const VOICE_PERMISSIONS: &[PermissionEntry] = &[
+	(
+		p::CONNECT,
+		"channel-permissions-add-connect",
+		"channel-permissions-add-allows-members-to-join-voice-channels",
+	),
+	(
+		p::SPEAK,
+		"channel-permissions-add-speak",
+		"channel-permissions-add-allows-members-to-speak-in-voice-channels",
+	),
+	(
+		p::STREAM,
+		"channel-permissions-add-video",
+		"channel-permissions-add-allows-members-to-share-video-and-their-screen",
+	),
+	(
+		p::USE_VAD,
+		"channel-permissions-add-use-voice-activity",
+		"channel-permissions-add-allows-speaking-without-push-to-talk",
+	),
+	(
+		p::MUTE_MEMBERS,
+		"channel-permissions-add-mute-members",
+		"channel-permissions-add-allows-members-to-mute-others-in-voice-channels",
+	),
+	(
+		p::DEAFEN_MEMBERS,
+		"channel-permissions-add-deafen-members",
+		"channel-permissions-add-allows-members-to-deafen-others-in-voice-channels",
+	),
+	(
+		p::MOVE_MEMBERS,
+		"channel-permissions-add-move-members",
+		"channel-permissions-add-allows-members-to-move-others-between-voice-channels",
+	),
+];
+
 fn permissions(
 	ui: &mut egui::Ui,
 	state: &State,
@@ -1717,6 +1848,32 @@ fn permissions(
 	let query = search.trim().to_lowercase();
 	let mut first_group = true;
 	let mut any_match = false;
+	let text_permissions: Vec<PermissionEntry> = [(
+		p::SEND_MESSAGES,
+		"channel-permissions-add-send-messages",
+		"Allows members to send messages in text channels.",
+	)]
+	.into_iter()
+	.chain(TEXT_THREAD_PERMISSIONS.iter().copied())
+	.chain(std::iter::once((
+		p::BYPASS_SLOWMODE,
+		"Bypass Slowmode",
+		"Allows members to send messages without being affected by slowmode.",
+	)))
+	.chain(TEXT_HISTORY_PERMISSIONS.iter().copied())
+	.chain([
+		(
+			p::SEND_VOICE_MESSAGES,
+			"Send Voice Messages",
+			"Allows members to send voice messages. Requires \"Attach Files\" as well.",
+		),
+		(
+			p::SEND_POLLS,
+			"Create Polls",
+			"Allows members to create polls in text channels.",
+		),
+	])
+	.collect();
 	for (group, values) in [
 		(
 			"server-roles-permissions-general-server",
@@ -1800,98 +1957,7 @@ fn permissions(
 		),
 		(
 			"channel-permissions-add-text-channel-permissions",
-			&[
-				(
-					p::SEND_MESSAGES,
-					"channel-permissions-add-send-messages",
-					"Allows members to send messages in text channels.",
-				),
-				(
-					p::SEND_MESSAGES_IN_THREADS,
-					"channel-permissions-add-send-messages-in-threads",
-					"channel-permissions-add-allows-members-to-reply-in-threads",
-				),
-				(
-					p::CREATE_PUBLIC_THREADS,
-					"channel-permissions-add-create-public-threads",
-					"channel-permissions-add-allows-members-to-start-public-threads",
-				),
-				(
-					p::CREATE_PRIVATE_THREADS,
-					"channel-permissions-add-create-private-threads",
-					"channel-permissions-add-allows-members-to-start-private-threads",
-				),
-				(
-					p::EMBED_LINKS,
-					"channel-permissions-add-embed-links",
-					"channel-permissions-add-shows-previews-for-links-members-send",
-				),
-				(
-					p::ATTACH_FILES,
-					"channel-permissions-add-attach-files",
-					"channel-permissions-add-allows-members-to-upload-files-and-media",
-				),
-				(
-					p::ADD_REACTIONS,
-					"channel-permissions-add-add-reactions",
-					"channel-permissions-add-allows-members-to-add-new-emoji-reactions",
-				),
-				(
-					p::USE_EXTERNAL_EMOJIS,
-					"channel-permissions-add-use-external-emoji",
-					"channel-permissions-add-allows-emoji-from-other-servers",
-				),
-				(
-					p::USE_EXTERNAL_STICKERS,
-					"channel-permissions-add-use-external-stickers",
-					"channel-permissions-add-allows-stickers-from-other-servers",
-				),
-				(
-					p::MENTION_EVERYONE,
-					"channel-permissions-add-mention-everyone-here-and-all-roles",
-					"channel-permissions-add-allows-mentions-that-notify-everyone-or-entire-roles",
-				),
-				(
-					p::MANAGE_MESSAGES,
-					"channel-permissions-add-manage-messages",
-					"channel-permissions-add-allows-members-to-delete-others-messages",
-				),
-				(
-					p::PIN_MESSAGES,
-					"channel-permissions-add-pin-messages",
-					"channel-permissions-add-allows-members-to-pin-and-unpin-messages",
-				),
-				(
-					p::BYPASS_SLOWMODE,
-					"Bypass Slowmode",
-					"Allows members to send messages without being affected by slowmode.",
-				),
-				(
-					p::MANAGE_THREADS,
-					"channel-permissions-add-manage-threads",
-					"channel-permissions-add-allows-members-to-manage-and-delete-threads",
-				),
-				(
-					p::READ_MESSAGE_HISTORY,
-					"channel-permissions-add-read-message-history",
-					"channel-permissions-add-allows-members-to-read-previous-messages",
-				),
-				(
-					p::SEND_TTS_MESSAGES,
-					"channel-permissions-add-send-text-to-speech-messages",
-					"channel-permissions-add-allows-messages-read-aloud-with-text-to-speech",
-				),
-				(
-					p::SEND_VOICE_MESSAGES,
-					"Send Voice Messages",
-					"Allows members to send voice messages. Requires \"Attach Files\" as well.",
-				),
-				(
-					p::SEND_POLLS,
-					"Create Polls",
-					"Allows members to create polls in text channels.",
-				),
-			][..],
+			text_permissions.as_slice(),
 		),
 		(
 			"Apps Permissions",
@@ -1915,43 +1981,7 @@ fn permissions(
 		),
 		(
 			"channel-permissions-add-voice-channel-permissions",
-			&[
-				(
-					p::CONNECT,
-					"channel-permissions-add-connect",
-					"channel-permissions-add-allows-members-to-join-voice-channels",
-				),
-				(
-					p::SPEAK,
-					"channel-permissions-add-speak",
-					"channel-permissions-add-allows-members-to-speak-in-voice-channels",
-				),
-				(
-					p::STREAM,
-					"channel-permissions-add-video",
-					"channel-permissions-add-allows-members-to-share-video-and-their-screen",
-				),
-				(
-					p::USE_VAD,
-					"channel-permissions-add-use-voice-activity",
-					"channel-permissions-add-allows-speaking-without-push-to-talk",
-				),
-				(
-					p::MUTE_MEMBERS,
-					"channel-permissions-add-mute-members",
-					"channel-permissions-add-allows-members-to-mute-others-in-voice-channels",
-				),
-				(
-					p::DEAFEN_MEMBERS,
-					"channel-permissions-add-deafen-members",
-					"channel-permissions-add-allows-members-to-deafen-others-in-voice-channels",
-				),
-				(
-					p::MOVE_MEMBERS,
-					"channel-permissions-add-move-members",
-					"channel-permissions-add-allows-members-to-move-others-between-voice-channels",
-				),
-			][..],
+			VOICE_PERMISSIONS,
 		),
 		(
 			"channel-permissions-show-advanced-permissions",
@@ -1962,18 +1992,7 @@ fn permissions(
 			)][..],
 		),
 	] {
-		let filtered: Vec<_> = values
-			.iter()
-			.copied()
-			.filter(|&(_, label, detail)| {
-				if query.is_empty() {
-					return true;
-				}
-				let label = crate::i18n::translate_if_key(label).to_lowercase();
-				let detail = crate::i18n::translate_if_key(detail).to_lowercase();
-				label.contains(&query) || detail.contains(&query)
-			})
-			.collect();
+		let filtered = filter_permissions(values, &query);
 		if filtered.is_empty() {
 			continue;
 		}

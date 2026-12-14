@@ -240,8 +240,7 @@ impl ActivityFields {
 				.into_iter()
 				.flatten()
 			{
-				// ponytail: unit heuristic covers current games, but milliseconds before April
-				// 1970 are ambiguous; use explicit SDK-version units if historical dates matter.
+				// Treat values below 1e10 as seconds; pre-April-1970 ms timestamps are ambiguous.
 				if *timestamp < 10_000_000_000 {
 					*timestamp *= 1000;
 				}
