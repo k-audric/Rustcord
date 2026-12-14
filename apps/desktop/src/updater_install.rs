@@ -52,10 +52,6 @@ pub(super) fn nix_session() -> bool {
 	})
 }
 
-pub(super) fn linux_package_manager_update_command() -> Option<&'static str> {
-	None
-}
-
 fn appimage_header(header: &[u8]) -> bool {
 	header.len() >= 20
 		&& header[..7] == *b"\x7fELF\x02\x01\x01"

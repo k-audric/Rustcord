@@ -116,76 +116,32 @@ impl Sender {
 			return Err("Camera frame exceeds the media budget");
 		}
 		let nals = nal_units(frame)?;
-		for (index, nal) in nals.iter().enumerate() {
-			let last_nal = index + 1 == nals.len();
-			if nal.len() <= PAYLOAD {
-				self.push(nal, timestamp, last_nal, encryption)?;
-			} else {
-				let chunks = nal[1..].chunks(PAYLOAD - 2);
-				let count = chunks.len();
-				for (i, chunk) in chunks.enumerate() {
-					let mut payload = Vec::with_capacity(chunk.len() + 2);
-					payload.push((nal[0] & 0xe0) | 28);
-					payload.push(
-						(nal[0] & 0x1f)
-							| if i == 0 { 0x80 } else { 0 }
-							| if i + 1 == count { 0x40 } else { 0 },
-					);
-					payload.extend_from_slice(chunk);
-					self.push(&payload, timestamp, last_nal && i + 1 == count, encryption)?;
+		let (packets, ssrc) = (&mut self.packets, self.ssrc);
+		crate::video_codec::packetize_h264_nals(
+			&nals,
+			PAYLOAD,
+			&mut self.sequence,
+			timestamp,
+			ssrc,
+			|header, data| {
+				if packets.len() >= MAX_PACKETS {
+					return Err("Camera packet queue exceeds its budget");
 				}
-			}
-		}
-		Ok(())
-	}
-	fn push(
-		&mut self,
-		data: &[u8],
-		timestamp: u32,
-		marker: bool,
-		encryption: &mut Encryption,
-	) -> Result<(), &'static str> {
-		if self.packets.len() >= MAX_PACKETS {
-			return Err("Camera packet queue exceeds its budget");
-		}
-		let mut header = [0; 12];
-		header[0] = 0x80;
-		header[1] = 101 | if marker { 0x80 } else { 0 };
-		header[2..4].copy_from_slice(&self.sequence.to_be_bytes());
-		header[4..8].copy_from_slice(&timestamp.to_be_bytes());
-		header[8..12].copy_from_slice(&self.ssrc.to_be_bytes());
-		self.sequence = self.sequence.wrapping_add(1);
-		self.packets.push_back(encryption.seal(&header, data)?);
-		Ok(())
+				packets.push_back(encryption.seal(&header, data)?);
+				Ok(())
+			},
+		)
 	}
 }
 
 fn nal_units(frame: &[u8]) -> Result<Vec<&[u8]>, &'static str> {
-	let mut starts = Vec::new();
-	let mut i = 0;
-	while i + 3 <= frame.len() {
-		let size = if frame[i..].starts_with(&[0, 0, 0, 1]) {
-			4
-		} else if frame[i..].starts_with(&[0, 0, 1]) {
-			3
-		} else {
-			i += 1;
-			continue;
-		};
-		if starts.len() >= 64 {
-			return Err("Camera frame contains too many NAL units");
-		}
-		starts.push((i, i + size));
-		i += size;
-	}
-	if starts.first().is_none_or(|s| s.0 != 0) {
-		return Err("Invalid Annex B camera frame");
-	}
-	starts
-		.iter()
-		.enumerate()
-		.map(|(index, &(_, start))| {
-			let end = starts.get(index + 1).map_or(frame.len(), |s| s.0);
+	let spans = crate::video_codec::annex_b_spans(frame, 64).map_err(|err| match err {
+		crate::video_codec::AnnexBError::TooManyNals => "Camera frame contains too many NAL units",
+		crate::video_codec::AnnexBError::NotAnnexB => "Invalid Annex B camera frame",
+	})?;
+	spans
+		.into_iter()
+		.map(|(start, end)| {
 			let nal = &frame[start..end];
 			if nal.is_empty() || !(1..=23).contains(&(nal[0] & 0x1f)) {
 				Err("Invalid H264 camera NAL unit")

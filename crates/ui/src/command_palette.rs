@@ -540,132 +540,38 @@ impl CommandPalette {
 		custom_theme_active: bool,
 	) -> Option<Action> {
 		if !self.open {
-			let modal = ctx.memory(|memory| memory.top_modal_layer());
-			if modal.is_none() {
-				if let Some(id) = self.previous_focus.take() {
-					ctx.memory_mut(|memory| memory.request_focus(id));
-				}
-			} else if modal
-				== Some(egui::LayerId::new(
-					egui::Order::Foreground,
-					egui::Id::unique("command-palette"),
-				)) {
-				ctx.request_repaint();
-			}
+			switcher::restore_modal_focus(ctx, "command-palette", &mut self.previous_focus);
 			return None;
 		}
-		// Idle Wayland/Fcitx emits empty preedits; only real composition or a dismiss
-		// of one should block navigation. Capture the prior composing state before updating
-		// `self.composing` so Enter in the dismissal frame does not activate a row.
-		let ime_frame =
-			self.composing || ctx.input(|input| input.events.iter().any(crate::ime_updates_text));
-		ctx.input(|input| {
-			for event in &input.events {
-				match event {
-					egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
-						self.composing = !text.is_empty();
-					}
-					egui::Event::Ime(egui::ImeEvent::Commit(_)) => self.composing = false,
-					_ => {}
-				}
-			}
-		});
-		let blocked = self.composing || ime_frame;
 		let query_id = egui::Id::unique("command-palette-query");
-		let query_focused = ctx.memory(|memory| memory.focused()) == Some(query_id);
-		let (up, down, enter, escape) = ctx.input_mut(|input| {
-			if blocked {
-				input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-				return (false, false, false, false);
-			}
-			(
-				query_focused && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-				query_focused && input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-				query_focused && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-				input.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
-			)
-		});
-		if up || down {
-			ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
-		}
+		let (keys, query_focused) = switcher::modal_nav_keys(ctx, query_id, &mut self.composing);
+		let blocked = keys.blocked;
+		let (up, down, enter) = (keys.up, keys.down, keys.enter);
 		let mut action = None;
-		let mut cancel = escape;
+		let mut cancel = keys.escape;
 		let colors = design::palette_for(ctx);
-		let narrow = ctx.content_rect().width() < 420.0;
-		let margin: i8 = if narrow { 12 } else { 16 };
 		let modal_id = egui::Id::unique("command-palette");
-		let motion = design::modal_motion(ctx, modal_id);
-		let modal = egui::Modal::new(modal_id)
-			.backdrop_color(crate::dialog::backdrop_faded(ctx, motion.eased))
-			.frame(design::fade_frame(
-				crate::dialog::frame(ctx).inner_margin(margin),
-				motion.opacity,
-			));
+		let (modal, motion, narrow, margin) = switcher::modal_shell(ctx, "command-palette");
 		let response = modal.show(ctx, |ui| {
 			ui.multiply_opacity(motion.opacity);
 			ui.set_width(
 				(ctx.content_rect().width() - f32::from(margin) * 2.0 - 32.0).clamp(240.0, 540.0),
 			);
 			ui.spacing_mut().item_spacing.y = 8.0;
-			let mut changed = false;
-			let focus_t = ctx.animate_bool_with_time(
-				modal_id.with("query-focus-t"),
+			let changed = switcher::modal_query_bar(
+				ui,
+				modal_id,
+				query_id,
+				&mut self.query,
+				&mut self.focus,
 				query_focused,
-				design::anim_time(ctx, 0.1),
+				46.0,
+				15.5,
+				"Run a command or switch theme…",
+				"Command palette search",
+				QUERY_CHARS,
+				QUERY_BYTES,
 			);
-			let hairline = design::hairline(ui);
-			egui::Frame::new()
-				.fill(colors.raised)
-				.stroke(egui::Stroke::new(
-					egui::lerp(hairline.width..=1.5, focus_t),
-					hairline
-						.color
-						.lerp_to_gamma(colors.accent.gamma_multiply(0.85), focus_t),
-				))
-				.corner_radius(10)
-				.inner_margin(egui::Margin::symmetric(12, 0))
-				.show(ui, |ui| {
-					ui.set_height(46.0);
-					ui.horizontal_centered(|ui| {
-						ui.spacing_mut().item_spacing.x = 8.0;
-						icons::inline(
-							ui,
-							icons::Icon::Search,
-							18.0,
-							colors.muted.lerp_to_gamma(colors.text_strong, focus_t),
-						);
-						let input = ui.add(
-							egui::TextEdit::singleline(&mut self.query)
-								.align(egui::Align2::LEFT_CENTER)
-								.id(query_id)
-								.event_filter(egui::EventFilter {
-									horizontal_arrows: true,
-									vertical_arrows: true,
-									escape: true,
-									..Default::default()
-								})
-								.frame(egui::Frame::NONE)
-								.font(egui::FontId::proportional(15.5))
-								.hint_text("Run a command or switch theme…")
-								.char_limit(QUERY_CHARS)
-								.desired_width(ui.available_width().max(60.0)),
-						);
-						let input = input.accessible_name("Command palette search");
-						if self.focus {
-							input.request_focus();
-							self.focus = false;
-						}
-						changed = input.changed();
-					});
-				});
-			if self.query.chars().count() > QUERY_CHARS {
-				self.query = bounded(&self.query);
-			}
-			if self.query.capacity() > QUERY_BYTES {
-				self.query = std::mem::take(&mut self.query)
-					.into_boxed_str()
-					.into_string();
-			}
 			if changed {
 				self.selected = 0;
 			}
@@ -675,17 +581,9 @@ impl CommandPalette {
 				entries(state, guild, compact_messages, custom_theme_active),
 				&words,
 			);
-			self.selected = self.selected.min(items.len().saturating_sub(1));
-			if !items.is_empty() {
-				if down {
-					self.selected = (self.selected + 1) % items.len();
-				}
-				if up {
-					self.selected = (self.selected + items.len() - 1) % items.len();
-				}
-				if enter {
-					action = Some(items[self.selected].action);
-				}
+			switcher::step_selection(&mut self.selected, items.len(), up, down);
+			if !items.is_empty() && enter {
+				action = Some(items[self.selected].action);
 			}
 			ui.label(design::eyebrow(
 				ui,

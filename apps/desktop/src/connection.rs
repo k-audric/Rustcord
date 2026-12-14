@@ -163,11 +163,41 @@ async fn run_auto_idle(
 }
 /// Preload tasks kept at once: one per preload kind, plus room for one whose result was lost.
 const PREFETCHES: usize = 4;
-struct AbortTask(JoinHandle<()>);
+pub(crate) struct AbortTask(pub(crate) JoinHandle<()>);
 impl Drop for AbortTask {
 	fn drop(&mut self) {
 		self.0.abort();
 	}
+}
+fn stop_session(
+	api: &DiscordApi,
+	finished: &watch::Sender<Option<Failure>>,
+	wake: &egui::Context,
+	error: Failure,
+) {
+	api.stop_with(error);
+	publish_terminal(finished, api.stop_reason().unwrap_or(error));
+	wake.request_repaint();
+}
+fn spawn_read(
+	api: &Arc<DiscordApi>,
+	emit: &Arc<impl Fn(Event) -> Result<(), Failure> + Send + Sync + 'static>,
+	finished: &watch::Sender<Option<Failure>>,
+	wake: &egui::Context,
+	command: Command,
+	map: impl FnOnce(Event) -> Event + Send + 'static,
+	session_failure: impl FnOnce(&Event) -> Option<Failure> + Send + 'static,
+) -> AbortTask {
+	let (api, emit, finished, wake) = (api.clone(), emit.clone(), finished.clone(), wake.clone());
+	AbortTask(tokio::spawn(async move {
+		let event = map(api.execute(command).await);
+		let failure = session_failure(&event);
+		if let Some(error) = emit(event).err().or(failure) {
+			stop_session(&api, &finished, &wake, error);
+		} else {
+			wake.request_repaint();
+		}
+	}))
 }
 /// Typing and message writes share one fence, including attachment sends. Pending typing
 /// is superseded by another indicator or a send; an in-flight request finishes before a send.
@@ -471,7 +501,7 @@ impl Connection {
                     }).await.err().unwrap_or(Failure::Network).protocol_at("Gateway connection: unsupported handshake or event");
                     // Gateway Expired is only close 4004; an earlier REST cause is kept.
                     if error==Failure::Expired {gateway_api.note_expiry("Gateway close 4004",None);}
-                    gateway_api.stop_with(error);publish_terminal(&terminal_send, gateway_api.stop_reason().unwrap_or(error));gateway_wake.request_repaint();
+                    stop_session(&gateway_api, &terminal_send, &gateway_wake, error);
                 }));
                 // Keep hangup/mute controls responsive while an HTTP message write is awaiting Discord.
                 let (write_send,mut write_receive)=mpsc::channel::<(Command,Option<(u64,Instant)>)>(COMMAND_SLOTS);
@@ -484,7 +514,7 @@ impl Connection {
                         let event=write_api.execute_write(command,|nonce|{let _=write_emit(Event::SendThrottled{nonce:nonce.to_owned()});write_wake.request_repaint();}).await;
                         let failure=match &event {Event::TypingSent(Err(f)) if f.ends_session() && *f!=Failure::Capacity=>Some(*f),Event::Interaction(client_core::interactions::Event::Submitted{result:Err(f),..})=>Some(*f),Event::MessagingPermissions{result:Err(f),..}=>Some(*f),Event::ChannelAction(client_core::channel_actions::Event::Finished{result:Err(f),..})=>Some(*f),Event::ServerAdmin(client_core::server_admin::Event{result:Err(f),..})=>Some(*f),Event::ServerSettings(client_core::server_settings::Event{result:Err(f),..})=>Some(*f),Event::Onboarding(client_core::onboarding::Event::Loaded{result:Err(f),..}|client_core::onboarding::Event::Submitted{result:Err(f),..})=>Some(*f),Event::Failure(f)=>Some(*f),Event::ProfileEdited{result:Err(f),..} if *f != Failure::Capacity =>Some(*f),Event::Edited{result:Err(f),..}|Event::Pinned{result:Err(f),..}=>Some(*f),Event::GuildFolders(Err(f))=>Some(*f),Event::JoinInvite{result:Err(f),..}|Event::GuildCreated{result:Err(f),..}=>Some(*f),Event::SendResult{result:Err(f),..}=>Some(*f),Event::UserAction(client_core::user_actions::Event::Written{result:Err(f),..})=>Some(*f),Event::UserAction(client_core::user_actions::Event::DmOpened{result:Err(f),..})=>Some(*f),Event::ServerAction(client_core::server_actions::Event::Written{result:Err(f),..})=>Some(*f),Event::ServerAction(client_core::server_actions::Event::InviteSent{result:Err(f),..})=>Some(*f),Event::GroupAction(client_core::group_actions::Event::Written{result:Err(f),..})=>Some(*f),Event::Reactions(client_core::reactions::Event::Written{result:Err(f),..})=>Some(*f),Event::ReadState(client_core::read_state::Event::Result{result:Err(f),..})=>Some(*f),_=>None};
                         let error=write_emit(event).err().or(failure.filter(|f|f.ends_session()));
-                        if let Some(error)=error {write_api.stop_with(error);publish_terminal(&write_finished, write_api.stop_reason().unwrap_or(error));write_wake.request_repaint();break;}
+                        if let Some(error)=error {stop_session(&write_api, &write_finished, &write_wake, error);break;}
                     }
                 }));
                 let mut history:Option<AbortTask>=None;
@@ -581,8 +611,8 @@ impl Connection {
                                 };
                                 let failure=match &event {Event::Interaction(client_core::interactions::Event::Submitted{result:Err(f),..}) | Event::SendResult{result:Err(f),..} if f.ends_session()=>Some(*f),_=>None};
                                 let error=emit(event).err().or(failure);
-                                if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-                                wake.request_repaint();
+                                if let Some(error)=error {stop_session(&api, &finished, &wake, error);}
+                                else {wake.request_repaint();}
                             })));
                         }
                         command=receive.recv()=>{
@@ -608,100 +638,68 @@ impl Connection {
                             }
                             if matches!(command,Command::GifFavorites{..}) {
                                 drop(gif_favorites.take());
-                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
-                                gif_favorites=Some(AbortTask(tokio::spawn(async move {
-                                    let event=api.execute(command).await;
-                                    let failure=match &event {Event::GifFavorites{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity=>Some(*f),_=>None};
-                                    let error=emit(event).err().or(failure);
-                                    if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-                                    wake.request_repaint();
-                                })));
+                                gif_favorites = Some(spawn_read(&api, &emit, &finished, &wake, command, |e| e, |e| match e {
+                                    Event::GifFavorites{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity => Some(*f),
+                                    _ => None,
+                                }));
                                 continue;
                             }
                             // Core admits one save at a time, so a replaced task has already reported.
                             if matches!(command,Command::EmojiFrecency{..}) {
                                 drop(emoji_frecency.take());
-                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
-                                emoji_frecency=Some(AbortTask(tokio::spawn(async move {
-                                    let event=api.execute(command).await;
-                                    let failure=match &event {Event::EmojiFrecency{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity=>Some(*f),_=>None};
-                                    let error=emit(event).err().or(failure);
-                                    if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-                                    wake.request_repaint();
-                                })));
+                                emoji_frecency = Some(spawn_read(&api, &emit, &finished, &wake, command, |e| e, |e| match e {
+                                    Event::EmojiFrecency{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity => Some(*f),
+                                    _ => None,
+                                }));
                                 continue;
                             }
                             if matches!(command,Command::ApplicationCommands{..}) {
                                 drop(application_commands.take());
-                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
-                                application_commands=Some(AbortTask(tokio::spawn(async move {
-                                    let event=api.execute(command).await;
-                                    let failure=match &event {Event::ApplicationCommands{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity=>Some(*f),_=>None};
-                                    let error=emit(event).err().or(failure);
-                                    if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-                                    wake.request_repaint();
-                                })));
+                                application_commands = Some(spawn_read(&api, &emit, &finished, &wake, command, |e| e, |e| match e {
+                                    Event::ApplicationCommands{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity => Some(*f),
+                                    _ => None,
+                                }));
                                 continue;
                             }
                             if matches!(command,Command::StickerPacks|Command::Sticker(_)) {
-                                let task=if matches!(command,Command::StickerPacks) {&mut sticker_packs} else {&mut sticker_detail};
+                                let task = if matches!(command,Command::StickerPacks) {&mut sticker_packs} else {&mut sticker_detail};
                                 drop(task.take());
-                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
-                                *task=Some(AbortTask(tokio::spawn(async move {
-                                    let event=api.execute(command).await;
-                                    let failure=match &event {Event::StickerPacks(Err(f))|Event::Sticker{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity=>Some(*f),_=>None};
-                                    let error=emit(event).err().or(failure);
-                                    if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-                                    wake.request_repaint();
-                                })));
+                                *task = Some(spawn_read(&api, &emit, &finished, &wake, command, |e| e, |e| match e {
+                                    Event::StickerPacks(Err(f))|Event::Sticker{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity => Some(*f),
+                                    _ => None,
+                                }));
                                 continue;
                             }
                             if matches!(command,Command::Gifs{..}) {
                                 drop(gifs.take());
-                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
-                                gifs=Some(AbortTask(tokio::spawn(async move {
-                                    let event=api.execute(command).await;
-                                    let failure=match &event {Event::Gifs{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity=>Some(*f),_=>None};
-                                    let error=emit(event).err().or(failure);
-                                    if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-                                    wake.request_repaint();
-                                })));
+                                gifs = Some(spawn_read(&api, &emit, &finished, &wake, command, |e| e, |e| match e {
+                                    Event::Gifs{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity => Some(*f),
+                                    _ => None,
+                                }));
                                 continue;
                             }
                             if matches!(command,Command::Search{..}|Command::Pins{..}|Command::Archives{..}|Command::LoadMentions{..}|Command::LoadSoundboard{..}|Command::LoadScheduledEvents{..}) {
                                 drop(search.take());
-                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
-                                search=Some(AbortTask(tokio::spawn(async move {
-                                    let event=api.execute(command).await;
-                                    let failure=match &event {Event::Search{result:Err(f),..}|Event::Archives{result:Err(f),..}|Event::Mentions{result:Err(f),..}|Event::SoundboardSounds{result:Err(f),..}|Event::ScheduledEvent(client_core::events::Event::Loaded{result:Err(f),..}) if f.ends_session() && *f!=Failure::Capacity=>Some(*f),_=>None};
-                                    let error=emit(event).err().or(failure);
-                                    if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-                                    wake.request_repaint();
-                                })));
+                                search = Some(spawn_read(&api, &emit, &finished, &wake, command, |e| e, |e| match e {
+                                    Event::Search{result:Err(f),..}|Event::Archives{result:Err(f),..}|Event::Mentions{result:Err(f),..}|Event::SoundboardSounds{result:Err(f),..}|Event::ScheduledEvent(client_core::events::Event::Loaded{result:Err(f),..}) if f.ends_session() && *f!=Failure::Capacity => Some(*f),
+                                    _ => None,
+                                }));
                                 continue;
                             }
                             if matches!(command,Command::Reactions(client_core::reactions::Command::Read{..})) {
                                 drop(reaction_read.take());
-                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
-                                reaction_read=Some(AbortTask(tokio::spawn(async move {
-                                    let event=api.execute(command).await;
-                                    let failure=match &event {Event::Reactions(client_core::reactions::Event::Read{result:Err(f),..}) if f.ends_session()=>Some(*f),_=>None};
-                                    let error=emit(event).err().or(failure);
-                                    if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-                                    wake.request_repaint();
-                                })));
+                                reaction_read = Some(spawn_read(&api, &emit, &finished, &wake, command, |e| e, |e| match e {
+                                    Event::Reactions(client_core::reactions::Event::Read{result:Err(f),..}) if f.ends_session() => Some(*f),
+                                    _ => None,
+                                }));
                                 continue;
                             }
                             if matches!(command,Command::ThreadPreview{..}) {
                                 drop(thread_preview.take());
-                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
-                                thread_preview=Some(AbortTask(tokio::spawn(async move {
-                                    let event=api.execute(command).await;
-                                    let failure=match &event {Event::ThreadPreview{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity=>Some(*f),_=>None};
-                                    let error=emit(event).err().or(failure);
-                                    if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-                                    wake.request_repaint();
-                                })));
+                                thread_preview = Some(spawn_read(&api, &emit, &finished, &wake, command, |e| e, |e| match e {
+                                    Event::ThreadPreview{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity => Some(*f),
+                                    _ => None,
+                                }));
                                 continue;
                             }
 							if let Command::Voice(control @ client_core::voice::Command::Sync { channel }) = &command {
@@ -774,7 +772,10 @@ impl Connection {
                                     };
                                     if let Err(failure)=result {
                                         let _=emit(Event::Voice(E::RingFailed{channel,request,message:failure.label()}));
-                                        if failure.ends_session(){api.stop_with(failure);publish_terminal(&finished, api.stop_reason().unwrap_or(failure));}
+                                        if failure.ends_session() {
+                                            stop_session(&api, &finished, &ring_wake, failure);
+                                            return;
+                                        }
                                     }
                                     ring_wake.request_repaint();
                                 }))));
@@ -837,7 +838,7 @@ impl Connection {
                                         if let Err(failure)=result {
                                             if !stop {let _=voice_send.try_send(V::Leave{channel,request});}
                                             let _=emit(Event::Voice(E::Failed{channel,request,message:failure.label()}));
-                                            if failure.ends_session(){api.stop_with(failure);publish_terminal(&finished, api.stop_reason().unwrap_or(failure));ring_wake.request_repaint();}
+                                            if failure.ends_session(){stop_session(&api, &finished, &ring_wake, failure);}
                                         }
                                     })));
                                 }
@@ -845,41 +846,24 @@ impl Connection {
                             }
                             if matches!(command, Command::Invite {..}) {
                                 drop(invite.take());
-                                let api=api.clone(); let emit=emit.clone(); let finished=finished.clone(); let wake=wake.clone();
-                                invite=Some(AbortTask(tokio::spawn(async move {
-                                    let event=api.execute(command).await;
-                                    let failure=match &event {Event::Invite{result:Err(f),..} if f.ends_session()=>Some(*f),_=>None};
-                                    if let Some(error)=emit(event).err().or(failure) {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-                                    wake.request_repaint();
-                                })));
+                                invite = Some(spawn_read(&api, &emit, &finished, &wake, command, |e| e, |e| match e {
+                                    Event::Invite{result:Err(f),..} if f.ends_session() => Some(*f),
+                                    _ => None,
+                                }));
                                 continue;
                             }
                             if matches!(command,Command::CancelProfile) {drop(profile.take());drop(profile_note.take());continue;}
-							if matches!(command,Command::StreamPreview{..}) {
-								drop(stream_preview.take());
-								let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
-								stream_preview=Some(AbortTask(tokio::spawn(async move {
-									let event=api.execute(command).await;
-									let failure=stream_preview_session_failure(&event);
-									let error=emit(event).err().or(failure);
-									if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-									wake.request_repaint();
-								})));
-								continue;
-							}
-
+                            if matches!(command,Command::StreamPreview{..}) {
+                                drop(stream_preview.take());
+                                stream_preview = Some(spawn_read(&api, &emit, &finished, &wake, command, |e| e, stream_preview_session_failure));
+                                continue;
+                            }
                             if matches!(&command, Command::UserAction { action: client_core::user_actions::Action::LoadNote(_), .. }) {
                                 drop(profile_note.take());
-                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
-                                profile_note=Some(AbortTask(tokio::spawn(async move {
-                                    let event=api.execute(command).await;
-                                    let failure=match &event {
-                                        Event::UserAction(client_core::user_actions::Event::NoteLoaded{result:Err(f),..}) if f.ends_session()=>Some(*f),
-                                        _=>None,
-                                    };
-                                    if let Some(error)=emit(event).err().or(failure) {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-                                    wake.request_repaint();
-                                })));
+                                profile_note = Some(spawn_read(&api, &emit, &finished, &wake, command, |e| e, |e| match e {
+                                    Event::UserAction(client_core::user_actions::Event::NoteLoaded{result:Err(f),..}) if f.ends_session() => Some(*f),
+                                    _ => None,
+                                }));
                                 continue;
                             }
                             if let Command::Profile{user,guild,request,with_mutuals,cosmetics} = command {
@@ -887,56 +871,43 @@ impl Connection {
                                 let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
                                 profile=Some(AbortTask(tokio::spawn(async move {
                                     let result=api.execute_profile_progressive(user,guild,request,with_mutuals,cosmetics,false,|event|{emit(event)?;wake.request_repaint();Ok(())}).await;
-                                    if let Err(error)=result {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));wake.request_repaint();}
+                                    if let Err(error)=result {stop_session(&api, &finished, &wake, error);}
                                 })));
                                 continue;
                             }
                             if matches!(command,Command::GuildTagProfile{..}) {
                                 drop(guild_tag_profile.take());
-                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
-                                guild_tag_profile=Some(AbortTask(tokio::spawn(async move {
-                                    let event=api.execute(command).await;
-                                    let failure=match &event {Event::GuildTagProfile{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity=>Some(*f),_=>None};
-                                    let error=emit(event).err().or(failure);
-                                    if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-                                    wake.request_repaint();
-                                })));
+                                guild_tag_profile = Some(spawn_read(&api, &emit, &finished, &wake, command, |e| e, |e| match e {
+                                    Event::GuildTagProfile{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity => Some(*f),
+                                    _ => None,
+                                }));
                                 continue;
                             }
                             if matches!(command,Command::ForumPosts{..}) {
                                 drop(forum_posts.take());
-                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
-                                forum_posts=Some(AbortTask(tokio::spawn(async move {
-                                    let event=api.execute(command).await;
-                                    let failure=match &event {Event::ForumPosts{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity=>Some(*f),_=>None};
-                                    let error=emit(event).err().or(failure);
-                                    if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-                                    wake.request_repaint();
-                                })));
+                                forum_posts = Some(spawn_read(&api, &emit, &finished, &wake, command, |e| e, |e| match e {
+                                    Event::ForumPosts{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity => Some(*f),
+                                    _ => None,
+                                }));
                                 continue;
                             }
                             if matches!(command,Command::ForumSummaries{..}) {
                                 drop(forum_summaries.take());
-                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
-                                forum_summaries=Some(AbortTask(tokio::spawn(async move {
-                                    let event=api.execute(command).await;
-                                    let failure=match &event {Event::ForumSummaries{results,..}=>results.iter().find_map(|(_,r)|match r {Err(f) if f.ends_session() && *f!=Failure::Capacity=>Some(*f),_=>None}),_=>None};
-                                    let error=emit(event).err().or(failure);
-                                    if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-                                    wake.request_repaint();
-                                })));
+                                forum_summaries = Some(spawn_read(&api, &emit, &finished, &wake, command, |e| e, |e| match e {
+                                    Event::ForumSummaries{results,..} => results.iter().find_map(|(_,r)| match r {
+                                        Err(f) if f.ends_session() && *f!=Failure::Capacity => Some(*f),
+                                        _ => None,
+                                    }),
+                                    _ => None,
+                                }));
                                 continue;
                             }
                             if matches!(command,Command::ThreadStarter{..}) {
                                 drop(thread_starter.take());
-                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let wake=wake.clone();
-                                thread_starter=Some(AbortTask(tokio::spawn(async move {
-                                    let event=api.execute(command).await;
-                                    let failure=match &event {Event::ThreadStarter{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity=>Some(*f),_=>None};
-                                    let error=emit(event).err().or(failure);
-                                    if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));}
-                                    wake.request_repaint();
-                                })));
+                                thread_starter = Some(spawn_read(&api, &emit, &finished, &wake, command, |e| e, |e| match e {
+                                    Event::ThreadStarter{result:Err(f),..} if f.ends_session() && *f!=Failure::Capacity => Some(*f),
+                                    _ => None,
+                                }));
                                 continue;
                             }
                             if let Command::MemberSearch(request) = command {
@@ -983,7 +954,7 @@ impl Connection {
                                             error
                                         }
                                     };
-                                    if let Some(error)=error {api.stop_with(error);publish_terminal(&finished, api.stop_reason().unwrap_or(error));wake.request_repaint();}
+                                    if let Some(error)=error {stop_session(&api, &finished, &wake, error);}
                                 })));
                                 continue;
                             }
@@ -992,13 +963,18 @@ impl Connection {
                                 drop(reaction_read.take());
                                 let (channel, request) = (*channel, *request);
                                 drop(history.take());
-                                let api=api.clone();let emit=emit.clone();let finished=finished.clone();let history_wake=wake.clone();
-                                history=Some(AbortTask(tokio::spawn(async move {
-                                    let event=scope_history_failure(api.execute(command).await,channel,request);
-                                    if let Event::Failure(f)=&event&& f.ends_session(){api.stop_with(*f);publish_terminal(&finished, api.stop_reason().unwrap_or(*f));}
-                                    if let Err(f)=emit(event){api.stop_with(f);publish_terminal(&finished, api.stop_reason().unwrap_or(f));}
-                                    history_wake.request_repaint();
-                                })));
+                                history = Some(spawn_read(
+                                    &api,
+                                    &emit,
+                                    &finished,
+                                    &wake,
+                                    command,
+                                    move |event| scope_history_failure(event, channel, request),
+                                    |event| match event {
+                                        Event::Failure(f) if f.ends_session() => Some(*f),
+                                        _ => None,
+                                    },
+                                ));
                             } else {
                                 if matches!(command,Command::Send{..}) {write_order.invalidate_typing();}
                                 // A full write queue (e.g. a burst of rate-limited sends) turns away only
@@ -1214,11 +1190,7 @@ async fn run_presence_sync(sync: PresenceSync) {
 	}
 	let mut pending: Option<model::OwnPresence> = None;
 	let mut unsaved = false;
-	let stop = |failure: Failure| {
-		api.stop_with(failure);
-		publish_terminal(&finished, api.stop_reason().unwrap_or(failure));
-		wake.request_repaint();
-	};
+	let stop = |failure: Failure| stop_session(&api, &finished, &wake, failure);
 	loop {
 		let mut refresh = false;
 		tokio::select! {
@@ -1357,9 +1329,7 @@ async fn run_activity_sharing(
 			if let Err(failure) = result
 				&& failure.ends_session()
 			{
-				api.stop_with(failure);
-				publish_terminal(&finished, api.stop_reason().unwrap_or(failure));
-				wake.request_repaint();
+				stop_session(&api, &finished, &wake, failure);
 				return;
 			}
 		}

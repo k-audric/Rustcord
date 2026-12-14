@@ -50,7 +50,7 @@ pub(super) fn timestamp_niri_frames(source: &gst::Element) -> Result<(), &'stati
 }
 
 fn note(event: &str, value: &str) {
-	if std::env::var_os("RUSTCORD_VOICE_DIAGNOSTICS").is_some_and(|set| set == "1") {
+	if crate::diagnostics::enabled() {
 		eprintln!("[Rustcord voice Screen] {event}={value}");
 	}
 }

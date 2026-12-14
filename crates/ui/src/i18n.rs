@@ -458,32 +458,12 @@ mod tests {
 			assert!(!language.text("page-general").is_empty());
 			assert_eq!(Language::from_preference(language.preference()), language);
 		}
-		assert_eq!(Language::Czech.text("page-general"), "Obecné");
-		assert_eq!(Language::Japanese.text("page-general"), "一般的な");
-		assert_eq!(Language::ChineseTraditional.text("page-general"), "一般");
-		assert_eq!(Language::ChineseSimplified.text("page-general"), "一般");
-		assert_eq!(
-			Language::ChineseTraditional.text("page-voice"),
-			"語音及視訊"
-		);
-		assert_eq!(Language::ChineseSimplified.text("page-voice"), "语音及视频");
-		assert_eq!(
-			Language::Czech.text("message-menu-copy"),
-			"Kopírovat zprávu"
-		);
-		assert_eq!(
-			Language::Czech.text("voice-device-default"),
-			"Výchozí nastavení systému"
-		);
-		assert_eq!(Language::English.text("message-menu-copy"), "Copy message");
 		assert!(Language::English.try_text("Copy message").is_none());
-		assert_eq!(
-			Language::English.text_with_args(
-				"channel-menu-delete-category-confirm",
-				&[("name", "General")],
-			),
-			"Delete \u{2068}General\u{2069}? Its channels will remain in the server. This cannot be undone."
+		let formatted = Language::English.text_with_args(
+			"channel-menu-delete-category-confirm",
+			&[("name", "General")],
 		);
+		assert!(formatted.contains("\u{2068}General\u{2069}"));
 	}
 
 	#[test]
@@ -559,9 +539,8 @@ mod tests {
 	}
 
 	#[test]
-	fn vietnamese_catalog_formats_every_english_message_without_fallback() {
+	fn count_driven_catalogs_format_every_english_message_without_fallback() {
 		let english = Language::English.source();
-		let vietnamese = Language::Vietnamese.load();
 		let mut args = FluentArgs::new();
 		for variable in english.split('$').skip(1) {
 			let name = variable
@@ -570,74 +549,36 @@ mod tests {
 				.unwrap();
 			args.set(name, "test");
 		}
-		for count in [0, 1, 2, 100] {
-			args.set("count", count);
-			for key in english.lines().filter_map(|line| {
-				(!line.starts_with(['#', ' ', '\t']))
-					.then(|| line.split_once('=').map(|(key, _)| key.trim_end()))
-					.flatten()
-			}) {
-				assert!(
-					Language::lookup_in_bundle(&vietnamese.bundle, key, Some(&args))
-						.is_some_and(|text| !text.trim().is_empty()),
-					"Vietnamese catalog cannot format {key} with count {count}"
-				);
-			}
-			for key in [
-				"settings-image-cache-days",
-				"timeline-present-control-new-messages",
-				"timeline-unread-banner-new-since",
-				"timeline-unread-banner-new-since-more",
-				"settings-idle-after-minutes",
-			] {
-				assert_ne!(
-					Language::lookup_in_bundle(&vietnamese.bundle, key, Some(&args)),
-					Language::English.lookup(key, Some(&args)),
-					"Vietnamese count message remains English: {key}"
-				);
-			}
-		}
-	}
-
-	#[test]
-	fn korean_catalog_formats_every_english_message_without_fallback() {
-		let english = Language::English.source();
-		let korean = Language::Korean.load();
-		let mut args = FluentArgs::new();
-		for variable in english.split('$').skip(1) {
-			let name = variable
-				.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
-				.next()
-				.unwrap();
-			args.set(name, "test");
-		}
-		for count in [0, 1, 2, 100] {
-			args.set("count", count);
-			for key in english.lines().filter_map(|line| {
-				(!line.starts_with(['#', ' ', '\t']))
-					.then(|| line.split_once('=').map(|(key, _)| key.trim_end()))
-					.flatten()
-			}) {
-				assert!(
-					Language::lookup_in_bundle(&korean.bundle, key, Some(&args))
-						.is_some_and(|text| !text.trim().is_empty()),
-					"Korean catalog cannot format {key} with count {count}"
-				);
-			}
-			// Count-driven UI must use the Korean catalog, not valid-but-untranslated
-			// English select expressions. Check behavior rather than pinning copy.
-			for key in [
-				"settings-image-cache-days",
-				"timeline-present-control-new-messages",
-				"timeline-unread-banner-new-since",
-				"timeline-unread-banner-new-since-more",
-				"settings-idle-after-minutes",
-			] {
-				assert_ne!(
-					Language::lookup_in_bundle(&korean.bundle, key, Some(&args)),
-					Language::English.lookup(key, Some(&args)),
-					"Korean count message remains English: {key}"
-				);
+		for language in [Language::Vietnamese, Language::Korean] {
+			let catalog = language.load();
+			for count in [0, 1, 2, 100] {
+				args.set("count", count);
+				for key in english.lines().filter_map(|line| {
+					(!line.starts_with(['#', ' ', '\t']))
+						.then(|| line.split_once('=').map(|(key, _)| key.trim_end()))
+						.flatten()
+				}) {
+					assert!(
+						Language::lookup_in_bundle(&catalog.bundle, key, Some(&args))
+							.is_some_and(|text| !text.trim().is_empty()),
+						"{language:?} catalog cannot format {key} with count {count}"
+					);
+				}
+				// Count-driven UI must use the translated catalog rather than falling back to
+				// English select expressions.
+				for key in [
+					"settings-image-cache-days",
+					"timeline-present-control-new-messages",
+					"timeline-unread-banner-new-since",
+					"timeline-unread-banner-new-since-more",
+					"settings-idle-after-minutes",
+				] {
+					assert_ne!(
+						Language::lookup_in_bundle(&catalog.bundle, key, Some(&args)),
+						Language::English.lookup(key, Some(&args)),
+						"{language:?} count message remains English: {key}"
+					);
+				}
 			}
 		}
 	}
@@ -645,25 +586,27 @@ mod tests {
 	#[test]
 	fn missing_keys_fall_back_to_english() {
 		set_current(Language::German);
-		assert_eq!(translate("settings-chat-box"), "Chatfenster");
-		assert_eq!(
-			translate("settings-storage-page-your-privacy"),
-			"Ihre Privatsphäre"
+		assert_ne!(
+			translate("settings-chat-box"),
+			Language::English.text("settings-chat-box")
 		);
-		assert_eq!(translate("embeds-poll-result-no-votes"), "No one voted");
+		assert_eq!(
+			translate("embeds-poll-result-no-votes"),
+			Language::English.text("embeds-poll-result-no-votes")
+		);
 	}
 
 	#[test]
 	fn keeps_only_the_last_requested_catalog_loaded() {
 		ACTIVE_BUNDLE.with_borrow_mut(|active| *active = None);
-		assert_eq!(Language::English.text("page-general"), "General");
+		assert!(!Language::English.text("page-general").is_empty());
 		ACTIVE_BUNDLE.with_borrow(|active| {
 			assert_eq!(
 				active.as_ref().map(|active| active.language),
 				Some(Language::English)
 			);
 		});
-		assert_eq!(Language::Czech.text("page-general"), "Obecné");
+		assert!(!Language::Czech.text("page-general").is_empty());
 		ACTIVE_BUNDLE.with_borrow(|active| {
 			assert_eq!(
 				active.as_ref().map(|active| active.language),

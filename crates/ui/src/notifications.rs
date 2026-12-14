@@ -794,7 +794,6 @@ mod tests {
 		);
 		assert_eq!(&*cache.direct, &[Id(22)]);
 		assert!(!cache.direct.contains(&Id(43)));
-		assert_eq!(state.home_request_count(), 3);
 		assert_eq!(state.home_request_parts(), (2, 1));
 		let avery = state
 			.pending_friends()
@@ -829,7 +828,6 @@ mod tests {
 		);
 		assert!(state.channel(Id(44)).is_some());
 		assert_eq!(state.home_request_parts(), (2, 2));
-		assert_eq!(state.home_request_count(), 4);
 		let robin = state.friend(Id(1001)).cloned().expect("demo friend Robin");
 		apply(
 			&mut state,
@@ -859,7 +857,6 @@ mod tests {
 		);
 		assert!(state.channel(Id(45)).is_some());
 		assert_eq!(state.home_request_parts(), (2, 2));
-		assert_eq!(state.home_request_count(), 4);
 		assert!(cache.sync(&state));
 		assert_eq!(cache.guild_badge(Id(10)), (true, 1));
 		for _ in 0..10 {

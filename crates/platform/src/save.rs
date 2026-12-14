@@ -1,123 +1,127 @@
 //! Native destination selection; never interprets an attachment name as a path.
 use std::{path::PathBuf, sync::Arc};
 
+fn dialog(
+	parent: &winit::window::Window,
+	title: &str,
+	filters: &[(&str, &[&str])],
+) -> rfd::AsyncFileDialog {
+	let mut dialog = rfd::AsyncFileDialog::new()
+		.set_parent(parent)
+		.set_title(title);
+	for &(name, extensions) in filters {
+		dialog = dialog.add_filter(name, extensions);
+	}
+	dialog
+}
+
+async fn pick_one(
+	parent: Arc<winit::window::Window>,
+	dialog: impl std::future::Future<Output = Option<rfd::FileHandle>>,
+) -> Option<PathBuf> {
+	let file = dialog.await?;
+	drop(parent);
+	Some(file.path().to_owned())
+}
+
+async fn pick_many(
+	parent: Arc<winit::window::Window>,
+	dialog: impl std::future::Future<Output = Option<Vec<rfd::FileHandle>>>,
+	limit: usize,
+) -> Option<Vec<PathBuf>> {
+	let files = dialog.await?;
+	drop(parent);
+	Some(
+		files
+			.into_iter()
+			.take(limit)
+			.map(|file| file.path().to_owned())
+			.collect(),
+	)
+}
+
 /// Explicit local extension import; selection grants no plugin capabilities.
 pub fn extension_source(
 	parent: Arc<winit::window::Window>,
 ) -> impl std::future::Future<Output = Option<PathBuf>> + Send + 'static {
-	let dialog = rfd::AsyncFileDialog::new()
-		.set_parent(parent.as_ref())
-		.set_title("Import Rustcord extension")
-		.add_filter("Rustcord extensions", &["rustcord-extension", "json"])
-		.pick_file();
-	async move {
-		let file = dialog.await?;
-		drop(parent);
-		Some(file.path().to_owned())
-	}
+	let future = dialog(
+		&parent,
+		"Import Rustcord extension",
+		&[("Rustcord extensions", &["rustcord-extension", "json"])],
+	)
+	.pick_file();
+	pick_one(parent, future)
 }
 
 pub fn icon_source(
 	parent: Arc<winit::window::Window>,
 	title: &'static str,
 ) -> impl std::future::Future<Output = Option<PathBuf>> + Send + 'static {
-	let dialog = rfd::AsyncFileDialog::new()
-		.set_parent(parent.as_ref())
-		.set_title(title)
-		.add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"])
-		.pick_file();
-	async move {
-		let file = dialog.await?;
-		drop(parent);
-		Some(file.path().to_owned())
-	}
+	let future = dialog(
+		&parent,
+		title,
+		&[("Images", &["png", "jpg", "jpeg", "gif", "webp"])],
+	)
+	.pick_file();
+	pick_one(parent, future)
 }
 
 pub fn theme_background_source(
 	parent: Arc<winit::window::Window>,
 ) -> impl std::future::Future<Output = Option<PathBuf>> + Send + 'static {
-	let dialog = rfd::AsyncFileDialog::new()
-		.set_parent(parent.as_ref())
-		.set_title("Choose theme background")
-		.add_filter("Static images", &["png", "jpg", "jpeg"])
-		.pick_file();
-	async move {
-		let file = dialog.await?;
-		drop(parent);
-		Some(file.path().to_owned())
-	}
+	let future = dialog(
+		&parent,
+		"Choose theme background",
+		&[("Static images", &["png", "jpg", "jpeg"])],
+	)
+	.pick_file();
+	pick_one(parent, future)
 }
 
 pub fn theme_cover_source(
 	parent: Arc<winit::window::Window>,
 ) -> impl std::future::Future<Output = Option<PathBuf>> + Send + 'static {
-	let dialog = rfd::AsyncFileDialog::new()
-		.set_parent(parent.as_ref())
-		.set_title("Choose theme card cover")
-		.add_filter("Static images", &["png", "jpg", "jpeg"])
-		.pick_file();
-	async move {
-		let file = dialog.await?;
-		drop(parent);
-		Some(file.path().to_owned())
-	}
+	let future = dialog(
+		&parent,
+		"Choose theme card cover",
+		&[("Static images", &["png", "jpg", "jpeg"])],
+	)
+	.pick_file();
+	pick_one(parent, future)
 }
 
 pub fn theme_destination(
 	parent: Arc<winit::window::Window>,
 	filename: &str,
 ) -> impl std::future::Future<Output = Option<PathBuf>> + Send + 'static {
-	let dialog = rfd::AsyncFileDialog::new()
-		.set_parent(parent.as_ref())
-		.set_title("Export Rustcord theme")
-		.set_file_name(safe_filename(filename))
-		.add_filter("Rustcord theme", &["rustcord-extension"])
-		.save_file();
-	async move {
-		let file = dialog.await?;
-		drop(parent);
-		Some(file.path().to_owned())
-	}
+	let future = dialog(
+		&parent,
+		"Export Rustcord theme",
+		&[("Rustcord theme", &["rustcord-extension"])],
+	)
+	.set_file_name(safe_filename(filename))
+	.save_file();
+	pick_one(parent, future)
 }
 
 pub fn emoji_sources(
 	parent: Arc<winit::window::Window>,
 ) -> impl std::future::Future<Output = Option<Vec<PathBuf>>> + Send + 'static {
-	let dialog = rfd::AsyncFileDialog::new()
-		.set_parent(parent.as_ref())
-		.set_title("Choose emoji images")
-		.add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"])
-		.pick_files();
-	async move {
-		let files = dialog.await?;
-		drop(parent);
-		// Keep one excess entry so the caller can report the selection limit.
-		Some(
-			files
-				.into_iter()
-				.take(11)
-				.map(|file| file.path().to_owned())
-				.collect(),
-		)
-	}
+	let future = dialog(
+		&parent,
+		"Choose emoji images",
+		&[("Images", &["png", "jpg", "jpeg", "gif", "webp"])],
+	)
+	.pick_files();
+	// Keep one excess entry so the caller can report the selection limit.
+	pick_many(parent, future, 11)
 }
 
 pub fn attachment_source(
 	parent: Arc<winit::window::Window>,
 ) -> impl std::future::Future<Output = Option<Vec<PathBuf>>> + Send + 'static {
-	let dialog = rfd::AsyncFileDialog::new()
-		.set_parent(parent.as_ref())
-		.set_title("Choose attachments")
-		.pick_files();
-	async move {
-		let file = dialog.await?;
-		drop(parent);
-		Some(
-			file.into_iter()
-				.map(|file| file.path().to_owned())
-				.collect(),
-		)
-	}
+	let future = dialog(&parent, "Choose attachments", &[]).pick_files();
+	pick_many(parent, future, usize::MAX)
 }
 
 pub fn attachment_destination(
@@ -125,9 +129,7 @@ pub fn attachment_destination(
 	filename: &str,
 ) -> impl std::future::Future<Output = Option<PathBuf>> + Send + 'static {
 	let filename = safe_filename(filename);
-	let dialog = rfd::AsyncFileDialog::new()
-		.set_parent(parent.as_ref())
-		.set_title("Save attachment");
+	let dialog = dialog(&parent, "Save attachment", &[]);
 	// Windows hides known extensions in the name box and only restores them from a
 	// default extension, which rfd derives from the first filter.
 	#[cfg(target_os = "windows")]
@@ -140,12 +142,8 @@ pub fn attachment_destination(
 			.add_filter("All files", &["*"]),
 		None => dialog,
 	};
-	let dialog = dialog.set_file_name(filename).save_file();
-	async move {
-		let file = dialog.await?;
-		drop(parent);
-		Some(file.path().to_owned())
-	}
+	let future = dialog.set_file_name(filename).save_file();
+	pick_one(parent, future)
 }
 
 /// A save dialog for one text file the owner attaches to a bug report.
@@ -154,18 +152,14 @@ pub fn text_destination(
 	filename: &str,
 ) -> impl std::future::Future<Output = Option<PathBuf>> + Send + 'static {
 	let filename = safe_filename(filename);
-	let dialog = rfd::AsyncFileDialog::new()
-		.set_parent(parent.as_ref())
-		.set_title("Save diagnostics")
-		.add_filter("Text file", &["txt"])
-		.add_filter("All files", &["*"])
-		.set_file_name(filename)
-		.save_file();
-	async move {
-		let file = dialog.await?;
-		drop(parent);
-		Some(file.path().to_owned())
-	}
+	let future = dialog(
+		&parent,
+		"Save diagnostics",
+		&[("Text file", &["txt"]), ("All files", &["*"])],
+	)
+	.set_file_name(filename)
+	.save_file();
+	pick_one(parent, future)
 }
 
 /// Publish a completed sibling file without replacing a concurrently created destination.

@@ -157,25 +157,13 @@ fn board_games_path(ids: &[Id]) -> String {
 	format!("/games?{query}")
 }
 
-#[cfg(debug_assertions)]
-pub fn debug_profile_board_request_check() {
-	assert_eq!(
-		board_games_path(&[Id(2), Id(3)]),
-		"/games?game_ids=2&game_ids=3"
-	);
-	assert_eq!(board_games_path(&[Id(2)]), "/games?game_ids=2");
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use client_core::{Command, Event, auth::SessionSecret};
 	use serde_json::{Value, json};
 	use std::{sync::Arc, time::Duration};
-	use tokio::{
-		io::{AsyncReadExt, AsyncWriteExt},
-		net::TcpListener,
-	};
+	use tokio::net::TcpListener;
 
 	const GET: &str = "GET /users/1/profile?with_mutual_guilds=false&with_mutual_friends=false&with_mutual_friends_count=false";
 	const PATCH: &str = "PATCH /users/@me";
@@ -190,43 +178,11 @@ mod tests {
 		status: u16,
 		response: &str,
 	) {
-		let (mut socket, _) = listener.accept().await.unwrap();
-		let mut bytes = Vec::new();
-		loop {
-			let mut chunk = [0; 1024];
-			let count = socket.read(&mut chunk).await.unwrap();
-			assert!(count > 0);
-			bytes.extend_from_slice(&chunk[..count]);
-			assert!(bytes.len() <= 8192);
-			if let Some(end) = bytes.windows(4).position(|v| v == b"\r\n\r\n") {
-				let headers = std::str::from_utf8(&bytes[..end]).unwrap();
-				let length = headers
-					.lines()
-					.find_map(|line| {
-						line.to_ascii_lowercase()
-							.strip_prefix("content-length: ")
-							.and_then(|length| length.parse::<usize>().ok())
-					})
-					.unwrap_or_default();
-				if bytes.len() < end + 4 + length {
-					continue;
-				}
-				assert!(headers.starts_with(&format!("{route} HTTP/1.1\r\n")));
-				assert_eq!(
-					if length == 0 {
-						None
-					} else {
-						Some(
-							serde_json::from_slice::<Value>(&bytes[end + 4..end + 4 + length])
-								.unwrap(),
-						)
-					},
-					body
-				);
-				break;
-			}
-		}
-		socket.write_all(format!("HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nRetry-After: 0.001\r\nConnection: close\r\n\r\n{response}", response.len()).as_bytes()).await.unwrap();
+		let (mut socket, req) = crate::test_http::accept(listener).await;
+		assert!(req.headers.starts_with(&format!("{route} HTTP/1.1\r\n")));
+		assert_eq!(req.optional_json(), body);
+		let status = format!("{status} Test");
+		crate::test_http::reply(&mut socket, &status, "Retry-After: 0.001\r\n", response).await;
 	}
 
 	#[tokio::test]

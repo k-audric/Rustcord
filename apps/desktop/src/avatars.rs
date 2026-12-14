@@ -131,7 +131,6 @@ impl FrameBudget {
 	}
 }
 
-/// Determines the memory and dimension bounds for decoding the image identified by `key`.
 /// Collectible artwork. Every route is unofficial client behavior; see
 /// docs/discord-compatibility.md.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2927,32 +2926,6 @@ mod tests {
 		}
 	}
 
-	/// Run the emitted test executable directly under `/usr/bin/time -l`; use release
-	/// builds for timing comparisons. Fixture generation is excluded from peak RSS.
-	/// Set RUSTCORD_IMAGE_DECODE_FIXTURE to a prebuilt synthetic 4096x4096 RGBA PNG,
-	/// and RUSTCORD_IMAGE_DECODE_LEGACY=1 only for the original decoder comparison.
-	#[test]
-	#[ignore = "isolated large-image RSS workload; requires a prebuilt synthetic PNG fixture"]
-	fn image_decode_memory_workload() {
-		let path = std::env::var_os("RUSTCORD_IMAGE_DECODE_FIXTURE")
-			.expect("set RUSTCORD_IMAGE_DECODE_FIXTURE to a synthetic 4096x4096 RGBA PNG");
-		let bytes = fs::read(path).unwrap();
-		let budget =
-			budget("media:vs:4096x4096:https://cdn.discordapp.com/attachments/1/2/synthetic.png");
-		let legacy = std::env::var_os("RUSTCORD_IMAGE_DECODE_LEGACY").is_some();
-		let decode = if legacy { legacy_decode } else { decode };
-		let started = Instant::now();
-		let image = decode(&bytes, &budget).expect("synthetic image decodes");
-		assert_eq!(image.resolution(), [4096, 4096]);
-		assert_eq!(image.pixels().len(), 4096 * 4096);
-		std::hint::black_box(&image);
-		println!(
-			"image_decode_memory_workload legacy={legacy}, elapsed_ms={:.3}, retained_pixel_bytes={}",
-			started.elapsed().as_secs_f64() * 1000.0,
-			size_of_val(image.pixels())
-		);
-	}
-
 	fn queued_image(edge: usize) -> AvatarResult {
 		AvatarResult {
 			id: 0,
@@ -3096,43 +3069,6 @@ mod tests {
 		assert_eq!(sender.bytes.available_permits(), available);
 		drop(worker);
 		assert_eq!(sender.bytes.available_permits(), RESULT_BYTES);
-	}
-
-	#[tokio::test]
-	#[ignore = "synthetic paused-consumer memory workload; allocates up to 512 MiB"]
-	async fn decoded_result_queue_workload() {
-		use std::future::Future;
-		// Explicit comparator reproduces the old item-only admission using the same results.
-		let legacy = std::env::var_os("RUSTCORD_IMAGE_QUEUE_LEGACY").is_some();
-		let (sender, mut receive) = result_channel(egui::Context::default());
-		for _ in 0..128 {
-			let result = queued_image(1024);
-			if legacy {
-				assert!(sender.send.send(result).await.is_ok());
-			} else {
-				let mut send = std::pin::pin!(sender.send(result));
-				match send
-					.as_mut()
-					.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
-				{
-					std::task::Poll::Ready(true) => {}
-					std::task::Poll::Pending => break,
-					std::task::Poll::Ready(false) => panic!("synthetic result rejected"),
-				}
-			}
-		}
-		let items = receive.len();
-		let mut pixels = 0;
-		let mut charged = 0;
-		while let Ok(result) = receive.try_recv() {
-			pixels += result.image.as_ref().unwrap().pixels().len() * 4;
-			charged += result.bytes();
-		}
-		eprintln!(
-			"image_queue legacy={legacy} items={items} pixel_bytes={pixels} estimated_bytes={charged}"
-		);
-		assert_eq!(items, if legacy { 128 } else { 31 });
-		assert!(legacy || charged <= RESULT_BYTES);
 	}
 
 	#[test]

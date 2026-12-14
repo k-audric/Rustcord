@@ -66,6 +66,38 @@ pub struct SearchUi {
 	)>,
 }
 
+fn popup_nav(
+	ctx: &egui::Context,
+	index: &mut usize,
+	count: usize,
+	ime_frame: bool,
+) -> (bool, bool) {
+	let down = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+	let up = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+	if down {
+		*index = index.saturating_add(1);
+	}
+	if up {
+		*index = index.saturating_sub(1);
+	}
+	*index = (*index).min(count.saturating_sub(1));
+	let enter =
+		!ime_frame && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+	(up || down, enter)
+}
+
+fn highlight_row(
+	ui: &egui::Ui,
+	background: egui::layers::ShapeIdx,
+	row: &egui::Response,
+	raised: egui::Color32,
+) {
+	if !row.hovered() {
+		ui.painter()
+			.set(background, egui::Shape::rect_filled(row.rect, 6, raised));
+	}
+}
+
 impl SearchUi {
 	/// Refocus the current query without dropping its page or scroll position.
 	pub fn focus_conversation(&mut self, channel: Id, state: &State) {
@@ -436,28 +468,16 @@ impl SearchUi {
 									)
 									.color(colors.muted),
 								);
-								let down = ctx.input_mut(|i| {
-									i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
-								});
-								let up = ctx.input_mut(|i| {
-									i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
-								});
-								if down {
-									self.suggestion_index = self.suggestion_index.saturating_add(1);
-								}
-								if up {
-									self.suggestion_index = self.suggestion_index.saturating_sub(1);
-								}
-								self.suggestion_index =
-									self.suggestion_index.min(values.len().saturating_sub(1));
-								let enter = !self.ime_frame
-									&& ctx.input_mut(|i| {
-										i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-									});
+								let (_, enter) = popup_nav(
+									ctx,
+									&mut self.suggestion_index,
+									values.len(),
+									self.ime_frame,
+								);
 								let mut chosen = None;
 								for (index, value) in values.iter().enumerate() {
 									let selected = index == self.suggestion_index;
-									// The highlighted row is filled, like the user and channel lists.
+									// Highlighted rows stay filled to match the user and channel lists.
 									let background = ui.painter().add(egui::Shape::Noop);
 									let row = filters::suggestion_row(
 										ui,
@@ -465,11 +485,8 @@ impl SearchUi {
 										value,
 										"",
 									);
-									if selected && !row.hovered() {
-										ui.painter().set(
-											background,
-											egui::Shape::rect_filled(row.rect, 6, colors.raised),
-										);
+									if selected {
+										highlight_row(ui, background, &row, colors.raised);
 									}
 									if row.clicked() || (enter && selected) {
 										chosen = Some(*value);
@@ -530,24 +547,12 @@ impl SearchUi {
 									)
 									.color(colors.muted),
 								);
-								let down = ctx.input_mut(|i| {
-									i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
-								});
-								let up = ctx.input_mut(|i| {
-									i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
-								});
-								if down {
-									self.suggestion_index = self.suggestion_index.saturating_add(1);
-								}
-								if up {
-									self.suggestion_index = self.suggestion_index.saturating_sub(1);
-								}
-								self.suggestion_index =
-									self.suggestion_index.min(matching.len().saturating_sub(1));
-								let enter = !self.ime_frame
-									&& ctx.input_mut(|i| {
-										i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-									});
+								let (moved, enter) = popup_nav(
+									ctx,
+									&mut self.suggestion_index,
+									matching.len(),
+									self.ime_frame,
+								);
 								let mut chosen = None;
 								egui::ScrollArea::vertical()
 									.max_height(260.0)
@@ -586,7 +591,7 @@ impl SearchUi {
 													let Some(row) = row else {
 														continue;
 													};
-													if selected && (up || down) {
+													if selected && moved {
 														row.scroll_to_me(None);
 													}
 													if row.clicked() || (enter && selected) {
@@ -652,39 +657,13 @@ impl SearchUi {
 								.filter(|(_, _, key)| *key != "in" || server)
 								.collect();
 								let rows = 1 + menu.len() + self.history.len();
-								let down = ctx.input_mut(|i| {
-									i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
-								});
-								let up = ctx.input_mut(|i| {
-									i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
-								});
-								if down {
-									self.suggestion_index = self.suggestion_index.saturating_add(1);
-								}
-								if up {
-									self.suggestion_index = self.suggestion_index.saturating_sub(1);
-								}
-								self.suggestion_index = self.suggestion_index.min(rows - 1);
+								let (_, enter) = popup_nav(
+									ctx,
+									&mut self.suggestion_index,
+									rows,
+									self.ime_frame,
+								);
 								let selected = self.suggestion_index;
-								let enter = !self.ime_frame
-									&& ctx.input_mut(|i| {
-										i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-									});
-								let highlight =
-									|ui: &egui::Ui,
-									 background: egui::layers::ShapeIdx,
-									 row: &egui::Response| {
-										if !row.hovered() {
-											ui.painter().set(
-												background,
-												egui::Shape::rect_filled(
-													row.rect,
-													6,
-													colors.raised,
-												),
-											);
-										}
-									};
 								let searchable = state.can_search() && self.wire(state).is_ok();
 								let background = ui.painter().add(egui::Shape::Noop);
 								let row = ui
@@ -704,7 +683,7 @@ impl SearchUi {
 									})
 									.inner;
 								if selected == 0 && searchable {
-									highlight(ui, background, &row);
+									highlight_row(ui, background, &row, colors.raised);
 								}
 								submit = row.clicked() || (enter && selected == 0 && searchable);
 								hairline(ui);
@@ -730,7 +709,7 @@ impl SearchUi {
 										&crate::i18n::translate_if_key(detail),
 									);
 									if selected == index {
-										highlight(ui, background, &row);
+										highlight_row(ui, background, &row, colors.raised);
 									}
 									if row.clicked() || (enter && selected == index) {
 										if matches!(key, "from" | "mentions" | "in" | "has") {
@@ -785,7 +764,7 @@ impl SearchUi {
 										let row =
 											filters::suggestion_row(ui, "history", &label, "");
 										if selected == index {
-											highlight(ui, background, &row);
+											highlight_row(ui, background, &row, colors.raised);
 										}
 										if row.clicked() || (enter && selected == index) {
 											repeat = Some(query);

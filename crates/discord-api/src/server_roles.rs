@@ -1,4 +1,4 @@
-use crate::{DiscordApi, Failure};
+use crate::{DiscordApi, Failure, write_failure};
 use discord_protocol::{server_admin as members_wire, server_roles as wire};
 use model::{
 	Id,
@@ -190,14 +190,6 @@ impl DiscordApi {
 		}
 	}
 }
-fn write_failure(failure: Failure) -> Failure {
-	if failure == Failure::Capacity {
-		Failure::Ambiguous
-	} else {
-		failure
-	}
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;

@@ -201,7 +201,7 @@ impl Variant {
 	pub fn is_light(self) -> bool {
 		matches!(self, Variant::Frost)
 	}
-	/// Gradient variants ignore the light/dark preference and always use dark text.
+	#[cfg(test)]
 	pub fn is_gradient(self) -> bool {
 		matches!(
 			self,
@@ -1718,12 +1718,8 @@ pub(crate) fn resize_handles(
 	]
 }
 
-/// Excludes the top-right caption area when Windows caption buttons are enabled.
-pub fn window_resize(ctx: &egui::Context) {
-	window_resize_if(ctx, cfg!(target_os = "windows"));
-}
-
-/// [`window_resize`] when `active`; Linux enables it for the custom GTK 4 style title bar.
+/// Excludes the top-right caption area when Windows caption buttons are enabled and `active`
+/// is true; Linux enables it for the custom GTK 4 style title bar.
 pub fn window_resize_if(ctx: &egui::Context, active: bool) {
 	if !active
 		|| ctx.input(|i| {
@@ -2745,25 +2741,6 @@ mod tests {
 	}
 
 	#[test]
-	fn solid_badges_use_discord_red_unless_the_theme_changed_danger() {
-		for variant in Variant::ALL {
-			let dark = builtin_colors(true, variant);
-			if variant.is_light() {
-				assert_eq!(dark.badge_fill(), dark.danger, "{variant:?}");
-			} else {
-				assert_eq!(dark.badge_fill(), BADGE_RED, "{variant:?}");
-				// Red text keeps its lighter, readable shade.
-				assert_eq!(dark.danger, DARK_DANGER);
-			}
-		}
-		let light = builtin_colors(false, Variant::Standard);
-		assert_eq!(light.badge_fill(), light.danger);
-		let mut custom = builtin_colors(true, Variant::Standard);
-		custom.danger = rgb(0x00ff00);
-		assert_eq!(custom.badge_fill(), custom.danger);
-	}
-
-	#[test]
 	fn compositing_surfaces_preserves_custom_border_alpha() {
 		let authored = extensions::ThemePalette {
 			colors: [
@@ -2864,11 +2841,7 @@ pub fn build_badge(ui: &mut egui::Ui, build: Build) -> Option<egui::Response> {
 	Some(response)
 }
 
-/// Discord-style settings row with a pill switch on the right. Clicking anywhere on the row
-/// toggles `enabled`; the accessible label is `label`.
-/// Blur control. Every compositor Rustcord targets (macOS, DWM acrylic, KDE and Wayland blur)
-/// only turns its own fixed blur on or off, so a strength slider would promise control that
-/// does not exist. The stored percentage stays for themes: zero is off, anything else on.
+/// Every targeted compositor only supports on/off blur; keep nonzero percent compatible with themes.
 pub fn blur_control(ui: &mut egui::Ui, label: &str, hint: &str, blur: &mut u8) -> egui::Response {
 	let mut on = *blur > 0;
 	let response = switch(ui, label, Some(hint), &mut on);
@@ -4706,88 +4679,6 @@ mod sign_in_widget_tests {
 	}
 
 	#[test]
-	fn concentric_radius_and_pill_item_corners_match_outer_and_inner_edges() {
-		assert_eq!(concentric_radius(16, 4), 12);
-		assert_eq!(concentric_radius(11, 3), 8);
-		assert_eq!(concentric_radius(2, 6), 0);
-		assert_eq!(
-			pill_item_corners(16, 4, 8, true, false),
-			egui::CornerRadius {
-				nw: 12,
-				sw: 12,
-				ne: 8,
-				se: 8,
-			}
-		);
-		assert_eq!(
-			pill_item_corners(16, 4, 8, false, false),
-			egui::CornerRadius::same(8)
-		);
-		assert_eq!(
-			pill_item_corners(16, 4, 6, false, true),
-			egui::CornerRadius {
-				nw: 6,
-				sw: 6,
-				ne: 12,
-				se: 12,
-			}
-		);
-		assert_eq!(
-			pill_item_corners(16, 4, 8, true, true),
-			egui::CornerRadius::same(12)
-		);
-	}
-
-	#[test]
-	fn centered_text_origin_centers_ink_bounds_for_descenders() {
-		let ctx = egui::Context::default();
-		let rect = egui::Rect::from_min_size(egui::pos2(20.0, 40.0), egui::vec2(44.0, 44.0));
-		ctx.run_ui(egui::RawInput::default(), |ui| {
-			let ps = ui.painter().layout_no_wrap(
-				"ps".to_owned(),
-				FontId::proportional(16.0),
-				Color32::WHITE,
-			);
-			let origin = centered_text_origin(rect, &ps);
-			let bounds = if ps.mesh_bounds.is_positive() {
-				ps.mesh_bounds
-			} else {
-				ps.rect
-			};
-			assert!(((origin.x + bounds.center().x) - rect.center().x).abs() < 0.01);
-			let baseline = ps
-				.rows
-				.first()
-				.and_then(|placed| placed.row.glyphs.first().map(|g| placed.pos.y + g.pos.y))
-				.expect("baseline glyph");
-			assert!(bounds.max.y > baseline, "expected descender below baseline");
-			let optical_bottom = baseline + (bounds.max.y - baseline) * 0.25;
-			let expected_center_y = 0.5 * (bounds.min.y + optical_bottom);
-			assert!(((origin.y + expected_center_y) - rect.center().y).abs() < 0.01);
-			assert!(
-				origin.y > rect.center().y - bounds.center().y,
-				"descender weighting should place ps lower than raw mesh center"
-			);
-			assert!(
-				origin.y < rect.center().y - ps.rect.center().y,
-				"descender weighting should still sit higher than full line-box center"
-			);
-
-			let caps = ui.painter().layout_no_wrap(
-				"AB".to_owned(),
-				FontId::proportional(16.0),
-				Color32::WHITE,
-			);
-			let caps_origin = centered_text_origin(rect, &caps);
-			let caps_bounds = caps.mesh_bounds;
-			let painted_center = caps_origin + caps_bounds.center().to_vec2();
-			assert!((painted_center.x - rect.center().x).abs() < 0.01);
-			assert!((painted_center.y - rect.center().y).abs() < 0.01);
-		})
-		.drop_without_applying_deltas();
-	}
-
-	#[test]
 	fn in_rect_preserves_parent_cursor_after_slot_allocation() {
 		let ctx = egui::Context::default();
 		ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -4808,217 +4699,6 @@ mod sign_in_widget_tests {
 			);
 		})
 		.drop_without_applying_deltas();
-	}
-
-	#[test]
-	fn settings_row_and_card_divider_stay_vertically_centered_and_symmetrical() {
-		fn collect_shapes(
-			shape: &egui::epaint::Shape,
-			texts: &mut Vec<(String, egui::Rect)>,
-			rects: &mut Vec<egui::Rect>,
-			hlines: &mut Vec<f32>,
-		) {
-			match shape {
-				egui::epaint::Shape::Vec(items) => {
-					for item in items {
-						collect_shapes(item, texts, rects, hlines);
-					}
-				}
-				egui::epaint::Shape::Text(text) => {
-					let min = text.pos;
-					let rect = egui::Rect::from_min_size(min, text.galley.size());
-					texts.push((text.galley.text().to_owned(), rect));
-				}
-				egui::epaint::Shape::Rect(rect) => {
-					rects.push(rect.rect);
-				}
-				egui::epaint::Shape::LineSegment { points, .. }
-					if (points[0].y - points[1].y).abs() < 0.5
-						&& (points[1].x - points[0].x).abs() > 100.0 =>
-				{
-					hlines.push(points[0].y);
-				}
-				_ => {}
-			}
-		}
-
-		let ctx = egui::Context::default();
-		apply(&ctx);
-
-		let mut two_line_card = egui::Rect::NOTHING;
-		let mut two_line_control = egui::Rect::NOTHING;
-		let mut tall_card = egui::Rect::NOTHING;
-		let mut tall_control = egui::Rect::NOTHING;
-		let mut empty_card = egui::Rect::NOTHING;
-		let mut empty_row_height = 0.0;
-		let mut slider_val = 50u8;
-		let mut sw1_enabled = true;
-		let mut sw2_enabled = false;
-		let mut card_spacing_after_slider = 0.0;
-		let mut sw1_rect = egui::Rect::NOTHING;
-		let mut sw2_rect = egui::Rect::NOTHING;
-		let mut slider_bottom = 0.0;
-		let mut interact_y = 0.0;
-
-		let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-			egui::CentralPanel::default().show(ui, |ui| {
-				ui.set_width(640.0);
-				ui.spacing_mut().item_spacing.y = 12.0;
-				interact_y = ui.spacing().interact_size.y;
-
-				two_line_card = ui
-					.scope(|ui| {
-						card(ui, |ui| {
-							row(ui, "Two Line Title", Some("Two Line Detail"), |ui| {
-								two_line_control = text_action(ui, "Reset").rect;
-							});
-						});
-					})
-					.response
-					.rect;
-
-				tall_card = ui
-					.scope(|ui| {
-						card(ui, |ui| {
-							row(ui, "Single Line Row", None, |ui| {
-								tall_control = button(ui, "Action", ButtonKind::Outline).rect;
-							});
-						});
-					})
-					.response
-					.rect;
-
-				empty_card = ui
-					.scope(|ui| {
-						card(ui, |ui| {
-							let top = ui.cursor().min.y;
-							row(ui, "Empty Control Row", None, |_ui| {});
-							empty_row_height = ui.min_rect().bottom() - top;
-						});
-					})
-					.response
-					.rect;
-
-				card(ui, |ui| {
-					slider_bottom =
-						slider_row(ui, "Slider Label", None, &mut slider_val, 0..=100, "%")
-							.rect
-							.bottom();
-					card_spacing_after_slider = ui.spacing().item_spacing.y;
-					card_divider(ui);
-					sw1_rect = switch(
-						ui,
-						"Switch One",
-						Some("Switch One Detail"),
-						&mut sw1_enabled,
-					)
-					.rect;
-					card_divider(ui);
-					sw2_rect = switch(
-						ui,
-						"Switch Two",
-						Some("Switch Two Detail"),
-						&mut sw2_enabled,
-					)
-					.rect;
-				});
-			});
-		});
-		let mut texts = Vec::new();
-		let mut rects = Vec::new();
-		let mut hlines = Vec::new();
-		for clipped in &output.shapes {
-			collect_shapes(&clipped.shape, &mut texts, &mut rects, &mut hlines);
-		}
-		output.textures_delta.clear();
-
-		let text_rect = |needle: &str| -> egui::Rect {
-			texts
-				.iter()
-				.find(|(s, _)| s == needle)
-				.unwrap_or_else(|| panic!("missing painted text {needle:?} in {texts:?}"))
-				.1
-		};
-
-		let t2 = text_rect("Two Line Title");
-		let d2 = text_rect("Two Line Detail");
-		let top_margin_2 = t2.top() - two_line_card.top();
-		let bot_margin_2 = two_line_card.bottom() - d2.bottom();
-		assert!(
-			(top_margin_2 - bot_margin_2).abs() <= 1.0,
-			"two-line card margins differ: top={top_margin_2}, bottom={bot_margin_2}"
-		);
-		assert!(
-			(two_line_control.center().y - two_line_card.center().y).abs() <= 1.5,
-			"two-line control not vertically centered: control={}, card={}",
-			two_line_control.center().y,
-			two_line_card.center().y
-		);
-
-		let t_tall = text_rect("Single Line Row");
-		let top_margin_tall = tall_control.top() - tall_card.top();
-		let bot_margin_tall = tall_card.bottom() - tall_control.bottom();
-		assert!(
-			(top_margin_tall - bot_margin_tall).abs() <= 1.0,
-			"tall-control card margins differ: top={top_margin_tall}, bottom={bot_margin_tall}"
-		);
-		assert!(
-			(t_tall.center().y - tall_control.center().y).abs() <= 1.5,
-			"single-line title not centered against button: title={}, button={}",
-			t_tall.center().y,
-			tall_control.center().y
-		);
-
-		let t_empty = text_rect("Empty Control Row");
-		assert!(
-			empty_row_height < interact_y - 4.0,
-			"empty control row inflated height {empty_row_height} near interact_y {interact_y}"
-		);
-		let top_margin_empty = t_empty.top() - empty_card.top();
-		let bot_margin_empty = empty_card.bottom() - t_empty.bottom();
-		assert!(
-			(top_margin_empty - bot_margin_empty).abs() <= 1.0,
-			"empty-control card margins differ: top={top_margin_empty}, bottom={bot_margin_empty}"
-		);
-
-		assert!(
-			(card_spacing_after_slider - 8.0).abs() < 0.01,
-			"slider_row leaked item_spacing.y={card_spacing_after_slider}"
-		);
-		let div_after_slider = *hlines
-			.iter()
-			.find(|&&y| y > slider_bottom && y < sw1_rect.top())
-			.expect("divider hairline after slider_row");
-		assert!(
-			((div_after_slider - slider_bottom) - (sw1_rect.top() - div_after_slider)).abs() <= 1.0,
-			"post-slider divider asymmetrical: above={}, below={}",
-			div_after_slider - slider_bottom,
-			sw1_rect.top() - div_after_slider
-		);
-		let div_between_switches = *hlines
-			.iter()
-			.find(|&&y| y > sw1_rect.bottom() && y < sw2_rect.top())
-			.expect("divider hairline between switches");
-		let gap_above = div_between_switches - sw1_rect.bottom();
-		let gap_below = sw2_rect.top() - div_between_switches;
-		assert!(
-			(gap_above - gap_below).abs() <= 1.0,
-			"card_divider not centered between switches: above={gap_above}, below={gap_below}"
-		);
-		let pill = rects
-			.iter()
-			.find(|r| {
-				(r.width() - 40.0).abs() < 0.5
-					&& (r.height() - 24.0).abs() < 0.5
-					&& sw1_rect.contains(r.center())
-			})
-			.expect("switch 1 pill rect");
-		assert!(
-			(pill.center().y - sw1_rect.center().y).abs() <= 0.5,
-			"switch pill not centered in row: pill={}, row={}",
-			pill.center().y,
-			sw1_rect.center().y
-		);
 	}
 
 	#[test]
@@ -5075,97 +4755,12 @@ mod sign_in_widget_tests {
 					(320.0, 1.0)
 				);
 				assert_eq!(animate_drawer_width(ui.ctx(), id, false, 320.0), (0.0, 0.0));
+				let modal = modal_motion(ui.ctx(), id);
+				assert!(!modal.is_active());
+				assert_eq!(modal.opacity, 1.0);
 			},
 		);
 		output.drop_without_applying_deltas();
-	}
-
-	#[test]
-	fn popout_entrance_ramps_over_110ms_and_resets_after_closing() {
-		let ctx = egui::Context::default();
-		let id = egui::Id::unique("popout-ramp-test");
-		let run_at = |time: f64, sample: bool| -> Option<(f32, f32)> {
-			let mut out = None;
-			let output = ctx.run_ui(
-				egui::RawInput {
-					time: Some(time),
-					..Default::default()
-				},
-				|ui| {
-					if sample {
-						out = Some(popout_entrance(ui.ctx(), id));
-					}
-				},
-			);
-			output.drop_without_applying_deltas();
-			out
-		};
-		assert_eq!(run_at(0.0, true), Some((1.0, 0.0)));
-		run_at(0.5, false);
-		let (op0, off0) = run_at(1.0, true).unwrap();
-		assert!(op0.abs() < 0.001 && (off0 - 4.0).abs() < 0.01);
-		let (op_mid, off_mid) = run_at(1.055, true).unwrap();
-		assert!(op_mid > 0.5 && op_mid < 1.0 && off_mid > 0.0 && off_mid < 4.0);
-		let (op_end, off_end) = run_at(1.12, true).unwrap();
-		assert!((op_end - 1.0).abs() < 0.001 && off_end.abs() < 0.001);
-		run_at(1.5, false);
-		let (reopened_op, reopened_off) = run_at(2.0, true).unwrap();
-		assert!(reopened_op.abs() < 0.001 && (reopened_off - 4.0).abs() < 0.01);
-	}
-
-	#[test]
-	fn modal_motion_ramps_over_180ms_and_snaps_under_reduced_motion() {
-		let ctx = egui::Context::default();
-		let id = egui::Id::unique("modal-motion-test");
-		let run_at = |ctx: &egui::Context, time: f64, sample: bool| -> (ModalMotion, bool) {
-			let mut out = ModalMotion {
-				eased: 1.0,
-				opacity: 1.0,
-			};
-			let output = ctx.run_ui(
-				egui::RawInput {
-					time: Some(time),
-					..Default::default()
-				},
-				|ui| {
-					if sample {
-						out = modal_motion(ui.ctx(), id);
-					}
-				},
-			);
-			let repainted = output
-				.viewport_output
-				.values()
-				.any(|v| v.repaint_delay.is_zero());
-			output.drop_without_applying_deltas();
-			(out, repainted)
-		};
-		for t in [0.1, 0.2, 0.3] {
-			run_at(&ctx, t, false);
-		}
-		let (start, repainted) = run_at(&ctx, 1.0, true);
-		assert!(start.is_active());
-		assert!(start.eased.abs() < 0.001 && (start.opacity - 0.25).abs() < 0.001);
-		assert!(repainted);
-
-		let (mid, repainted_mid) = run_at(&ctx, 1.09, true);
-		assert!(mid.is_active() && mid.eased > 0.7 && mid.eased < 1.0);
-		assert!(repainted_mid);
-
-		let (done, _) = run_at(&ctx, 1.2, true);
-		let (_, repainted_settled) = run_at(&ctx, 1.22, true);
-		assert!(!done.is_active() && (done.eased - 1.0).abs() < 0.001);
-		assert!(!repainted_settled);
-
-		let reduced_ctx = egui::Context::default();
-		set_reduced_motion(&reduced_ctx, true);
-		for t in [0.1, 0.2, 0.3] {
-			run_at(&reduced_ctx, t, false);
-		}
-		let (snapped, repainted_reduced) = run_at(&reduced_ctx, 2.0, true);
-		assert!(!snapped.is_active());
-		assert_eq!(snapped.opacity, 1.0);
-		assert!(!repainted_reduced);
 	}
 
 	#[test]

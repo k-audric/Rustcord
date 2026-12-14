@@ -4,12 +4,21 @@ use client_core::{Command, State, channel_actions::Action};
 use extensions::{AppAction, ArchiveQueryKind, MessagingSettingsChange, ServerAdminPage};
 use model::{Id, ReactionEmoji};
 
-fn id(value: &str) -> Result<Id, String> {
+pub(super) fn id(value: &str) -> Result<Id, String> {
 	value
 		.parse::<Id>()
 		.ok()
 		.filter(|id| id.0 != 0)
 		.ok_or_else(|| "Invalid identifier".into())
+}
+
+pub(super) fn queue(
+	command: Option<Command>,
+	commands: &mut Vec<Command>,
+	unavailable: &'static str,
+) -> Result<(), String> {
+	commands.push(command.ok_or(unavailable)?);
+	Ok(())
 }
 
 fn selected_channel(state: &State, value: &str) -> Result<Id, String> {

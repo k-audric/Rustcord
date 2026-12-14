@@ -152,9 +152,6 @@ pub struct Hotkeys {
 	#[cfg(target_os = "linux")]
 	portal_pending: Arc<AtomicU8>,
 	#[cfg(target_os = "linux")]
-	portal_registered: Arc<AtomicU8>,
-	/// Chords the Wayland portal actually bound, so focused input skips only those.
-	#[cfg(target_os = "linux")]
 	portal_chords: Arc<Mutex<Vec<(KeybindAction, KeyChord)>>>,
 	/// Shortcut indices currently held down for push-to-talk and push-to-mute.
 	#[cfg(target_os = "linux")]
@@ -204,8 +201,6 @@ impl Hotkeys {
 			portal: None,
 			#[cfg(target_os = "linux")]
 			portal_pending: Arc::new(AtomicU8::new(0)),
-			#[cfg(target_os = "linux")]
-			portal_registered: Arc::new(AtomicU8::new(0)),
 			#[cfg(target_os = "linux")]
 			portal_chords: Arc::new(Mutex::new(Vec::new())),
 			#[cfg(target_os = "linux")]
@@ -272,7 +267,6 @@ impl Hotkeys {
 			}
 			// A cancelled portal task must not publish late input into the new configuration.
 			self.portal_pending = Arc::new(AtomicU8::new(0));
-			self.portal_registered = Arc::new(AtomicU8::new(0));
 			self.portal_chords = Arc::new(Mutex::new(Vec::new()));
 			self.portal_ptt_held = Arc::new(std::sync::atomic::AtomicU64::new(0));
 			self.portal_ptm_held = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -285,7 +279,6 @@ impl Hotkeys {
 		#[cfg(target_os = "linux")]
 		if !next.is_empty() && std::env::var_os("WAYLAND_DISPLAY").is_some() {
 			let pending = self.portal_pending.clone();
-			let registered = self.portal_registered.clone();
 			let chords = self.portal_chords.clone();
 			let ptt_held = self.portal_ptt_held.clone();
 			let ptm_held = self.portal_ptm_held.clone();
@@ -296,7 +289,6 @@ impl Hotkeys {
 					portal(
 						next,
 						pending,
-						registered.clone(),
 						chords.clone(),
 						(ptt_held.clone(), ptm_held.clone()),
 						status.clone(),
@@ -305,7 +297,6 @@ impl Hotkeys {
 					.await,
 					Ok(true)
 				);
-				registered.store(0, Ordering::Relaxed);
 				chords.lock().expect("portal chords poisoned").clear();
 				ptt_held.store(0, Ordering::Relaxed);
 				ptm_held.store(0, Ordering::Relaxed);
@@ -440,24 +431,6 @@ impl Hotkeys {
 		false
 	}
 
-	/// Bits for mute/deafen bindings currently owned by the native global registrar.
-	pub fn global_toggle_mask(&self) -> u8 {
-		let mut mask = self.registered.iter().fold(0, |mask, (_, action, _)| {
-			mask | match action {
-				KeybindAction::ToggleMute => 1,
-				KeybindAction::ToggleDeafen => 2,
-				_ => 0,
-			}
-		});
-		if let Some(poller) = &self.poller {
-			mask |= poller.toggle_mask();
-		}
-		#[cfg(target_os = "linux")]
-		return mask | ((self.portal_registered.load(Ordering::Relaxed) >> 1) & 3);
-		#[cfg(not(target_os = "linux"))]
-		mask
-	}
-
 	pub fn push_to_talk_down(&self) -> bool {
 		let native = self.native.push_down(KeybindAction::PushToTalk);
 		#[cfg(target_os = "linux")]
@@ -528,7 +501,6 @@ impl Drop for Hotkeys {
 async fn portal(
 	bindings: Vec<(KeybindAction, KeyChord)>,
 	pending: Arc<AtomicU8>,
-	registered: Arc<AtomicU8>,
 	chords: Arc<Mutex<Vec<(KeybindAction, KeyChord)>>>,
 	(ptt_held, ptm_held): (
 		Arc<std::sync::atomic::AtomicU64>,
@@ -620,19 +592,10 @@ async fn portal(
 		.bind_shortcuts(&session, &shortcuts, None, Default::default())
 		.await?
 		.response()?;
-	let mask = response.shortcuts().iter().fold(0, |mask, shortcut| {
-		mask | ids
-			.iter()
-			.find(|(id, ..)| id.as_str() == shortcut.id())
-			.map_or(0, |(_, action, ..)| match action {
-				KeybindAction::PushToTalk => 1,
-				KeybindAction::ToggleMute => 2,
-				KeybindAction::ToggleDeafen => 4,
-				KeybindAction::PushToMute => 8,
-				_ => 0,
-			})
+	let any_bound = response.shortcuts().iter().any(|shortcut| {
+		ids.iter()
+			.any(|(id, action, ..)| id.as_str() == shortcut.id() && action.is_global())
 	});
-	registered.store(mask, Ordering::Relaxed);
 	*chords.lock().expect("portal chords poisoned") = response
 		.shortcuts()
 		.iter()
@@ -646,7 +609,7 @@ async fn portal(
 	status.store(
 		if modifier_required {
 			4
-		} else if mask == 0 {
+		} else if !any_bound {
 			3
 		} else {
 			2
@@ -953,7 +916,6 @@ mod tests {
 		let status = Arc::new(AtomicU8::new(1));
 		let result = runtime.block_on(portal(
 			vec![(KeybindAction::PushToTalk, KeyChord::default())],
-			Arc::new(AtomicU8::new(0)),
 			Arc::new(AtomicU8::new(0)),
 			Arc::new(Mutex::new(Vec::new())),
 			(

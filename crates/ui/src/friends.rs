@@ -68,7 +68,6 @@ impl Friends {
 			return false;
 		}
 		let query = self.query.trim().to_lowercase();
-		// ponytail: cold Online builds scan bounded presences; index only if rebuilds warrant it.
 		let mut friends: Vec<_> = if self.tab == Tab::Restricted {
 			state
 				.restricted_users()

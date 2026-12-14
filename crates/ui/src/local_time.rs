@@ -122,6 +122,7 @@ pub(crate) fn widest_clocks() -> [&'static str; 2] {
 }
 
 /// [`clock`] with seconds: `14:05:09` or `2:05:09 PM`.
+#[cfg(any(test, feature = "demo"))]
 pub fn clock_seconds(at: time::OffsetDateTime) -> String {
 	clock_with(at, true)
 }

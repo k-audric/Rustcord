@@ -292,7 +292,7 @@ pub(super) fn play(
 		}
 		let seek = gate.seek_millis.swap(NO_SEEK, Ordering::AcqRel);
 		if seek != NO_SEEK {
-			// ponytail: seeking replays decoding from the start; add a bounded index if long-clip seeking matters.
+			// Seeking restarts decoding from the start.
 			target = seek;
 			continue;
 		}

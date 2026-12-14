@@ -93,10 +93,7 @@ mod tests {
 	use super::*;
 	use client_core::{Command, Event, auth::SessionSecret};
 	use std::{sync::Arc, time::Duration};
-	use tokio::{
-		io::{AsyncReadExt, AsyncWriteExt},
-		net::TcpListener,
-	};
+	use tokio::net::TcpListener;
 
 	async fn create_api(listener: &TcpListener) -> DiscordApi {
 		let mut api = DiscordApi::new(Arc::new(
@@ -110,40 +107,13 @@ mod tests {
 	}
 
 	async fn respond(listener: &TcpListener, route: &str, status: &str, body: &str) {
-		let (mut socket, _) = listener.accept().await.unwrap();
-
-		let mut request = Vec::new();
-
-		loop {
-			let mut buffer = [0; 1024];
-			let n = socket.read(&mut buffer).await.unwrap();
-
-			assert!(n > 0);
-
-			request.extend_from_slice(&buffer[..n]);
-
-			assert!(request.len() < 4096);
-
-			if request.windows(4).any(|window| window == b"\r\n\r\n") {
-				break;
-			}
-		}
-
-		let text = std::str::from_utf8(&request).unwrap();
-
-		assert!(text.starts_with(&format!("GET {route} HTTP/1.1\r\n")));
-		assert!(text.contains("SYNTHETIC_FORUM_TOKEN"));
-
-		socket
-			.write_all(
-				format!(
-					"HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-					body.len()
-				)
-				.as_bytes(),
-			)
-			.await
-			.unwrap();
+		let (mut socket, req) = crate::test_http::accept(listener).await;
+		assert!(
+			req.headers
+				.starts_with(&format!("GET {route} HTTP/1.1\r\n"))
+		);
+		assert!(req.headers.contains("SYNTHETIC_FORUM_TOKEN"));
+		crate::test_http::reply(&mut socket, status, "", body).await;
 	}
 
 	fn thread_row(guild: &str) -> String {

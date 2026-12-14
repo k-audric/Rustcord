@@ -263,7 +263,6 @@ impl<'de> Deserialize<'de> for Activities {
 						custom = activity.custom_status();
 						found = true;
 					} else if let Some(activity) = activity.rich_activity() {
-						// ponytail: match display names; retain application identity if same-name games need separating.
 						if let Some(existing) = rich.iter_mut().find(|existing| {
 							activity.kind == 0
 								&& existing.kind == 0

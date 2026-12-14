@@ -1517,7 +1517,6 @@ mod navigation_tests {
 			}
 		}
 	}
-	/// Checks that stale and null channel metadata cannot erase a count established by newer observed activity.
 	#[test]
 	fn stale_latest_metadata_cannot_clear_a_newer_service_baseline() {
 		for latest in [Patch::Value(Id(500)), Patch::Null] {
@@ -1785,7 +1784,6 @@ mod navigation_tests {
 			assert_eq!(state.mention_count(channel), 1, "exclusion {exclusion}");
 		}
 	}
-	/// Checks count and queued-alert reconciliation together when new messages arrive during a pending read.
 	#[test]
 	fn racing_http_read_preserves_badges_and_activity_beyond_its_cursor() {
 		for newer in [false, true] {
@@ -2002,7 +2000,6 @@ mod navigation_tests {
 			},
 		);
 	}
-	/// Verify SendResult reconciles own read state without briefly showing the DM channel as unread.
 	#[test]
 	fn send_result_reconciles_own_read_state_without_flashing_unread_directs() {
 		let mut state = state(Some(Id(500)));

@@ -125,11 +125,14 @@ mod native {
 		mem::{ManuallyDrop, size_of},
 		os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
 		sync::{
-			Mutex, PoisonError,
+			Mutex, MutexGuard, PoisonError,
 			mpsc::{SyncSender, sync_channel},
 		},
 		time::{Duration, Instant},
 	};
+	fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+		mutex.lock().unwrap_or_else(PoisonError::into_inner)
+	}
 	use windows::{
 		Win32::{
 			Foundation::{
@@ -178,9 +181,7 @@ mod native {
 	/// maximum, so a recovering application returns quickly and a failing one cannot spin.
 	const LANE_RETRY_MIN: Duration = Duration::from_millis(250);
 	const LANE_RETRY_MAX: Duration = Duration::from_secs(2);
-	/// How long one process loopback activation may take. Windows 10 before build 20348 can take
-	/// many seconds, and a request given up early stays queued in the audio service, so waiting it
-	/// out is faster than asking again.
+	/// Wait long enough for slow Win10 <20348 loopback activation so requests don't pile up in the audio service.
 	const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(20);
 	/// How long audio may keep failing to start for no specific reason before the share stops.
 	const STARTUP_PATIENCE: Duration = Duration::from_secs(45);
@@ -299,27 +300,21 @@ mod native {
 		fn push(&self, data: &[f32], epoch: u64) -> bool;
 		/// The capture client started delivering.
 		fn running(&self) {}
-		/// Whether capture must be recreated when the encryption generation changes. A lane
-		/// must not: recreating a process loopback of the same application fails on Windows 10
-		/// before build 20348, and the mixer already labels audio with the current generation.
+		/// Avoid recreating process loopback on epoch changes (unsupported on Win10 <20348).
 		fn restarts_on_epoch(&self) -> bool {
 			true
 		}
-		/// How long activating the capture may take before it counts as failed.
+		/// Timeout before capture activation counts as failed.
 		fn activation_timeout(&self) -> Duration {
 			ACTIVATION_TIMEOUT
 		}
-		/// Whether activations must wait their turn. Only the single whole-share capture needs
-		/// it; lanes activate in parallel so one stuck application cannot delay the others.
+		/// Only whole-share capture serializes activation; per-app lanes activate in parallel.
 		fn serial_activation(&self) -> bool {
 			true
 		}
 	}
 
-	/// A share's audio that is captured by one client for as long as it lives: it is not
-	/// recreated when the encryption generation changes, because each packet is labeled with the
-	/// generation current when it arrives. Creating a process loopback again fails or stalls on
-	/// Windows 10 before build 20348.
+	/// Single long-lived capture per share; packets are tagged with the active encryption epoch.
 	struct Steady<'a> {
 		inner: &'a Samples,
 		timeout: Duration,
@@ -345,27 +340,23 @@ mod native {
 
 	/// Opt-in diagnostics line saying which capture strategy a share ended up with.
 	fn note_mode(mode: &str) {
-		if std::env::var_os("RUSTCORD_VOICE_DIAGNOSTICS").is_some_and(|value| value == "1") {
+		if crate::diagnostics::enabled() {
 			eprintln!("[Rustcord voice Screen] audio_mode={mode}");
 		}
 	}
 
 	impl Sink for Samples {
-		/// Whether the share's audio was stopped or its receiver closed.
 		fn stopped(&self) -> bool {
 			self.stop.load(Ordering::Acquire) || self.send.is_closed()
 		}
-		/// The share's current encryption generation.
 		fn epoch(&self) -> u64 {
 			self.epoch.load(Ordering::Acquire)
 		}
-		/// Sends samples straight to the stream.
 		fn push(&self, data: &[f32], epoch: u64) -> bool {
 			self.push_at(data, epoch)
 		}
 	}
 
-	// pure-begin
 	/// Interleaved stereo samples captured for one encryption generation.
 	struct Buffer {
 		epoch: u64,
@@ -493,7 +484,6 @@ mod native {
 		}
 		known.retain(|pid| parents.contains_key(pid));
 	}
-	// pure-end
 
 	/// One application's include-mode capture, drained by the mixer.
 	struct Lane {
@@ -546,10 +536,7 @@ mod native {
 			if loudest.is_finite() {
 				self.peak.fetch_max(loudest.to_bits(), Ordering::Relaxed);
 			}
-			self.buffer
-				.lock()
-				.unwrap_or_else(PoisonError::into_inner)
-				.append(data, epoch, LANE_CAP_SAMPLES);
+			lock_unpoisoned(&self.buffer).append(data, epoch, LANE_CAP_SAMPLES);
 			true
 		}
 		/// Marks the lane as delivering, which the supervisor reads as a working capture.
@@ -684,7 +671,7 @@ mod native {
 		Ok(())
 	}
 
-	/// One loopback of everything except Rustcord's process tree (Windows build 20348+).
+	/// Loopback of everything except Rustcord's process tree (Windows build 20348+).
 	fn exclude_tree(input: &Samples, started: SyncSender<()>) -> Result<()> {
 		let mut started = Some(started);
 		while !input.stopped() {
@@ -698,16 +685,12 @@ mod native {
 		Ok(())
 	}
 
-	/// Captures everything except Rustcord on Windows 10 before build 20348, where Windows cannot
-	/// exclude a process tree. Each application is captured on its own, as Discord does, and the
-	/// lanes are mixed. There is no exclude probe: on these builds it can stall for many seconds
-	/// and leave abandoned requests queued in the audio service.
+	/// Pre-20348 fallback: mix per-application loopbacks directly without probing process exclusion.
 	fn system_audio(input: &Samples, started: SyncSender<()>) -> Result<()> {
 		note_mode("per_application");
 		per_application(input, started)
 	}
 
-	/// Mixes one include-mode loopback per application (Windows 10 before build 20348).
 	fn per_application(input: &Samples, started: SyncSender<()>) -> Result<()> {
 		let lanes: Arc<Lanes> = Arc::new(Mutex::new(Vec::new()));
 		let halt = Arc::new(AtomicBool::new(false));
@@ -744,8 +727,7 @@ mod native {
 		let mut metrics = Metrics::new(Scope::ScreenAudio);
 		let mut frame = [0.0_f32; TICK_SAMPLES];
 		let mut next = Instant::now() + MIX_TICK;
-		let diagnostics =
-			std::env::var_os("RUSTCORD_VOICE_DIAGNOSTICS").is_some_and(|value| value == "1");
+		let diagnostics = crate::diagnostics::enabled();
 		let mut ticks = 0_u32;
 		while !input.stopped() && !supervisor.is_finished() {
 			let now = Instant::now();
@@ -758,13 +740,9 @@ mod native {
 			next += MIX_TICK;
 			let epoch = input.epoch();
 			frame.fill(0.0);
-			let active: Vec<Arc<Lane>> =
-				lanes.lock().unwrap_or_else(PoisonError::into_inner).clone();
+			let active: Vec<Arc<Lane>> = lock_unpoisoned(lanes).clone();
 			for lane in &active {
-				lane.buffer
-					.lock()
-					.unwrap_or_else(PoisonError::into_inner)
-					.mix_into(&mut frame, epoch, LANE_PRIME_SAMPLES);
+				lock_unpoisoned(&lane.buffer).mix_into(&mut frame, epoch, LANE_PRIME_SAMPLES);
 			}
 			ticks = ticks.wrapping_add(1);
 			if diagnostics && ticks.is_multiple_of(500) {
@@ -829,10 +807,7 @@ mod native {
 	/// Ends a lane: its capture thread stops, and the mixer no longer sums it.
 	fn retire(entry: &Running, lanes: &Lanes) {
 		entry.lane.retired.store(true, Ordering::Release);
-		lanes
-			.lock()
-			.unwrap_or_else(PoisonError::into_inner)
-			.retain(|lane| !Arc::ptr_eq(lane, &entry.lane));
+		lock_unpoisoned(lanes).retain(|lane| !Arc::ptr_eq(lane, &entry.lane));
 	}
 
 	/// Starts a lane for each application that owns an audio session and stops lanes whose
@@ -1019,10 +994,7 @@ mod native {
 						else {
 							// Every lane carries a playing application. This one is not captured, so
 							// say so in the opt-in report instead of leaving it silently out.
-							if over_capacity.insert(pid)
-								&& std::env::var_os("RUSTCORD_VOICE_DIAGNOSTICS")
-									.is_some_and(|value| value == "1")
-							{
+							if over_capacity.insert(pid) && crate::diagnostics::enabled() {
 								eprintln!(
 									"[Rustcord voice Screen] lane_limit={MAX_LANES} not_captured pid={pid} exe={}",
 									image_name(pid)
@@ -1060,17 +1032,11 @@ mod native {
 							break;
 						}
 					};
-					lanes
-						.lock()
-						.unwrap_or_else(PoisonError::into_inner)
-						.push(lane.clone());
+					lock_unpoisoned(lanes).push(lane.clone());
 					let name = lane.name.clone();
 					over_capacity.remove(&pid);
 					running.insert(pid, Running { lane, thread });
-					if announced.insert(pid)
-						&& std::env::var_os("RUSTCORD_VOICE_DIAGNOSTICS")
-							.is_some_and(|value| value == "1")
-					{
+					if announced.insert(pid) && crate::diagnostics::enabled() {
 						eprintln!(
 							"[Rustcord voice Screen] app_capture pid={pid} exe={} playing={active}",
 							name

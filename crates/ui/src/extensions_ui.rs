@@ -246,6 +246,7 @@ pub(crate) struct MenuAction {
 
 struct Consent {
 	entry: ExtensionEntry,
+	#[cfg(test)]
 	grants: Vec<Capability>,
 }
 struct ResultPanel {
@@ -270,13 +271,16 @@ fn result_invocation(result: &ResultPanel, action: String) -> Invocation {
 }
 
 /// Card chrome under the 16:9 preview: badges, title, blurb and the action row.
+#[cfg(test)]
 const CARD_BODY: f32 = 196.0;
+#[cfg(test)]
 const CARD_RADIUS: u8 = 12;
+#[cfg(test)]
 const FOOTER_HEIGHT: f32 = 34.0;
 
-// Twenty-four 640x360 RGBA thumbnails: at most 22,118,400 bytes of image pixels. A three
-// column gallery shows nine cards at once, so the bound covers a couple of scrolled pages.
+#[cfg(test)]
 const MAX_PREVIEWS: usize = 24;
+#[cfg(test)]
 struct PreviewImage {
 	image: Option<egui::ColorImage>,
 	texture: Option<egui::TextureHandle>,
@@ -299,9 +303,13 @@ pub struct ExtensionUi {
 	message_actions: Arc<Vec<MenuAction>>,
 	/// User, channel, server and role menu entries, published to menus each frame.
 	context_actions: Arc<Vec<(Surface, MenuAction)>>,
+	#[cfg(test)]
 	themes: bool,
+	#[cfg(test)]
 	query: String,
+	#[cfg(test)]
 	previews: BTreeMap<String, PreviewImage>,
+	#[cfg(test)]
 	preview_clock: u64,
 	enlarged: Option<String>,
 	theme_editor: Option<crate::theme_editor::ThemeEditor>,
@@ -353,7 +361,10 @@ impl ExtensionUi {
 	/// Fixture-only entry point: opens the theme maker on `label` with a fresh draft.
 	#[cfg(feature = "demo")]
 	pub fn preview_theme_maker(&mut self, label: &str) {
-		self.themes = true;
+		#[cfg(test)]
+		{
+			self.themes = true;
+		}
 		self.theme_editor = Some(crate::theme_editor::ThemeEditor::new());
 		self.preview_theme_editor_tab(label);
 	}
@@ -555,6 +566,7 @@ impl ExtensionUi {
 		}
 		back || customize
 	}
+	#[cfg(test)]
 	fn edit_theme(&mut self, ui: &mut egui::Ui) {
 		let Some(mut editor) = self.theme_editor.take() else {
 			return;
@@ -584,24 +596,6 @@ impl ExtensionUi {
 			self.theme_editor = Some(editor);
 		}
 	}
-	pub(crate) fn theme_editor_toolbar(&mut self, ui: &mut egui::Ui) {
-		let Some(mut editor) = self.theme_editor.take() else {
-			return;
-		};
-		let mut requests = Vec::new();
-		let close = ui
-			.scope(|ui| {
-				ui.set_max_width((ui.available_width() - crate::dialog::SCROLL_GUTTER).max(1.0));
-				editor.toolbar(ui, self.busy, &mut requests)
-			})
-			.inner;
-		for request in requests {
-			self.queue(ui.ctx(), request);
-		}
-		if !close {
-			self.theme_editor = Some(editor);
-		}
-	}
 	/// Replaces the gallery entries, dropping consent and previews they invalidated, and rebuilds
 	/// the plugin actions offered in message and context menus.
 	pub fn set_entries(&mut self, entries: Vec<ExtensionEntry>) {
@@ -625,6 +619,7 @@ impl ExtensionUi {
 		}) {
 			self.details = None;
 		}
+		#[cfg(test)]
 		self.previews.retain(|id, _| {
 			let old = self.entries.iter().find(|entry| &entry.manifest.id == id);
 			let new = entries.iter().find(|entry| &entry.manifest.id == id);
@@ -716,40 +711,46 @@ impl ExtensionUi {
 	/// Select the catalog tab in an offline native fixture.
 	#[cfg(any(test, feature = "demo"))]
 	pub fn preview_themes(&mut self, themes: bool) {
-		self.themes = themes;
-	}
-	pub(crate) fn select_themes(&mut self, themes: bool) {
-		if self.themes != themes {
+		#[cfg(test)]
+		{
 			self.themes = themes;
-			self.query.clear();
-			self.enlarged = None;
-			self.details = None;
 		}
+		#[cfg(not(test))]
+		let _ = themes;
 	}
 	pub fn receive_preview(&mut self, id: String, image: Option<egui::ColorImage>) {
-		if !self.entries.iter().any(|entry| entry.manifest.id == id) {
-			return;
-		}
-		if let Some(preview) = self.previews.get_mut(&id) {
-			preview.loading = false;
-			preview.image = image.filter(|image| {
-				image.resolution()[0] > 0
-					&& image.resolution()[1] > 0
-					&& image.resolution()[0] <= 640
-					&& image.resolution()[1] <= 360
-					&& image.pixels().len() == image.resolution()[0] * image.resolution()[1]
-			});
+		#[cfg(not(test))]
+		let _ = (id, image);
+		#[cfg(test)]
+		{
+			if !self.entries.iter().any(|entry| entry.manifest.id == id) {
+				return;
+			}
+			if let Some(preview) = self.previews.get_mut(&id) {
+				preview.loading = false;
+				preview.image = image.filter(|image| {
+					image.resolution()[0] > 0
+						&& image.resolution()[1] > 0
+						&& image.resolution()[0] <= 640
+						&& image.resolution()[1] <= 360
+						&& image.pixels().len() == image.resolution()[0] * image.resolution()[1]
+				});
+			}
 		}
 	}
 	pub fn retry_preview(&mut self, id: &str) {
+		#[cfg(not(test))]
+		let _ = id;
+		#[cfg(test)]
 		self.previews.remove(id);
 	}
-	#[cfg(any(test, feature = "demo"))]
+	#[cfg(test)]
 	pub fn preview_fixture_image(&mut self, id: String, image: egui::ColorImage) {
 		if self.reserve_preview(&id) {
 			self.receive_preview(id, Some(image));
 		}
 	}
+	#[cfg(test)]
 	fn reserve_preview(&mut self, id: &str) -> bool {
 		if self.previews.contains_key(id) {
 			return true;
@@ -777,6 +778,7 @@ impl ExtensionUi {
 		);
 		true
 	}
+	#[cfg(test)]
 	fn open_preview(&mut self, ctx: &egui::Context, entry: &ExtensionEntry) {
 		if entry.manifest.kind == ExtensionKind::Theme && entry.theme_preview.is_some() {
 			if !self.busy && !entry.cleanup_pending && self.theme_editor.is_none() {
@@ -792,6 +794,7 @@ impl ExtensionUi {
 			self.enlarged = Some(entry.manifest.id.clone());
 		}
 	}
+	#[cfg(test)]
 	fn preview_image(
 		&mut self,
 		ui: &mut egui::Ui,
@@ -958,6 +961,7 @@ impl ExtensionUi {
 			colors.muted,
 		);
 	}
+	#[cfg(test)]
 	fn preview_modal(&mut self, ctx: &egui::Context) {
 		let Some(id) = self.enlarged.clone() else {
 			return;
@@ -1044,6 +1048,7 @@ impl ExtensionUi {
 			self.enlarged = None;
 		}
 	}
+	#[cfg(test)]
 	pub fn open_details(&mut self, id: &str) {
 		if self
 			.entries
@@ -1059,6 +1064,7 @@ impl ExtensionUi {
 		self.details = None;
 		self.consent = Some(Consent {
 			entry,
+			#[cfg(test)]
 			grants: vec![],
 		});
 	}
@@ -1083,6 +1089,7 @@ impl ExtensionUi {
 		self.details = None;
 		self.consent = None;
 		self.requests.clear();
+		#[cfg(test)]
 		self.previews.clear();
 		self.enlarged = None;
 	}
@@ -1097,6 +1104,7 @@ impl ExtensionUi {
 			|request| !matches!(request, ExtensionRequest::Invoke { id: plugin, .. } if plugin == id),
 		);
 	}
+	#[cfg(test)]
 	fn invoke_panel(&mut self, ctx: &egui::Context, state: &State, id: String, action: String) {
 		if !self.panel_action_declared(&id, &action) {
 			return;
@@ -1308,6 +1316,7 @@ impl ExtensionUi {
 			);
 		}
 	}
+	#[cfg(test)]
 	fn toolbar(&mut self, ui: &mut egui::Ui, colors: &design::Palette) {
 		let height = 38.0;
 		// Fixed action widths keep the buttons still while the search field flexes.
@@ -1485,6 +1494,7 @@ impl ExtensionUi {
 			}
 		}
 	}
+	#[cfg(test)]
 	pub(crate) fn settings(&mut self, ui: &mut egui::Ui, state: &State) {
 		self.theme_editor_visible = self.themes;
 		if self.themes && self.theme_editor.is_some() {
@@ -1707,6 +1717,7 @@ impl ExtensionUi {
 		}
 		self.consent_modal(ui.ctx(), &colors);
 	}
+	#[cfg(test)]
 	fn details_modal(
 		&mut self,
 		ctx: &egui::Context,
@@ -1913,6 +1924,7 @@ impl ExtensionUi {
 			self.details = None;
 		}
 	}
+	#[cfg(test)]
 	fn card_body(
 		&mut self,
 		ui: &mut egui::Ui,
@@ -2318,6 +2330,7 @@ impl ExtensionUi {
 			}
 		});
 	}
+	#[cfg(test)]
 	fn consent_modal(&mut self, ctx: &egui::Context, colors: &design::Palette) {
 		let Some(mut consent) = self.consent.take() else {
 			return;
@@ -2896,7 +2909,7 @@ fn request_bytes(request: &ExtensionRequest) -> usize {
 		}
 }
 
-/// Draw a small native conversation using the package's real palette, without image IO.
+#[cfg(test)]
 fn draw_native_preview(
 	ui: &egui::Ui,
 	rect: egui::Rect,
@@ -3054,15 +3067,13 @@ fn draw_native_preview(
 	panel(0.89, 0.88, 0.05, 0.05, colors.accent);
 }
 
-/// Body height of a theme card: its name and creator rows are each a control tall, above the
-/// footer button and 12px padding top and bottom.
+#[cfg(test)]
 fn theme_card_body(ui: &egui::Ui) -> f32 {
 	let control = ui.spacing().interact_size.y;
 	2.0 * control + 8.0 + FOOTER_HEIGHT.max(control) + 24.0
 }
 
-/// Placeholder catalog cards on the grid of [`ExtensionUi::settings`], each `cell` in size:
-/// its preview area, the body text of a plugin or theme card and the footer button.
+#[cfg(test)]
 fn catalog_placeholder(
 	ui: &mut egui::Ui,
 	themes: bool,
@@ -3149,7 +3160,7 @@ fn catalog_placeholder(
 	);
 }
 
-/// Card action button: fixed size, hover feedback and the shared button typography.
+#[cfg(test)]
 fn card_button(
 	ui: &mut egui::Ui,
 	label: &str,
@@ -3162,6 +3173,7 @@ fn card_button(
 	paint_button(ui, label, size, fill, stroke, text, enabled)
 }
 
+#[cfg(test)]
 fn paint_button(
 	ui: &mut egui::Ui,
 	label: &str,
@@ -3209,7 +3221,7 @@ fn paint_button(
 	response
 }
 
-/// Toolbar action: accent-filled for the page's main verb, bordered for the rest.
+#[cfg(test)]
 fn toolbar_button(
 	ui: &mut egui::Ui,
 	label: &str,
@@ -3232,7 +3244,7 @@ fn toolbar_button(
 	paint_button(ui, label, size, fill, stroke, text, enabled)
 }
 
-/// Quiet inline verb: small muted text that takes `hover` colour and an underline when hot.
+#[cfg(test)]
 fn quiet_action(
 	ui: &mut egui::Ui,
 	label: &str,
@@ -3271,7 +3283,7 @@ fn quiet_action(
 	response
 }
 
-/// Small rounded status chip used on cards and in the consent modal.
+#[cfg(test)]
 fn badge(ui: &mut egui::Ui, text: &str, foreground: egui::Color32, background: egui::Color32) {
 	let galley = ui.painter().layout_no_wrap(
 		text.to_owned(),
@@ -3285,7 +3297,7 @@ fn badge(ui: &mut egui::Ui, text: &str, foreground: egui::Color32, background: e
 		.galley(rect.center() - galley.size() / 2.0, galley, foreground);
 }
 
-/// User-facing description of what granting a capability allows.
+#[cfg(test)]
 fn capability_label(capability: Capability) -> &'static str {
 	match capability {
 		Capability::ApiProxy => {

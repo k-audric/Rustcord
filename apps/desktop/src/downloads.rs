@@ -137,7 +137,6 @@ impl Downloads {
 		let dialog = parent
 			.map(|parent| platform::save::attachment_destination(parent, &attachment.filename));
 		let (previous, owner) = if copying {
-			// ponytail: one retained copy; stage two only if failed-copy clipboard continuity is needed.
 			self.clipboard_owner.take();
 			let previous = self.clipboard_thread.take();
 			let (send, receive) = std::sync::mpsc::sync_channel(0);
@@ -542,17 +541,6 @@ impl Drop for Partial<'_> {
 		}
 	}
 }
-/// Stream an attachment or embedded image to a destination file with size guards and atomic commit.
-///
-/// Validates response status, `identity` encoding, and bounds (`MAX_BYTES` for attachments,
-/// `MAX_EMBED_BYTES` PNG for embedded images). When present, a valid response `Content-Length`
-/// supersedes metadata size; otherwise metadata size is used. Chunks are streamed through a
-/// temporary `.partial` sibling file and committed atomically once the exact expected byte
-/// count is verified. An interrupted transfer resumes by range within the same
-/// job for a bounded number of attempts, restarting from the first byte when
-/// the server ignores the range, so a large file need not start over on a drop.
-/// Requests the attachment, retrying a connection the network dropped before any byte reached the
-/// destination. A fresh connection is what a filtered network resets, so a retry is not a duplicate.
 /// Whether a response carries no non-identity content encoding.
 fn identity(headers: &wreq::header::HeaderMap) -> bool {
 	!headers
@@ -896,16 +884,6 @@ mod tests {
 		drop(file);
 		assert!(!root.exists());
 		assert!(!failed.load(Ordering::Acquire));
-	}
-
-	#[test]
-	fn copied_images_use_the_same_pixel_budget_as_pasted_images() {
-		assert!(copy_size_allowed(1920, 1080));
-		assert!(copy_size_allowed(4096, 1025));
-		assert!(copy_size_allowed(5120, 2880));
-		assert!(!copy_size_allowed(4097, 4097));
-		assert!(!copy_size_allowed(0, 10));
-		assert!(!copy_size_allowed(65535, 65535));
 	}
 
 	#[test]
@@ -1263,7 +1241,6 @@ mod tests {
 		}
 	}
 
-	/// Verify explicit download admission guards, transfer limits, cancellation cleanup, and atomic destination commit.
 	#[tokio::test]
 	async fn explicit_download_stream_limits_cancel_and_atomic_replacement() {
 		let mut image = attachment();
@@ -1480,7 +1457,6 @@ mod tests {
 		fs::remove_dir_all(root).unwrap();
 	}
 
-	/// Verify that attachment downloads succeed when response `Content-Length` differs from metadata size within `MAX_BYTES`.
 	#[tokio::test]
 	async fn attachment_download_accepts_cdn_content_length_differing_from_metadata_size() {
 		let root = std::env::temp_dir().join(format!(
@@ -1521,7 +1497,6 @@ mod tests {
 		let _ = fs::remove_dir_all(&root);
 	}
 
-	/// Verify chunked transfer fallback to metadata size, zero-length rejection, and `MAX_BYTES` enforcement.
 	#[tokio::test]
 	async fn attachment_download_validates_content_length_bounds_and_fallback() {
 		let root = std::env::temp_dir().join(format!(

@@ -19,12 +19,10 @@ mod message_options;
 mod messaging_permissions;
 mod onboarding;
 mod profile_edit;
-mod restrictions;
-#[cfg(debug_assertions)]
-pub use profile_edit::debug_profile_board_request_check;
 pub mod proxy;
 #[cfg(test)]
 mod proxy_tests;
+mod restrictions;
 pub mod rpc;
 mod server_actions;
 mod server_admin;
@@ -5998,6 +5996,93 @@ mod tests {
 
 		worker.await.unwrap().unwrap();
 		server.await.unwrap();
+	}
+}
+
+pub(crate) fn write_failure(failure: Failure) -> Failure {
+	// A response exceeding admission bounds can still belong to a completed write.
+	if failure == Failure::Capacity {
+		Failure::Ambiguous
+	} else {
+		failure
+	}
+}
+
+pub(crate) fn reconcile_failure(failure: Failure) -> Failure {
+	if failure.ends_session() {
+		failure
+	} else {
+		Failure::Ambiguous
+	}
+}
+
+#[cfg(test)]
+pub(crate) mod test_http {
+	use serde_json::Value;
+	use tokio::{
+		io::{AsyncReadExt, AsyncWriteExt},
+		net::{TcpListener, TcpStream},
+	};
+
+	pub(crate) struct Request {
+		pub headers: String,
+		pub body: Vec<u8>,
+	}
+
+	impl Request {
+		pub(crate) fn json(&self) -> Value {
+			serde_json::from_slice(&self.body).unwrap()
+		}
+		pub(crate) fn optional_json(&self) -> Option<Value> {
+			(!self.body.is_empty()).then(|| self.json())
+		}
+	}
+
+	pub(crate) async fn accept(listener: &TcpListener) -> (TcpStream, Request) {
+		let (mut socket, _) = listener.accept().await.unwrap();
+		let mut bytes = Vec::new();
+		let (end, length) = loop {
+			let mut chunk = [0; 2048];
+			let count = socket.read(&mut chunk).await.unwrap();
+			assert!(count > 0);
+			bytes.extend_from_slice(&chunk[..count]);
+			assert!(bytes.len() <= 64 * 1024);
+			if let Some(end) = bytes.windows(4).position(|v| v == b"\r\n\r\n") {
+				let headers = std::str::from_utf8(&bytes[..end]).unwrap();
+				let length = headers
+					.lines()
+					.find_map(|line| {
+						let (name, value) = line.split_once(':')?;
+						name.eq_ignore_ascii_case("content-length")
+							.then(|| value.trim().parse::<usize>().unwrap())
+					})
+					.unwrap_or(0);
+				if bytes.len() >= end + 4 + length {
+					break (end, length);
+				}
+			}
+		};
+		let headers = std::str::from_utf8(&bytes[..end]).unwrap().to_owned();
+		let body = bytes[end + 4..end + 4 + length].to_vec();
+		(socket, Request { headers, body })
+	}
+
+	pub(crate) async fn reply(
+		socket: &mut TcpStream,
+		status: &str,
+		extra_headers: &str,
+		body: &str,
+	) {
+		socket
+			.write_all(
+				format!(
+					"HTTP/1.1 {status}\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+					body.len()
+				)
+				.as_bytes(),
+			)
+			.await
+			.unwrap();
 	}
 }
 

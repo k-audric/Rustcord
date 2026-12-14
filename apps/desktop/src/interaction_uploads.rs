@@ -7,6 +7,76 @@ pub(crate) struct Files {
 	scope: Option<(u64, Id, Id)>,
 	fields: Vec<(String, Uploads)>,
 }
+impl Files {
+	fn sync_scope(&mut self, scope: Option<(u64, Id, Id)>) {
+		if self.scope != scope {
+			*self = Self {
+				scope,
+				..Default::default()
+			};
+		}
+	}
+	#[allow(clippy::too_many_arguments)]
+	fn poll_fields(
+		&mut self,
+		generation: u64,
+		selected: Option<Id>,
+		allowed: bool,
+		max_per_field: usize,
+		ctx: &eframe::egui::Context,
+		mut set_files: impl FnMut(&str, Vec<(usize, String)>),
+		error_slot: &mut Option<&'static str>,
+	) {
+		let mut offset = 0;
+		for (name, uploads) in &mut self.fields {
+			uploads.poll(generation, selected, allowed, ctx);
+			let files = uploads.files();
+			let list: Vec<_> = files
+				.into_iter()
+				.take(max_per_field)
+				.enumerate()
+				.map(|(i, (file, _))| (offset + i, file))
+				.collect();
+			offset += list.len();
+			set_files(name, list);
+			if let Some(error) = uploads.take_notice() {
+				*error_slot = Some(error);
+			}
+		}
+	}
+	#[allow(clippy::too_many_arguments)]
+	fn choose_field(
+		&mut self,
+		key: &str,
+		max_fields: usize,
+		generation: u64,
+		channel: Id,
+		runtime: &tokio::runtime::Handle,
+		ctx: &eframe::egui::Context,
+		window: std::sync::Arc<winit::window::Window>,
+		clear_ui: impl FnOnce(&str),
+		error_slot: &mut Option<&'static str>,
+	) {
+		let index = if let Some(index) = self.fields.iter().position(|(name, _)| name == key) {
+			index
+		} else {
+			if self.fields.len() == max_fields {
+				return;
+			}
+			self.fields.push((key.to_owned(), Uploads::default()));
+			self.fields.len() - 1
+		};
+		let uploads = &mut self.fields[index].1;
+		if uploads.busy() {
+			return;
+		}
+		uploads.remove();
+		clear_ui(key);
+		if let Err(error) = uploads.start_choose(generation, channel, runtime, ctx, window) {
+			*error_slot = Some(error);
+		}
+	}
+}
 impl Desktop {
 	pub(crate) fn poll_interaction_files(&mut self, ctx: &eframe::egui::Context) {
 		let scope = self.state.interactions.modal.as_ref().and_then(|modal| {
@@ -14,12 +84,7 @@ impl Desktop {
 				.selected
 				.map(|channel| (self.state.generation, modal.id, channel))
 		});
-		if self.interaction_files.scope != scope {
-			self.interaction_files = Files {
-				scope,
-				..Default::default()
-			};
-		}
+		self.interaction_files.sync_scope(scope);
 		let allowed = self.state.auth == AuthState::Authenticated && self.state.gateway_connected;
 		if self
 			.interaction_files
@@ -30,24 +95,16 @@ impl Desktop {
 		{
 			pending.deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
 		}
-		let mut offset = 0;
-		for (custom_id, uploads) in &mut self.interaction_files.fields {
-			uploads.poll(self.state.generation, self.state.selected, allowed, ctx);
-			let files = uploads.files();
-			let count = files.len();
-			self.messaging.set_interaction_files(
-				custom_id,
-				files
-					.into_iter()
-					.enumerate()
-					.map(|(i, (name, _))| (offset + i, name))
-					.collect(),
-			);
-			offset += count;
-			if let Some(error) = uploads.take_notice() {
-				self.state.interactions.error = Some(error);
-			}
-		}
+		let messaging = &mut self.messaging;
+		self.interaction_files.poll_fields(
+			self.state.generation,
+			self.state.selected,
+			allowed,
+			10,
+			ctx,
+			|name, list| messaging.set_interaction_files(name, list),
+			&mut self.state.interactions.error,
+		);
 	}
 	pub(crate) fn choose_interaction_files(&mut self, ctx: &eframe::egui::Context) {
 		let Some(custom_id) = self.messaging.interaction_file_request.take() else {
@@ -66,43 +123,22 @@ impl Desktop {
 				.modal
 				.as_ref()
 				.is_none_or(|m| m.id != modal)
+			|| !self.state.can_view(channel)
 		{
 			return;
 		}
-		if !self.state.can_view(channel) {
-			return;
-		}
-		let index = if let Some(index) = self
-			.interaction_files
-			.fields
-			.iter()
-			.position(|(id, _)| *id == custom_id)
-		{
-			index
-		} else {
-			if self.interaction_files.fields.len() == 5 {
-				return;
-			}
-			self.interaction_files
-				.fields
-				.push((custom_id.clone(), Uploads::default()));
-			self.interaction_files.fields.len() - 1
-		};
-		let uploads = &mut self.interaction_files.fields[index].1;
-		if uploads.busy() {
-			return;
-		}
-		uploads.remove();
-		self.messaging.set_interaction_files(&custom_id, vec![]);
-		if let Err(error) = uploads.start_choose(
+		let messaging = &mut self.messaging;
+		self.interaction_files.choose_field(
+			&custom_id,
+			5,
 			generation,
 			channel,
 			self.runtime.handle(),
 			ctx,
 			self.window.clone(),
-		) {
-			self.state.interactions.error = Some(error);
-		}
+			|name| messaging.set_interaction_files(name, vec![]),
+			&mut self.state.interactions.error,
+		);
 	}
 	pub(crate) fn poll_slash_files(&mut self, ctx: &eframe::egui::Context) {
 		if self.state.demo {
@@ -113,32 +149,18 @@ impl Desktop {
 				.selected
 				.map(|channel| (self.state.generation, cmd_id, channel))
 		});
-		if self.slash_files.scope != scope {
-			self.slash_files = Files {
-				scope,
-				..Default::default()
-			};
-		}
+		self.slash_files.sync_scope(scope);
 		let allowed = self.state.auth == AuthState::Authenticated && self.state.gateway_connected;
-		let mut offset = 0;
-		for (option_name, uploads) in &mut self.slash_files.fields {
-			uploads.poll(self.state.generation, self.state.selected, allowed, ctx);
-			let files = uploads.files();
-			let count = files.len().min(1);
-			self.messaging.set_slash_files(
-				option_name,
-				files
-					.into_iter()
-					.take(1)
-					.enumerate()
-					.map(|(i, (name, _))| (offset + i, name))
-					.collect(),
-			);
-			offset += count;
-			if let Some(error) = uploads.take_notice() {
-				self.state.interactions.error = Some(error);
-			}
-		}
+		let messaging = &mut self.messaging;
+		self.slash_files.poll_fields(
+			self.state.generation,
+			self.state.selected,
+			allowed,
+			1,
+			ctx,
+			|name, list| messaging.set_slash_files(name, list),
+			&mut self.state.interactions.error,
+		);
 	}
 	pub(crate) fn choose_slash_files(&mut self, ctx: &eframe::egui::Context) {
 		if let Some(option_name) = self.messaging.slash_file_clear.take() {
@@ -172,37 +194,52 @@ impl Desktop {
 		{
 			return;
 		}
-		let index = if let Some(index) = self
-			.slash_files
-			.fields
-			.iter()
-			.position(|(name, _)| *name == option_name)
-		{
-			index
-		} else {
-			if self.slash_files.fields.len() == 10 {
-				return;
-			}
-			self.slash_files
-				.fields
-				.push((option_name.clone(), Uploads::default()));
-			self.slash_files.fields.len() - 1
-		};
-		let uploads = &mut self.slash_files.fields[index].1;
-		if uploads.busy() {
-			return;
-		}
-		uploads.remove();
-		self.messaging.set_slash_files(&option_name, vec![]);
-		if let Err(error) = uploads.start_choose(
+		let messaging = &mut self.messaging;
+		self.slash_files.choose_field(
+			&option_name,
+			10,
 			generation,
 			channel,
 			self.runtime.handle(),
 			ctx,
 			self.window.clone(),
-		) {
-			self.state.interactions.error = Some(error);
+			|name| messaging.set_slash_files(name, vec![]),
+			&mut self.state.interactions.error,
+		);
+	}
+	pub(crate) fn dispatch_staged_upload(
+		&mut self,
+		command: Command,
+		source: Vec<discord_api::upload::Source>,
+		begin: impl FnOnce(
+			&mut Uploads,
+			tokio::sync::watch::Receiver<discord_api::upload::Status>,
+			tokio::sync::watch::Sender<bool>,
+		) -> bool,
+	) -> Option<Command> {
+		let (progress, receive) =
+			tokio::sync::watch::channel(discord_api::upload::Status::Preparing);
+		let (cancel, _) = tokio::sync::watch::channel(false);
+		if !begin(&mut self.uploads, receive, cancel.clone()) {
+			return Some(command);
 		}
+		self.messaging.attachment = None;
+		let request = crate::uploads::UploadRequest {
+			command,
+			source,
+			progress,
+			cancel,
+		};
+		if let Err(error) = self.connection.as_ref().unwrap().uploads.try_send(request) {
+			let request = error.into_inner();
+			request
+				.progress
+				.send_replace(discord_api::upload::Status::Failed(
+					"Upload queue full; reselect the file",
+				));
+			self.state.command_rejected(request.command);
+		}
+		None
 	}
 	pub(crate) fn interaction_upload(&mut self, command: Command) {
 		let channel = self.state.selected;
@@ -248,10 +285,10 @@ impl Desktop {
 		let (progress, receive) =
 			tokio::sync::watch::channel(discord_api::upload::Status::Preparing);
 		let (cancel, _) = tokio::sync::watch::channel(false);
-		if fields
+		let began = fields
 			.first_mut()
-			.is_none_or(|(_, uploads)| uploads.begin_upload(receive, cancel.clone()).is_err())
-		{
+			.is_some_and(|(_, uploads)| uploads.begin_upload(receive, cancel.clone()).is_ok());
+		if !began {
 			self.state.command_rejected(command);
 			return;
 		}

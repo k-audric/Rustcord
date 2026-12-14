@@ -837,7 +837,6 @@ impl Ogg {
 }
 
 #[cfg(all(debug_assertions, feature = "demo"))]
-/// Verify bounded reads, malformed metadata rejection and complete oversized WAV decoding offline.
 pub(super) fn debug_check() {
 	let bytes = super::demo_wav();
 	let mut source = Sanitized::new(Raw::memory(bytes.clone())).expect("synthetic WAV header");

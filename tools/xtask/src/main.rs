@@ -359,11 +359,15 @@ fn package() -> Result<(), String> {
 		}
 	}
 	std::fs::create_dir_all(resources.join("licenses")).map_err(|e| e.to_string())?;
-	std::fs::copy(
-		"assets/sounds/README.md",
-		resources.join("licenses/notification-sounds.md"),
-	)
-	.map_err(|e| e.to_string())?;
+	for (source, dest) in [
+		("assets/sounds/README.md", "notification-sounds.md"),
+		("assets/twemoji/LICENSE-GRAPHICS", "Twemoji-CC-BY-4.0.txt"),
+		("assets/twemoji/LICENSE-UNICODE", "Unicode-LICENSE.txt"),
+		("assets/icons/LICENSE", "Phosphor-Icons-MIT.txt"),
+		("assets/icons/LICENSE-SIMPLE-ICONS", "Simple-Icons-CC0.txt"),
+	] {
+		std::fs::copy(source, resources.join("licenses").join(dest)).map_err(|e| e.to_string())?;
+	}
 	for file in [
 		"NotoSansCJK-LICENSE.txt",
 		"NotoSansArabic-OFL.txt",
@@ -391,56 +395,21 @@ fn package() -> Result<(), String> {
 		)
 		.map_err(|e| e.to_string())?;
 	}
-	std::fs::copy(
-		"assets/twemoji/LICENSE-GRAPHICS",
-		resources.join("licenses/Twemoji-CC-BY-4.0.txt"),
-	)
-	.map_err(|e| e.to_string())?;
-	std::fs::copy(
-		"assets/twemoji/LICENSE-UNICODE",
-		resources.join("licenses/Unicode-LICENSE.txt"),
-	)
-	.map_err(|e| e.to_string())?;
-	std::fs::copy(
-		"assets/icons/LICENSE",
-		resources.join("licenses/Phosphor-Icons-MIT.txt"),
-	)
-	.map_err(|e| e.to_string())?;
-	std::fs::copy(
-		"assets/icons/LICENSE-SIMPLE-ICONS",
-		resources.join("licenses/Simple-Icons-CC0.txt"),
-	)
-	.map_err(|e| e.to_string())?;
-	copy_directory(
-		std::path::Path::new("assets/licenses/files"),
-		&resources.join("licenses/files"),
-	)?;
-	copy_directory(
-		std::path::Path::new("assets/licenses/notifications"),
-		&resources.join("licenses/notifications"),
-	)?;
-	copy_directory(
-		std::path::Path::new("assets/licenses/login"),
-		&resources.join("licenses/login"),
-	)?;
-	copy_directory(
-		std::path::Path::new("assets/licenses/voice"),
-		&resources.join("licenses/voice"),
-	)?;
-	copy_directory(
-		std::path::Path::new("assets/licenses/audio"),
-		&resources.join("licenses/audio"),
-	)?;
-	copy_directory(
-		std::path::Path::new("assets/licenses/dependencies"),
-		&resources.join("licenses/dependencies"),
-	)?;
-	copy_directory(
-		std::path::Path::new("vendor/hpke-rs"),
-		&resources.join("source/hpke-rs"),
-	)?;
-	for file in ["README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"] {
-		std::fs::copy(file, resources.join(file)).map_err(|e| e.to_string())?;
+	for (source, dest) in [
+		("assets/licenses/files", "licenses/files"),
+		("assets/licenses/notifications", "licenses/notifications"),
+		("assets/licenses/login", "licenses/login"),
+		("assets/licenses/voice", "licenses/voice"),
+		("assets/licenses/audio", "licenses/audio"),
+		("assets/licenses/dependencies", "licenses/dependencies"),
+		("vendor/hpke-rs", "source/hpke-rs"),
+	] {
+		copy_directory(std::path::Path::new(source), &resources.join(dest))?;
+	}
+	if resources != root {
+		for file in ["README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"] {
+			std::fs::copy(file, resources.join(file)).map_err(|e| e.to_string())?;
+		}
 	}
 	if cfg!(target_os = "macos") {
 		// Seal only after every bundle resource has been staged. Ad-hoc signing

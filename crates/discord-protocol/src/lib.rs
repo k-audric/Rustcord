@@ -202,32 +202,56 @@ impl UserDto {
 			self.collectibles,
 			self.display_name_styles,
 		);
-		User {
-			kind: if self.bot && (self.public_flags | self.flags) & (1 << 16) != 0 {
-				model::AccountKind::VerifiedBot
-			} else if self.bot {
-				model::AccountKind::Bot
-			} else {
-				model::AccountKind::Human
-			},
-			id: self.id,
-			name: self
-				.global_name
-				.unwrap_or(self.username)
-				.chars()
-				.take(128)
-				.collect(),
-			avatar: self.avatar.filter(|hash| model::valid_avatar_hash(hash)),
-			webhook: false,
-			discriminator: self
-				.discriminator
-				.parse::<u16>()
-				.ok()
-				.filter(|n| *n <= 9999)
-				.unwrap_or(0),
+		let name = self
+			.global_name
+			.unwrap_or(self.username)
+			.chars()
+			.take(128)
+			.collect();
+		model_user(
+			self.id,
+			name,
+			self.bot,
+			self.public_flags,
+			self.flags,
+			self.avatar,
+			&self.discriminator,
 			primary_guild,
 			cosmetics,
-		}
+		)
+	}
+}
+#[allow(clippy::too_many_arguments)]
+fn model_user(
+	id: Id,
+	name: String,
+	bot: bool,
+	public_flags: u64,
+	flags: u64,
+	avatar: Option<String>,
+	discriminator: &str,
+	primary_guild: Option<Box<model::ClanTag>>,
+	cosmetics: Option<Box<model::Cosmetics>>,
+) -> User {
+	User {
+		kind: if bot && (public_flags | flags) & (1 << 16) != 0 {
+			model::AccountKind::VerifiedBot
+		} else if bot {
+			model::AccountKind::Bot
+		} else {
+			model::AccountKind::Human
+		},
+		id,
+		name,
+		avatar: avatar.filter(|hash| model::valid_avatar_hash(hash)),
+		webhook: false,
+		discriminator: discriminator
+			.parse::<u16>()
+			.ok()
+			.filter(|n| *n <= 9999)
+			.unwrap_or(0),
+		primary_guild,
+		cosmetics,
 	}
 }
 #[derive(Deserialize)]
@@ -1589,27 +1613,17 @@ impl FallbackAuthorDto {
 			raw_name.chars().take(128).collect()
 		};
 		let (name, _) = clamp_utf8_bytes(&raw_name, 512);
-		User {
-			kind: if self.bot && (self.public_flags | self.flags) & (1 << 16) != 0 {
-				model::AccountKind::VerifiedBot
-			} else if self.bot {
-				model::AccountKind::Bot
-			} else {
-				model::AccountKind::Human
-			},
-			id: self.id,
+		model_user(
+			self.id,
 			name,
-			avatar: self.avatar.filter(|hash| model::valid_avatar_hash(hash)),
-			webhook: false,
-			discriminator: self
-				.discriminator
-				.parse::<u16>()
-				.ok()
-				.filter(|n| *n <= 9999)
-				.unwrap_or(0),
-			primary_guild: None,
-			cosmetics: None,
-		}
+			self.bot,
+			self.public_flags,
+			self.flags,
+			self.avatar,
+			&self.discriminator,
+			None,
+			None,
+		)
 	}
 }
 #[derive(Deserialize)]
@@ -1923,8 +1937,6 @@ pub struct ErrorBody {
 	pub code: Option<u64>,
 	#[serde(default)]
 	pub retry_after: Option<f64>,
-	#[serde(default)]
-	pub global: bool,
 	#[serde(default)]
 	pub captcha_key: Option<Box<RawValue>>,
 }
@@ -3040,10 +3052,6 @@ mod member_tests {
 	}
 }
 
-#[derive(Deserialize)]
-pub struct MemberIdentity {
-	pub user: UserIdentity,
-}
 #[derive(Deserialize)]
 pub struct UserIdentity {
 	pub id: Id,

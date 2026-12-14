@@ -327,7 +327,7 @@ impl State {
 			if let Some(index) = index {
 				retained_bytes -= self.direct_presences.remove(index).heap_bytes();
 			}
-			// ponytail: at most 256 records; FIFO eviction avoids a second cache index.
+			// Cap at 256 records with FIFO eviction.
 			while !self.direct_presences.is_empty()
 				&& (self.direct_presences.len() >= MAX_DIRECT_PRESENCES
 					|| retained_bytes
@@ -459,7 +459,6 @@ impl State {
 		}) else {
 			return;
 		};
-		// ponytail: at most 100 loaded rows and updates; index only if the pane cap grows.
 		let projected_bytes = list
 			.slots
 			.iter()

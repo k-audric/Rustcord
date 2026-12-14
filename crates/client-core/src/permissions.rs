@@ -514,22 +514,6 @@ impl State {
 		roles.sort_unstable_by(|left, right| right.cmp_hierarchy(left));
 		roles
 	}
-	pub fn profile_name_colors(
-		&self,
-		user: &model::User,
-		member: &model::GuildProfile,
-	) -> Option<model::server_roles::Colors> {
-		if user.webhook {
-			return None;
-		}
-		self.display_roles(member.guild, self.profile_role_ids(user.id, member))
-			.1
-			.map(p::Role::colors)
-	}
-	pub fn message_author_color(&self, message: &model::Message) -> Option<u32> {
-		self.message_author_colors(message)
-			.map(|colors| colors.primary)
-	}
 	pub fn message_author_colors(
 		&self,
 		message: &model::Message,

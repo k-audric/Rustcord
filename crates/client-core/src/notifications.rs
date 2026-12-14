@@ -1158,7 +1158,7 @@ impl State {
 			&& self.notification_allowed_for(message.channel, mention);
 		{
 			let activity = &mut self.read_state.activity;
-			// ponytail: retain 4096 observed messages; counts become a lower bound after eviction.
+			// Cap at 4096 observed messages; counts become a lower bound after eviction.
 			while activity.observed.len() >= MAX_OBSERVED
 				|| (activity.observed.len() + 1) * size_of::<(Id, Id, bool, bool, bool)>()
 					> MAX_OBSERVED_BYTES
@@ -1950,7 +1950,6 @@ mod tests {
 			assert!(state.take_notification().is_none());
 		}
 	}
-	/// Checks pruning and recounting cannot grow channel state for unknown deletions or retain empty observations.
 	#[test]
 	fn unknown_deletes_and_empty_recounts_never_admit_channel_state() {
 		let mut activity = Activity::default();

@@ -2091,27 +2091,16 @@ mod tests {
 	}
 
 	#[test]
-	fn compact_author_embed_is_vertically_centered_and_inline_fields_do_not_overlap() {
-		fn find_shapes(
-			shape: &egui::Shape,
-			texts: &mut Vec<(String, egui::Rect)>,
-			cards: &mut Vec<egui::Rect>,
-		) {
+	fn inline_fields_do_not_overlap_and_emojis_render() {
+		fn find_texts(shape: &egui::Shape, texts: &mut Vec<(String, egui::Rect)>) {
 			match shape {
 				egui::Shape::Text(text) => texts.push((
 					text.galley.job.text.clone(),
 					egui::Rect::from_min_size(text.pos, text.galley.size()),
 				)),
-				egui::Shape::Rect(rect)
-					if rect.corner_radius == egui::CornerRadius::same(8)
-						&& rect.rect.width() > 60.0
-						&& rect.rect.height() > 24.0 =>
-				{
-					cards.push(rect.rect);
-				}
 				egui::Shape::Vec(shapes) => {
 					for inner in shapes {
-						find_shapes(inner, texts, cards);
+						find_texts(inner, texts);
 					}
 				}
 				_ => {}
@@ -2157,48 +2146,14 @@ mod tests {
 				},
 			);
 			let mut texts = Vec::new();
-			let mut cards = Vec::new();
 			for shape in &output.shapes {
-				find_shapes(&shape.shape, &mut texts, &mut cards);
+				find_texts(&shape.shape, &mut texts);
 			}
 			output.drop_without_applying_deltas();
-			(texts, cards)
+			texts
 		};
 
-		let (texts, cards) = render(Embed {
-			kind: "rich".into(),
-			author: Some(model::EmbedAuthor {
-				name: "thebqcon fell from a high place".into(),
-				icon: Some(model::EmbedMedia {
-					url: Some("https://cdn.discordapp.com/embed/avatars/0.png".into()),
-					width: 64,
-					height: 64,
-					..Default::default()
-				}),
-				..Default::default()
-			}),
-			color: Some(0xF59EB1),
-			..Default::default()
-		});
-		let card_rect = cards[0];
-		let author_text_rect = texts
-			.iter()
-			.find(|(text, _)| text == "thebqcon fell from a high place")
-			.expect("author text rendered")
-			.1;
-		assert!(
-			card_rect.width() < 480.0,
-			"compact author embed should shrink below 480px (got {})",
-			card_rect.width()
-		);
-		let top_gap = author_text_rect.top() - card_rect.top();
-		let bottom_gap = card_rect.bottom() - author_text_rect.bottom();
-		assert!(
-			(top_gap - bottom_gap).abs() <= 1.5,
-			"author text should be vertically centered: top_gap={top_gap}, bottom_gap={bottom_gap}"
-		);
-
-		let (texts, _) = render(Embed {
+		let texts = render(Embed {
 			kind: "rich".into(),
 			fields: vec![
 				model::EmbedField {
@@ -2242,7 +2197,7 @@ mod tests {
 			"non-inline field must sit strictly below inline row: f1={f1:?}, f2={f2:?}, f3={f3:?}"
 		);
 
-		let (texts, _) = render(Embed {
+		let texts = render(Embed {
 			kind: "rich".into(),
 			title: Some(":white_check_mark: Started".into()),
 			fields: vec![

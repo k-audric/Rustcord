@@ -536,8 +536,6 @@ fn rgb_frame(
 		return Err(INVALID);
 	}
 	let mut rgb = vec![0; WIDTH * HEIGHT * 3];
-	// ponytail: bounded nearest-neighbor resize; replace with filtered scaling if
-	// virtual-camera quality measurements justify additional processing.
 	let (draw_width, draw_height) = if width * HEIGHT > height * WIDTH {
 		(WIDTH, (height * WIDTH / width).max(1))
 	} else {

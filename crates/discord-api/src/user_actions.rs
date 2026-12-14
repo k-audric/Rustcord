@@ -334,11 +334,7 @@ mod tests {
 	use client_core::{Command, Event, auth::SessionSecret};
 	use model::Id;
 	use std::sync::Arc;
-	use tokio::{
-		io::{AsyncReadExt, AsyncWriteExt},
-		net::TcpListener,
-	};
-	/// Regression: note reads handle empty, missing and forbidden responses without writes.
+	use tokio::net::TcpListener;
 	#[tokio::test]
 	async fn notes_read_empty_missing_existing_and_forbidden_without_writes() {
 		for (status, body, expected) in [
@@ -357,25 +353,13 @@ mod tests {
 			.unwrap();
 			api.base = format!("http://{}", listener.local_addr().unwrap());
 			let server = async {
-				let (mut socket, _) = listener.accept().await.unwrap();
-				let mut bytes = Vec::new();
-				while !bytes.windows(4).any(|b| b == b"\r\n\r\n") {
-					let mut chunk = [0; 1024];
-					let count = socket.read(&mut chunk).await.unwrap();
-					assert!(count > 0 && bytes.len() + count <= 4096);
-					bytes.extend_from_slice(&chunk[..count]);
-				}
-				assert!(bytes.starts_with(b"GET /users/@me/notes/2 HTTP/1.1\r\n"));
-				socket
-					.write_all(
-						format!(
-							"HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-							body.len()
-						)
-						.as_bytes(),
-					)
-					.await
-					.unwrap();
+				let (mut socket, req) = crate::test_http::accept(&listener).await;
+				assert!(
+					req.headers
+						.starts_with("GET /users/@me/notes/2 HTTP/1.1\r\n")
+				);
+				let status = format!("{status} Test");
+				crate::test_http::reply(&mut socket, &status, "", body).await;
 			};
 			let (event, ()) = tokio::join!(
 				api.execute(Command::UserAction {
@@ -396,7 +380,6 @@ mod tests {
 			assert_eq!((user, request, result), (Id(2), 7, expected));
 		}
 	}
-	/// Regression: one POST creates a group, with each chosen recipient once and sorted.
 	#[tokio::test]
 	async fn creating_a_group_posts_sorted_recipients_once_and_admits_only_a_group() {
 		for (body, created) in [
@@ -416,45 +399,10 @@ mod tests {
 			.unwrap();
 			api.base = format!("http://{}", listener.local_addr().unwrap());
 			let server = async {
-				let (mut socket, _) = listener.accept().await.unwrap();
-				let mut bytes = Vec::new();
-				let mut body_from = None;
-				while body_from.is_none() {
-					let mut chunk = [0; 1024];
-					let count = socket.read(&mut chunk).await.unwrap();
-					assert!(count > 0 && bytes.len() + count <= 4096);
-					bytes.extend_from_slice(&chunk[..count]);
-					let Some(end) = bytes.windows(4).position(|b| b == b"\r\n\r\n") else {
-						continue;
-					};
-					let head = std::str::from_utf8(&bytes[..end]).unwrap();
-					assert!(head.starts_with("POST /users/@me/channels HTTP/1.1"));
-					let length: usize = head
-						.lines()
-						.find_map(|line| {
-							line.to_ascii_lowercase()
-								.strip_prefix("content-length: ")
-								.map(|value| value.trim().parse().unwrap())
-						})
-						.unwrap();
-					if bytes.len() >= end + 4 + length {
-						body_from = Some((end + 4, length));
-					}
-				}
-				let (from, length) = body_from.unwrap();
-				let sent: serde_json::Value =
-					serde_json::from_slice(&bytes[from..from + length]).unwrap();
-				assert_eq!(sent, json!({"recipients": ["2", "3"]}));
-				socket
-					.write_all(
-						format!(
-							"HTTP/1.1 201 Created\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-							body.len()
-						)
-						.as_bytes(),
-					)
-					.await
-					.unwrap();
+				let (mut socket, req) = crate::test_http::accept(&listener).await;
+				assert!(req.headers.starts_with("POST /users/@me/channels HTTP/1.1"));
+				assert_eq!(req.json(), json!({"recipients": ["2", "3"]}));
+				crate::test_http::reply(&mut socket, "201 Created", "", body).await;
 			};
 			let (event, ()) = tokio::join!(
 				api.execute(Command::UserAction {
@@ -480,7 +428,6 @@ mod tests {
 		}
 	}
 
-	/// Regression: account and friend actions use scoped routes and confirm outcomes.
 	#[tokio::test]
 	async fn account_and_friend_request_actions_use_scoped_routes_and_confirm_remote_outcomes() {
 		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -704,53 +651,12 @@ mod tests {
 		];
 		for (action, route, payload, status, body, expected) in cases {
 			let server = async {
-				let (mut socket, _) = listener.accept().await.unwrap();
-				let mut bytes = Vec::new();
-				loop {
-					let mut chunk = [0; 1024];
-					let n = socket.read(&mut chunk).await.unwrap();
-					assert!(n > 0);
-					bytes.extend_from_slice(&chunk[..n]);
-					assert!(bytes.len() <= 4096);
-					if let Some(end) = bytes.windows(4).position(|b| b == b"\r\n\r\n") {
-						let headers = std::str::from_utf8(&bytes[..end]).unwrap();
-						let len: usize = headers
-							.lines()
-							.find_map(|h| {
-								h.to_ascii_lowercase()
-									.strip_prefix("content-length: ")
-									.map(str::to_owned)
-							})
-							.map_or(0, |n| n.parse().unwrap());
-						if bytes.len() < end + 4 + len {
-							continue;
-						}
-						assert!(headers.starts_with(&format!("{route} HTTP/1.1\r\n")));
-						assert!(headers.contains("SYNTHETIC_USER_ACTION_TOKEN"));
-						assert_eq!(
-							if len == 0 {
-								None
-							} else {
-								Some(
-									serde_json::from_slice::<serde_json::Value>(&bytes[end + 4..])
-										.unwrap(),
-								)
-							},
-							payload
-						);
-						break;
-					}
-				}
-				socket
-					.write_all(
-						format!(
-							"HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-							body.len()
-						)
-						.as_bytes(),
-					)
-					.await
-					.unwrap();
+				let (mut socket, req) = crate::test_http::accept(&listener).await;
+				assert!(req.headers.starts_with(&format!("{route} HTTP/1.1\r\n")));
+				assert!(req.headers.contains("SYNTHETIC_USER_ACTION_TOKEN"));
+				assert_eq!(req.optional_json(), payload);
+				let status = format!("{status} Test");
+				crate::test_http::reply(&mut socket, &status, "", body).await;
 			};
 			let (event, ()) = tokio::join!(
 				api.execute(Command::UserAction {
@@ -777,7 +683,6 @@ mod tests {
 			"writes must not retry automatically"
 		);
 	}
-	/// Regression: a challenged friend request surfaces and resumes once with the solution.
 	#[tokio::test]
 	async fn friend_request_captcha_surfaces_and_resumes_once_with_the_solution() {
 		// Discord can answer a friend request with a per-action captcha. The session must
@@ -791,22 +696,18 @@ mod tests {
 		api.base = format!("http://{}", listener.local_addr().unwrap());
 		let server = tokio::spawn(async move {
 			for attempt in 0..2 {
-				let (mut socket, _) = listener.accept().await.unwrap();
-				let mut bytes = Vec::new();
-				while !bytes.windows(4).any(|b| b == b"\r\n\r\n") {
-					let mut chunk = [0; 1024];
-					let count = socket.read(&mut chunk).await.unwrap();
-					assert!(count > 0);
-					bytes.extend_from_slice(&chunk[..count]);
-				}
-				let request = std::str::from_utf8(&bytes).unwrap();
-				assert!(request.starts_with("POST /users/@me/relationships HTTP/1.1"));
+				let (mut socket, req) = crate::test_http::accept(&listener).await;
+				assert!(
+					req.headers
+						.starts_with("POST /users/@me/relationships HTTP/1.1")
+				);
 				assert_eq!(
-					request.contains("x-captcha-key: synthetic-solution"),
+					req.headers.contains("x-captcha-key: synthetic-solution"),
 					attempt == 1
 				);
 				assert_eq!(
-					request.contains("x-captcha-session-id: synthetic-session"),
+					req.headers
+						.contains("x-captcha-session-id: synthetic-session"),
 					attempt == 1
 				);
 				let (status, body) = if attempt == 0 {
@@ -817,16 +718,7 @@ mod tests {
 				} else {
 					("204 No Content", "")
 				};
-				socket
-					.write_all(
-						format!(
-							"HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-							body.len()
-						)
-						.as_bytes(),
-					)
-					.await
-					.unwrap();
+				crate::test_http::reply(&mut socket, status, "", body).await;
 			}
 		});
 		let mut state = client_core::State {
@@ -862,7 +754,6 @@ mod tests {
 		assert!(!api.stopped());
 		server.await.unwrap();
 	}
-	/// Regression: Discord can require an explicit stranger confirmation to accept a request.
 	#[tokio::test]
 	async fn accepting_a_stranger_request_resends_once_with_the_confirmation() {
 		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -873,31 +764,12 @@ mod tests {
 		api.base = format!("http://{}", listener.local_addr().unwrap());
 		let server = tokio::spawn(async move {
 			for attempt in 0..2 {
-				let (mut socket, _) = listener.accept().await.unwrap();
-				let mut bytes = Vec::new();
-				let mut length = None;
-				while !bytes.windows(4).any(|b| b == b"\r\n\r\n")
-					|| bytes.len() < length.unwrap_or(0)
-				{
-					let mut chunk = [0; 1024];
-					let count = socket.read(&mut chunk).await.unwrap();
-					assert!(count > 0 && bytes.len() + count <= 8192);
-					bytes.extend_from_slice(&chunk[..count]);
-					if let Some(end) = bytes.windows(4).position(|b| b == b"\r\n\r\n") {
-						length = std::str::from_utf8(&bytes[..end])
-							.unwrap()
-							.lines()
-							.find_map(|h| {
-								h.to_ascii_lowercase()
-									.strip_prefix("content-length: ")
-									.map(|n| end + 4 + n.parse::<usize>().unwrap())
-							});
-					}
-				}
-				let end = bytes.windows(4).position(|b| b == b"\r\n\r\n").unwrap();
-				let headers = std::str::from_utf8(&bytes[..end]).unwrap();
-				assert!(headers.starts_with("PUT /users/@me/relationships/2 HTTP/1.1\r\n"));
-				let body: serde_json::Value = serde_json::from_slice(&bytes[end + 4..]).unwrap();
+				let (mut socket, req) = crate::test_http::accept(&listener).await;
+				assert!(
+					req.headers
+						.starts_with("PUT /users/@me/relationships/2 HTTP/1.1\r\n")
+				);
+				let body = req.json();
 				let (status, response) = if attempt == 0 {
 					// No captcha fields: the service wants the stranger confirmation.
 					assert_eq!(body, json!({}));
@@ -909,16 +781,7 @@ mod tests {
 					assert_eq!(body, json!({"confirm_stranger_request": true}));
 					("204 No Content", "")
 				};
-				socket
-					.write_all(
-						format!(
-							"HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
-							response.len()
-						)
-						.as_bytes(),
-					)
-					.await
-					.unwrap();
+				crate::test_http::reply(&mut socket, status, "", response).await;
 			}
 		});
 		let event = api

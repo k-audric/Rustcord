@@ -160,7 +160,6 @@ impl Updater {
 		let supported = (cfg!(windows) && !install::nix_session()) || install::appimage_session();
 		view.supported = supported;
 		view.flatpak = install::flatpak_session();
-		view.linux_update_cmd = install::linux_package_manager_update_command().map(str::to_owned);
 		if !enabled {
 			if let Some(job) = &self.job {
 				job.cancel.store(true, Ordering::Relaxed);
@@ -221,13 +220,6 @@ impl Updater {
 										} else if install::nix_session() {
 											format!(
 												"Rustcord {} is available. Update it through Nix.",
-												p.version,
-											)
-										} else if let Some(cmd) =
-											install::linux_package_manager_update_command()
-										{
-											format!(
-												"Rustcord {} is available. Run `{cmd}` to update.",
 												p.version,
 											)
 										} else if cfg!(target_os = "linux") && !supported {
@@ -309,7 +301,7 @@ impl Updater {
 				self.status = "Preparing to restart…".into();
 			} else if supported
 				&& (download || (view.auto_update && self.auto_download))
-				&& self.package.as_some_with_archive()
+				&& self.package.as_ref().is_some_and(|p| p.archive.is_some())
 				&& self.staged.is_none()
 			{
 				let package = self.package.as_ref().expect("checked package").clone();
@@ -433,16 +425,6 @@ impl Updater {
 		}
 		self.armed = false;
 		Ok(())
-	}
-}
-
-trait PackageExt {
-	fn as_some_with_archive(&self) -> bool;
-}
-
-impl PackageExt for Option<Package> {
-	fn as_some_with_archive(&self) -> bool {
-		self.as_ref().is_some_and(|p| p.archive.is_some())
 	}
 }
 

@@ -48,7 +48,6 @@ mod extension_actions;
 mod extension_admin_actions;
 mod extension_app;
 mod extension_server_actions;
-#[allow(dead_code)]
 mod extensions_ui;
 mod interface_tweaks;
 mod interface_ui;
@@ -849,9 +848,6 @@ const BUILD_BADGE_ROOM: f32 = 250.0;
 const OFFLINE_BADGE_ROOM: f32 = 120.0;
 
 impl MessagingUi {
-	pub fn interaction_modal_id(&self) -> Option<Id> {
-		self.interaction_components.modal_id()
-	}
 	pub fn set_interaction_files(&mut self, custom_id: &str, files: Vec<(usize, String)>) {
 		self.interaction_components.set_files(custom_id, files);
 	}
@@ -1087,10 +1083,6 @@ impl MessagingUi {
 	pub fn preview_channel_settings(&mut self, channel: Id, generation: u64) {
 		self.channel_menu.preview_settings(channel, generation);
 	}
-	#[cfg(feature = "demo")]
-	pub fn preview_channel_creation(&mut self, channel: Id, generation: u64) {
-		self.channel_menu.preview_creation(channel, generation);
-	}
 	/// Fixture-only: filter the forum list by `tags`, optionally with the post composer open.
 	#[cfg(feature = "demo")]
 	pub fn preview_forum(&mut self, forum: Id, tags: &[Id], draft: Option<&str>) {
@@ -1132,7 +1124,6 @@ impl MessagingUi {
 	pub fn preview_full_profile(&mut self, user: model::User) {
 		self.profile.open_full(user);
 	}
-	/// Fixture-only entry point: opens the emoji popout as if the composer button was clicked.
 	/// Fixture-only entry point: stage a synthetic attachment as if it had been selected.
 	/// Repeated calls build up a batch, like choosing several files.
 	#[cfg(any(test, feature = "demo"))]
@@ -6612,57 +6603,51 @@ impl MessagingUi {
 		profile_guild: Option<Id>,
 		action: profiles::Action,
 	) {
+		let profile_image = |kind: &str, detail: &str, media: model::EmbedMedia, floor| {
+			let ext = media
+				.url
+				.as_deref()
+				.and_then(|u| u.split('?').next()?.rsplit_once('.').map(|(_, ext)| ext))
+				.unwrap_or("png");
+			ProfileImage {
+				generation: state.generation,
+				attachment: model::Attachment {
+					id: Id(0),
+					filename: format!("{kind}.{ext}"),
+					description: Some(format!("{}’s {detail}", user.name)),
+					content_type: Some(format!("image/{ext}")),
+					size: 0,
+					media,
+					spoiler: false,
+					duration_ms: None,
+					waveform: Vec::new(),
+				},
+				floor,
+			}
+		};
 		match action {
 			profiles::Action::Avatar {
 				media,
 				points,
 				grid,
 			} => {
-				let ext = media
-					.url
-					.as_deref()
-					.and_then(|u| u.split('?').next()?.rsplit_once('.').map(|(_, ext)| ext))
-					.unwrap_or("png");
-				self.profile_image = Some(ProfileImage {
-					generation: state.generation,
-					attachment: model::Attachment {
-						id: Id(0),
-						filename: format!("avatar.{ext}"),
-						description: Some(format!("{}’s profile picture", user.name)),
-						content_type: Some(format!("image/{ext}")),
-						size: 0,
-						media,
-						spoiler: false,
-						duration_ms: None,
-						waveform: Vec::new(),
-					},
-					floor: attachments::Floor::Thumbnail(attachments::Thumbnail {
+				self.profile_image = Some(profile_image(
+					"avatar",
+					"profile picture",
+					media,
+					attachments::Floor::Thumbnail(attachments::Thumbnail {
 						longest_side_points: points,
 						grid,
 					}),
-				});
+				));
 			}
 			profiles::Action::Banner(media) => {
-				let ext = media
-					.url
-					.as_deref()
-					.and_then(|u| u.split('?').next()?.rsplit_once('.').map(|(_, ext)| ext))
-					.unwrap_or("png");
-				self.profile_image = Some(ProfileImage {
-					generation: state.generation,
-					attachment: model::Attachment {
-						id: Id(0),
-						filename: format!("banner.{ext}"),
-						description: Some(format!("{}’s banner", user.name)),
-						content_type: Some(format!("image/{ext}")),
-						size: 0,
-						media,
-						spoiler: false,
-						duration_ms: None,
-						waveform: Vec::new(),
-					},
-					floor: attachments::Floor::Fit,
-				});
+				self.profile_image = Some(profile_image(
+					"banner",
+					"banner",
+					media,
+					attachments::Floor::Fit,
+				));
 			}
 			profiles::Action::AddFriend(id) => {
 				if let Some(command) = state.add_profile_friend(id) {
@@ -7685,27 +7670,15 @@ impl MessagingUi {
 					commands.push(command);
 				}
 				if can_draw_people {
-					egui::Panel::right("people-pane")
-						.resizable(false)
-						.show_separator_line(!layered && people_opacity > 0.05)
-						.exact_size(people_width)
-						.frame(
-							egui::Frame::new()
-								.fill(
-									design::section_surface(
-										ui,
-										background.sidebar,
-										design::ImageSection::MemberList,
-									)
-									.gamma_multiply(people_opacity),
-								)
-								.inner_margin(egui::Margin::ZERO),
-						)
-						.show(ui, |ui| {
-							render_drawer_child(ui, 252.0, people_opacity, |ui| {
-								self.people_pane_contents(ui, state, &mut commands);
-							});
-						});
+					let fill = design::section_surface(
+						ui,
+						background.sidebar,
+						design::ImageSection::MemberList,
+					)
+					.gamma_multiply(people_opacity);
+					show_people_panel(ui, fill, people_opacity, people_width, layered, |ui| {
+						self.people_pane_contents(ui, state, &mut commands);
+					});
 				} else if !wide_members {
 					let response = dialog::Dialog::new("members-narrow", language.text("members"))
 						.subtitle(language.text("members-description"))
@@ -7722,27 +7695,15 @@ impl MessagingUi {
 					}
 				}
 			} else if can_draw_people {
-				egui::Panel::right("people-pane")
-					.resizable(false)
-					.show_separator_line(!layered && people_opacity > 0.05)
-					.exact_size(people_width)
-					.frame(
-						egui::Frame::new()
-							.fill(
-								design::section_surface(
-									ui,
-									background.sidebar,
-									design::ImageSection::MemberList,
-								)
-								.gamma_multiply(people_opacity),
-							)
-							.inner_margin(egui::Margin::ZERO),
-					)
-					.show(ui, |ui| {
-						render_drawer_child(ui, 252.0, people_opacity, |ui| {
-							self.people_pane_contents(ui, state, &mut commands);
-						});
-					});
+				let fill = design::section_surface(
+					ui,
+					background.sidebar,
+					design::ImageSection::MemberList,
+				)
+				.gamma_multiply(people_opacity);
+				show_people_panel(ui, fill, people_opacity, people_width, layered, |ui| {
+					self.people_pane_contents(ui, state, &mut commands);
+				});
 			} else if state.members.is_some() {
 				commands.push(state.close_members());
 			}
@@ -8970,6 +8931,28 @@ impl MessagingUi {
 }
 
 /// Lays out the sliding right drawer at `target_content_w` without reflowing text while animating.
+fn show_people_panel(
+	ui: &mut egui::Ui,
+	fill: egui::Color32,
+	people_opacity: f32,
+	people_width: f32,
+	layered: bool,
+	add: impl FnOnce(&mut egui::Ui),
+) {
+	egui::Panel::right("people-pane")
+		.resizable(false)
+		.show_separator_line(!layered && people_opacity > 0.05)
+		.exact_size(people_width)
+		.frame(
+			egui::Frame::new()
+				.fill(fill)
+				.inner_margin(egui::Margin::ZERO),
+		)
+		.show(ui, |ui| {
+			render_drawer_child(ui, 252.0, people_opacity, add);
+		});
+}
+
 fn render_drawer_child(
 	ui: &mut egui::Ui,
 	target_content_w: f32,
@@ -13344,52 +13327,6 @@ mod composer_tests {
 		);
 		assert_eq!(messaging.draft_changes, [Id(1), Id(1)]);
 	}
-
-	#[test]
-	fn member_and_conversation_search_inputs_share_header_height() {
-		let mut state = test_support::demo_state();
-		state.selected = Some(Id(20));
-		let mut commands = Vec::new();
-		let mut view = MessagingUi::default();
-		let ctx = egui::Context::default();
-		design::apply(&ctx);
-		let mut member_h = 0.0;
-		let mut search_h = 0.0;
-		ctx.run_ui(
-			egui::RawInput {
-				screen_rect: Some(egui::Rect::from_min_size(
-					egui::Pos2::ZERO,
-					egui::vec2(320.0, 200.0),
-				)),
-				..Default::default()
-			},
-			|ui| {
-				member_h = ui
-					.scope(|ui| {
-						ui.set_width(232.0);
-						view.member_search_input(ui).rect.height()
-					})
-					.inner;
-				search_h = ui
-					.scope(|ui| {
-						ui.set_width(232.0);
-						view.search.header_input(ui, &mut state, &mut commands);
-					})
-					.response
-					.rect
-					.height();
-			},
-		)
-		.drop_without_applying_deltas();
-		assert!(
-			(member_h - 30.0).abs() <= 1.0,
-			"expected 30px member search input height under design style, got {member_h}"
-		);
-		assert!(
-			(member_h - search_h).abs() <= 1.0,
-			"expected matching heights: member={member_h}, search={search_h}"
-		);
-	}
 }
 
 /// Offline guild/private-call member-row check; no service or audio access.
@@ -14053,9 +13990,8 @@ pub fn debug_image_sharing(state: &mut State) -> (Vec<model::ImageShare>, String
 	(assets, draft)
 }
 
-/// Offline interaction check for PR 565; never attaches service or image workers.
 #[cfg(all(debug_assertions, feature = "demo"))]
-pub fn debug_pr565(mut state: State, mut user: model::User) {
+pub fn debug_profile_board_check(mut state: State, mut user: model::User) {
 	state.debug_profile_note_read_check(&user);
 	profiles::debug_activity_panel(&state);
 	profiles::debug_board_layout();

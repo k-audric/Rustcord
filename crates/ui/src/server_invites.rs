@@ -908,7 +908,7 @@ mod tests {
 		let copied = frame(&ctx, &mut view, &mut state, &mut commands, click(point), "").1;
 		assert_eq!(copied.as_deref(), Some("https://discord.gg/synthetic"));
 		assert!(commands.is_empty());
-		assert!(state.can_revoke_guild_invite(guild, "synthetic"));
+		assert!(state.can_revoke_channel_invite(guild, None, "synthetic"));
 		view.revoke = Some("synthetic".into());
 		// egui first measures a new modal before painting its centered controls.
 		frame(&ctx, &mut view, &mut state, &mut commands, vec![], "");

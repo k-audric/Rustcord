@@ -888,53 +888,20 @@ const FULL_BANNER: f32 = 148.0;
 const FULL_PAD: f32 = 20.0;
 const FULL_ACTION: f32 = 34.0;
 
-fn modal_close_button(ui: &mut egui::Ui, rect: Rect, theme: &Theme) -> egui::Response {
-	ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-		let label = "Close";
-		let (rect, response) = ui.allocate_exact_size(rect.size(), egui::Sense::click());
-		let hot = response.hovered() || response.has_focus();
-		let hover_t = ui.ctx().animate_bool_with_time(
-			response.id.with("modal-close-hot"),
-			hot,
-			if hot { 0.0 } else { ui.style().animation_time },
-		);
-		let fill = if response.is_pointer_button_down_on() {
-			theme.chip_hover
-		} else {
-			theme.chip.lerp_to_gamma(theme.chip_hover, hover_t)
-		};
-		ui.painter().rect_filled(rect, 8, fill);
-		ui.painter().rect_stroke(
-			rect,
-			8,
-			Stroke::new(1.0, theme.divider),
-			egui::StrokeKind::Inside,
-		);
-		if response.has_focus() {
-			design::paint_focus_ring(ui, rect, 8);
-		}
-		icons::paint(
-			ui.painter(),
-			Icon::Close,
-			rect.shrink(8.0),
-			if hot { theme.text } else { theme.muted },
-		);
-		response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-		response
-			.on_hover_cursor(egui::CursorIcon::PointingHand)
-			.on_hover_text(label)
-	})
-	.inner
-}
-
-/// Square secondary action beside the full profile's primary button.
-fn square_action(ui: &mut egui::Ui, theme: &Theme, icon: Icon, label: &str) -> egui::Response {
-	let label = crate::i18n::translate_if_key(label);
-	let (rect, response) = ui.allocate_exact_size(Vec2::splat(FULL_ACTION), egui::Sense::click());
+fn icon_chip(
+	ui: &mut egui::Ui,
+	theme: &Theme,
+	size: Vec2,
+	hot_salt: &'static str,
+	icon: Icon,
+	tint_hover: bool,
+	label: &str,
+) -> egui::Response {
+	let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
 	let enabled = ui.is_enabled();
 	let hot = enabled && (response.hovered() || response.has_focus());
 	let hover_t = ui.ctx().animate_bool_with_time(
-		response.id.with("sq-hot"),
+		response.id.with(hot_salt),
 		hot,
 		if hot { 0.0 } else { ui.style().animation_time },
 	);
@@ -953,23 +920,50 @@ fn square_action(ui: &mut egui::Ui, theme: &Theme, icon: Icon, label: &str) -> e
 	if response.has_focus() {
 		design::paint_focus_ring(ui, rect, 8);
 	}
-	icons::paint(
-		ui.painter(),
-		icon,
-		rect.shrink(8.0),
-		if enabled {
-			theme.text
-		} else {
-			theme.muted.gamma_multiply(0.6)
-		},
-	);
-	response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
+	let icon_color = if !enabled {
+		theme.muted.gamma_multiply(0.6)
+	} else if tint_hover && !hot {
+		theme.muted
+	} else {
+		theme.text
+	};
+	icons::paint(ui.painter(), icon, rect.shrink(8.0), icon_color);
+	response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
 	let response = if enabled {
 		response.on_hover_cursor(egui::CursorIcon::PointingHand)
 	} else {
 		response
 	};
 	response.on_hover_text(label)
+}
+
+fn modal_close_button(ui: &mut egui::Ui, rect: Rect, theme: &Theme) -> egui::Response {
+	ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+		icon_chip(
+			ui,
+			theme,
+			rect.size(),
+			"modal-close-hot",
+			Icon::Close,
+			true,
+			"Close",
+		)
+	})
+	.inner
+}
+
+/// Square secondary action beside the full profile's primary button.
+fn square_action(ui: &mut egui::Ui, theme: &Theme, icon: Icon, label: &str) -> egui::Response {
+	let label = crate::i18n::translate_if_key(label);
+	icon_chip(
+		ui,
+		theme,
+		Vec2::splat(FULL_ACTION),
+		"sq-hot",
+		icon,
+		false,
+		&label,
+	)
 }
 pub(crate) const IDENTITY_CHIP_HEIGHT: f32 = 22.0;
 

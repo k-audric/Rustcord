@@ -367,7 +367,6 @@ fn device_file(path: &str) -> Result<File, &'static str> {
 pub(super) fn devices() -> Result<DeviceList, &'static str> {
 	let mut devices = Vec::new();
 	let mut denied = false;
-	// ponytail: probe the existing 64-node range; widen it if larger device fleets need it.
 	for index in 0..64 {
 		let path = format!("/dev/video{index}");
 		let capability = match device_file(&path).and_then(|file| capabilities(&file)) {

@@ -1,4 +1,4 @@
-use crate::{DiscordApi, Failure};
+use crate::{DiscordApi, Failure, write_failure};
 use client_core::server_actions::Action;
 use wreq::Method;
 
@@ -265,25 +265,13 @@ impl DiscordApi {
 		}
 	}
 }
-fn write_failure(failure: Failure) -> Failure {
-	// A response exceeding admission bounds can still belong to a completed write.
-	if failure == Failure::Capacity {
-		Failure::Ambiguous
-	} else {
-		failure
-	}
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use client_core::{Command, Event, auth::SessionSecret};
 	use model::Id;
 	use std::sync::Arc;
-	use tokio::{
-		io::{AsyncReadExt, AsyncWriteExt},
-		net::TcpListener,
-	};
+	use tokio::net::TcpListener;
 	#[tokio::test]
 	async fn friend_invites_scope_dm_and_confirm_message_without_retry() {
 		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -300,58 +288,24 @@ mod tests {
 		] {
 			let server = async {
 				for step in 0..if recipient == "8" { 2 } else { 1 } {
-					let (mut socket, _) = listener.accept().await.unwrap();
-					let mut bytes = Vec::new();
-					loop {
-						let mut chunk = [0; 1024];
-						let n = socket.read(&mut chunk).await.unwrap();
-						assert!(n > 0);
-						bytes.extend_from_slice(&chunk[..n]);
-						assert!(bytes.len() <= 4096);
-						if let Some(end) = bytes.windows(4).position(|b| b == b"\r\n\r\n") {
-							let headers = std::str::from_utf8(&bytes[..end]).unwrap();
-							let length: usize = headers
-								.lines()
-								.find_map(|h| {
-									h.to_ascii_lowercase()
-										.strip_prefix("content-length: ")
-										.map(str::to_owned)
-								})
-								.unwrap()
-								.parse()
-								.unwrap();
-							if bytes.len() < end + 4 + length {
-								continue;
-							}
-							let body: serde_json::Value =
-								serde_json::from_slice(&bytes[end + 4..]).unwrap();
-							if step == 0 {
-								assert!(headers.starts_with("POST /users/@me/channels HTTP/1.1"));
-								assert_eq!(body, serde_json::json!({"recipient_id":"8"}));
-							} else {
-								assert!(headers.starts_with("POST /channels/10/messages HTTP/1.1"));
-								assert_eq!(body["content"], "https://discord.gg/safe_link");
-								assert_eq!(body["nonce"], "invite-nonce");
-								assert_eq!(
-									body["allowed_mentions"]["parse"],
-									serde_json::json!([])
-								);
-							}
-							break;
-						}
+					let (mut socket, req) = crate::test_http::accept(&listener).await;
+					let body = req.json();
+					if step == 0 {
+						assert!(req.headers.starts_with("POST /users/@me/channels HTTP/1.1"));
+						assert_eq!(body, serde_json::json!({"recipient_id":"8"}));
+					} else {
+						assert!(
+							req.headers
+								.starts_with("POST /channels/10/messages HTTP/1.1")
+						);
+						assert_eq!(body["content"], "https://discord.gg/safe_link");
+						assert_eq!(body["nonce"], "invite-nonce");
+						assert_eq!(body["allowed_mentions"]["parse"], serde_json::json!([]));
 					}
 					let body=if step==0 {serde_json::json!({"id":"10","type":1,"recipients":[{"id":recipient,"username":"Friend"}]})} else {serde_json::json!({"id":"100","channel_id":"10","author":{"id":"1","username":"Owner"},"content":"https://discord.gg/safe_link","nonce":nonce,"type":0})}.to_string();
 					let status = if step == 0 { 200 } else { status };
-					socket
-						.write_all(
-							format!(
-								"HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-								body.len()
-							)
-							.as_bytes(),
-						)
-						.await
-						.unwrap();
+					let status = format!("{status} Test");
+					crate::test_http::reply(&mut socket, &status, "", &body).await;
 				}
 			};
 			let (result, ()) = tokio::join!(
@@ -430,45 +384,16 @@ mod tests {
 			),
 		] {
 			let server = async {
-				let (mut socket, _) = listener.accept().await.unwrap();
-				let mut bytes = Vec::new();
-				loop {
-					let mut chunk = [0; 1024];
-					let n = socket.read(&mut chunk).await.unwrap();
-					assert!(n > 0);
-					bytes.extend_from_slice(&chunk[..n]);
-					let Some(end) = bytes.windows(4).position(|b| b == b"\r\n\r\n") else {
-						continue;
-					};
-					let headers = std::str::from_utf8(&bytes[..end]).unwrap();
-					let length: usize = headers
-						.lines()
-						.find_map(|h| {
-							h.to_ascii_lowercase()
-								.strip_prefix("content-length: ")
-								.map(str::to_owned)
-						})
-						.map_or(0, |n| n.parse().unwrap());
-					if bytes.len() < end + 4 + length {
-						continue;
-					}
-					assert!(headers.starts_with("PATCH /users/@me/guilds/2/settings HTTP/1.1"));
-					assert_eq!(
-						serde_json::from_slice::<serde_json::Value>(&bytes[end + 4..]).unwrap(),
-						serde_json::json!({"flags":18432,"channel_overrides":{"3":{"flags":4096},"4":{"flags":0}}})
-					);
-					break;
-				}
-				socket
-					.write_all(
-						format!(
-							"HTTP/1.1 200 Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-							body.len()
-						)
-						.as_bytes(),
-					)
-					.await
-					.unwrap();
+				let (mut socket, req) = crate::test_http::accept(&listener).await;
+				assert!(
+					req.headers
+						.starts_with("PATCH /users/@me/guilds/2/settings HTTP/1.1")
+				);
+				assert_eq!(
+					req.json(),
+					serde_json::json!({"flags":18432,"channel_overrides":{"3":{"flags":4096},"4":{"flags":0}}})
+				);
+				crate::test_http::reply(&mut socket, "200 Test", "", body).await;
 			};
 			let (result, ()) = tokio::join!(api.channel_list_write(&write, &latest), server);
 			assert_eq!(
@@ -650,110 +575,76 @@ mod tests {
 			),
 		] {
 			let server = async {
-				let (mut socket, _) = listener.accept().await.unwrap();
-				let mut bytes = Vec::new();
+				let (mut socket, req) = crate::test_http::accept(&listener).await;
 				let mut dynamic_body: Option<String> = None;
-				loop {
-					let mut chunk = [0; 1024];
-					let n = socket.read(&mut chunk).await.unwrap();
-					assert!(n > 0);
-					bytes.extend_from_slice(&chunk[..n]);
-					assert!(bytes.len() <= 4096);
-					if let Some(end) = bytes.windows(4).position(|b| b == b"\r\n\r\n") {
-						let headers = std::str::from_utf8(&bytes[..end]).unwrap();
-						let length: usize = headers
-							.lines()
-							.find_map(|h| {
-								h.to_ascii_lowercase()
-									.strip_prefix("content-length: ")
-									.map(str::to_owned)
-							})
-							.map_or(0, |n| n.parse().unwrap());
-						if bytes.len() < end + 4 + length {
-							continue;
-						}
-						assert!(headers.contains("SYNTHETIC_SERVER_TOKEN"));
-						match action {
-							Action::Notifications { options, .. } => {
-								assert!(
-									headers
-										.starts_with("PATCH /users/@me/guilds/2/settings HTTP/1.1")
+				assert!(req.headers.contains("SYNTHETIC_SERVER_TOKEN"));
+				match action {
+					Action::Notifications { options, .. } => {
+						assert!(
+							req.headers
+								.starts_with("PATCH /users/@me/guilds/2/settings HTTP/1.1")
+						);
+						let parsed = req.json();
+						if options.mute_for.is_some() {
+							assert_eq!(parsed["muted"], serde_json::json!(true));
+							assert_eq!(
+								parsed["mute_config"]["selected_time_window"],
+								serde_json::json!(3600)
+							);
+							let end_time = parsed["mute_config"]["end_time"]
+								.as_str()
+								.expect("timed mute end_time");
+							if body == "__ECHO_MUTE__" {
+								dynamic_body = Some(
+									serde_json::json!({
+										"guild_id": "2",
+										"muted": true,
+										"mute_config": { "end_time": end_time }
+									})
+									.to_string(),
 								);
-								let parsed =
-									serde_json::from_slice::<serde_json::Value>(&bytes[end + 4..])
-										.unwrap();
-								if options.mute_for.is_some() {
-									assert_eq!(parsed["muted"], serde_json::json!(true));
-									assert_eq!(
-										parsed["mute_config"]["selected_time_window"],
-										serde_json::json!(3600)
-									);
-									let end_time = parsed["mute_config"]["end_time"]
-										.as_str()
-										.expect("timed mute end_time");
-									if body == "__ECHO_MUTE__" {
-										dynamic_body = Some(
-											serde_json::json!({
-												"guild_id": "2",
-												"muted": true,
-												"mute_config": { "end_time": end_time }
-											})
-											.to_string(),
-										);
-									}
-								} else if options.hide_muted_channels.is_some() {
-									assert_eq!(
-										parsed,
-										serde_json::json!({
-											"hide_muted_channels": true,
-											"notify_highlights": 1,
-											"mute_scheduled_events": true,
-											"mobile_push": false,
-										})
-									);
+							}
+						} else if options.hide_muted_channels.is_some() {
+							assert_eq!(
+								parsed,
+								serde_json::json!({
+									"hide_muted_channels": true,
+									"notify_highlights": 1,
+									"mute_scheduled_events": true,
+									"mobile_push": false,
+								})
+							);
+						} else {
+							assert_eq!(
+								parsed,
+								if options.muted.is_some() {
+									serde_json::json!({"message_notifications":3,"muted":false,"mute_config":{"end_time":null,"selected_time_window":-1}})
 								} else {
-									assert_eq!(
-										parsed,
-										if options.muted.is_some() {
-											serde_json::json!({"message_notifications":3,"muted":false,"mute_config":{"end_time":null,"selected_time_window":-1}})
-										} else {
-											serde_json::json!({"message_notifications":1,"suppress_roles":true})
-										}
-									);
+									serde_json::json!({"message_notifications":1,"suppress_roles":true})
 								}
-							}
-							Action::CreateInvite { .. } => {
-								assert!(headers.starts_with("POST /channels/3/invites HTTP/1.1"));
-								assert_eq!(
-									serde_json::from_slice::<serde_json::Value>(&bytes[end + 4..])
-										.unwrap(),
-									serde_json::json!({"max_age":3600,"max_uses":10,"temporary":true,"unique":true})
-								);
-							}
-							Action::Leave(_) | Action::Delete(_) => {
-								let path = if matches!(action, Action::Delete(_)) {
-									"DELETE /guilds/2 HTTP/1.1"
-								} else {
-									"DELETE /users/@me/guilds/2 HTTP/1.1"
-								};
-								assert!(headers.starts_with(path));
-								assert_eq!(length, 0);
-							}
+							);
 						}
-						break;
+					}
+					Action::CreateInvite { .. } => {
+						assert!(req.headers.starts_with("POST /channels/3/invites HTTP/1.1"));
+						assert_eq!(
+							req.json(),
+							serde_json::json!({"max_age":3600,"max_uses":10,"temporary":true,"unique":true})
+						);
+					}
+					Action::Leave(_) | Action::Delete(_) => {
+						let path = if matches!(action, Action::Delete(_)) {
+							"DELETE /guilds/2 HTTP/1.1"
+						} else {
+							"DELETE /users/@me/guilds/2 HTTP/1.1"
+						};
+						assert!(req.headers.starts_with(path));
+						assert!(req.body.is_empty());
 					}
 				}
 				let response_body = dynamic_body.as_deref().unwrap_or(body);
-				socket
-					.write_all(
-						format!(
-							"HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
-							response_body.len()
-						)
-						.as_bytes(),
-					)
-					.await
-					.unwrap();
+				let status = format!("{status} Test");
+				crate::test_http::reply(&mut socket, &status, "", response_body).await;
 			};
 			let (event, ()) = tokio::join!(
 				api.execute(Command::ServerAction { action, request: 1 }),

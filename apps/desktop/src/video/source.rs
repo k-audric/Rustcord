@@ -299,7 +299,6 @@ mod tests {
 				let count = end - start + 1;
 				assert!(count <= 256 * 1024 && end < expected);
 				observed.fetch_add(1, Ordering::Release);
-				std::thread::sleep(Duration::from_millis(10));
 				write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{expected}\r\nContent-Length: {count}\r\nConnection: close\r\n\r\n").unwrap();
 				socket
 					.write_all(&vec![(start / (4 * 1024 * 1024)) as u8; count])
@@ -319,7 +318,6 @@ mod tests {
 		)
 		.unwrap();
 		assert_eq!(requests.load(Ordering::Acquire), 0);
-		let started = std::time::Instant::now();
 		for sample in 0..32 {
 			for track in 0..2 {
 				input
@@ -332,14 +330,10 @@ mod tests {
 				assert!(bytes.iter().all(|byte| *byte == track as u8));
 			}
 		}
-		let elapsed = started.elapsed();
 		let count = requests.load(Ordering::Acquire);
 		stopped.store(true, Ordering::Release);
 		std::net::TcpStream::connect(address).unwrap();
 		server.join().unwrap();
-		eprintln!(
-			"alternating tracks: {count} requests, {elapsed:?}, 64 reads, 10 ms response delay"
-		);
 		assert_eq!(count, 2);
 	}
 
@@ -366,7 +360,7 @@ mod tests {
 				header.push(byte[0]);
 			}
 			write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{CHUNK}\r\nContent-Length: {CHUNK}\r\n\r\n", CHUNK - 1).unwrap();
-			std::thread::sleep(Duration::from_millis(40));
+			socket.flush().unwrap();
 			stop.store(true, Ordering::Release);
 			// Keep the response open until cancellation drops the connection.
 			match socket.read(&mut [0]) {

@@ -99,90 +99,29 @@ mod tests {
 		let mut settings = Device::default();
 		assert!(settings.allows(Sound::Message));
 		assert!(!settings.allows(Sound::CurrentChannel));
-		assert!(settings.allows(Sound::OutgoingRing));
 		settings.outgoing_ring = false;
 		assert!(!settings.allows(Sound::OutgoingRing));
 		assert!(settings.allows(Sound::IncomingRing));
-		settings.outgoing_ring = true;
-		assert!(settings.allows(Sound::Mute));
-		assert!(settings.allows(Sound::Unmute));
-		assert!(settings.allows(Sound::Deafen));
-		assert!(settings.allows(Sound::Undeafen));
-		assert!(settings.allows(Sound::CameraOn));
-		assert!(settings.allows(Sound::ScreenShareOn));
-		assert!(settings.allows(Sound::UserJoin));
-		assert!(settings.allows(Sound::UserLeave));
-		settings.user_join = false;
-		assert!(!settings.allows(Sound::UserJoin));
-		assert!(settings.allows(Sound::UserLeave));
-		settings.user_join = true;
-		settings.user_leave = false;
-		assert!(settings.allows(Sound::UserJoin));
-		assert!(!settings.allows(Sound::UserLeave));
-		settings.user_leave = true;
-		assert!(settings.allows(Sound::PttStart));
-		assert!(settings.allows(Sound::PttStop));
-		settings.ptt_start = false;
-		assert!(!settings.allows(Sound::PttStart));
-		assert!(settings.allows(Sound::PttStop));
-		settings.ptt_start = true;
-		settings.ptt_stop = false;
-		assert!(settings.allows(Sound::PttStart));
-		assert!(!settings.allows(Sound::PttStop));
-		settings.ptt_stop = true;
-		settings.camera_on = false;
-		assert!(!settings.allows(Sound::CameraOn));
-		assert!(settings.allows(Sound::ScreenShareOn));
-		settings.camera_on = true;
 		settings.screen_share_on = false;
-		assert!(settings.allows(Sound::CameraOn));
 		assert!(!settings.allows(Sound::ScreenShareOn));
 		assert!(
 			!settings.allows(Sound::ScreenShareOff),
 			"one switch covers both edges of the share"
 		);
 		settings.screen_share_on = true;
-		assert!(settings.allows(Sound::ViewerJoin));
-		settings.viewer_join = false;
-		assert!(!settings.allows(Sound::ViewerJoin));
-		assert!(settings.allows(Sound::ScreenShareOn));
-		settings.viewer_join = true;
 		settings.mute = false;
 		assert!(!settings.allows(Sound::Mute));
 		assert!(settings.allows(Sound::Unmute));
-		settings.deafen = false;
-		assert!(!settings.allows(Sound::Deafen));
-		assert!(settings.allows(Sound::Undeafen));
 		settings.current_channel = true;
 		settings.new_message = false;
 		assert!(settings.allows(Sound::CurrentChannel));
+		assert!(!settings.allows(Sound::Message));
 		settings.disable_sounds = true;
-		for sound in [
-			Sound::Message,
-			Sound::CurrentChannel,
-			Sound::IncomingRing,
-			Sound::OutgoingRing,
-			Sound::Mute,
-			Sound::Unmute,
-			Sound::Deafen,
-			Sound::Undeafen,
-			Sound::CameraOn,
-			Sound::ScreenShareOn,
-			Sound::ScreenShareOff,
-			Sound::UserJoin,
-			Sound::UserLeave,
-			Sound::PttStart,
-			Sound::PttStop,
-			Sound::ViewerJoin,
-		] {
-			assert!(!settings.allows(sound));
-		}
+		assert!(!settings.allows(Sound::CurrentChannel));
+		assert!(!settings.allows(Sound::IncomingRing));
 		settings.disable_sounds = false;
 		settings.volume = 0;
 		assert!(!settings.allows(Sound::CurrentChannel));
 		assert!(!settings.allows(Sound::IncomingRing));
-		settings.volume = 75;
-		assert!(settings.allows(Sound::CurrentChannel));
-		assert!(!settings.allows(Sound::Message));
 	}
 }

@@ -82,21 +82,21 @@ use zeroize::Zeroizing;
 
 /// Run explicit offline checks before native startup, or launch the configured desktop client.
 fn main() -> eframe::Result {
-	let camera_gateway_check = std::env::args().any(|arg| arg == "--demo-check-camera-gateway");
-	let camera_gateway_capture = std::env::args().any(|arg| {
-		arg == "--demo-camera-gateway-evidence"
-			|| arg.starts_with("--demo-camera-gateway-evidence=")
-	});
-	if camera_gateway_check || camera_gateway_capture {
-		let args: Vec<String> = std::env::args().collect();
-		if !args.iter().any(|arg| arg == "--demo") {
-			eprintln!(
-				"Camera Gateway evidence requires --demo; no application startup was attempted."
-			);
-			std::process::exit(2);
-		}
-		#[cfg(all(debug_assertions, feature = "demo"))]
-		{
+	#[cfg(all(debug_assertions, feature = "demo"))]
+	{
+		let camera_gateway_check = std::env::args().any(|arg| arg == "--demo-check-camera-gateway");
+		let camera_gateway_capture = std::env::args().any(|arg| {
+			arg == "--demo-camera-gateway-evidence"
+				|| arg.starts_with("--demo-camera-gateway-evidence=")
+		});
+		if camera_gateway_check || camera_gateway_capture {
+			let args: Vec<String> = std::env::args().collect();
+			if !args.iter().any(|arg| arg == "--demo") {
+				eprintln!(
+					"Camera Gateway evidence requires --demo; no application startup was attempted."
+				);
+				std::process::exit(2);
+			}
 			if camera_gateway_check && camera_gateway_capture {
 				eprintln!("Choose either the offline check or native evidence capture.");
 				std::process::exit(2);
@@ -116,18 +116,13 @@ fn main() -> eframe::Result {
 				});
 			return camera_gateway_demo::capture(output);
 		}
-		#[cfg(not(all(debug_assertions, feature = "demo")))]
-		{
-			eprintln!("Camera Gateway evidence requires a debug build with --features demo.");
-			std::process::exit(2);
-		}
 	}
 	platform::memory::tune_allocator();
 	#[cfg(all(debug_assertions, feature = "demo"))]
 	if std::env::args().any(|arg| arg == "--demo")
-		&& std::env::args().any(|arg| arg == "--demo-check-pr565")
+		&& std::env::args().any(|arg| arg == "--demo-check-profile-board")
 	{
-		ui::debug_pr565(
+		ui::debug_profile_board_check(
 			test_support::demo_state(),
 			test_support::message(1, model::Id(20)).author,
 		);
@@ -376,12 +371,15 @@ fn main() -> eframe::Result {
 		message.author.id = user;
 		message.author_roles.clear();
 		state.members = None;
-		assert_eq!(state.message_author_color(&message), None);
+		assert_eq!(state.message_author_colors(&message), None);
 		state.apply(Envelope {
 			generation: state.generation,
 			event,
 		});
-		assert_eq!(state.message_author_color(&message), Some(0x00ff00));
+		assert_eq!(
+			state.message_author_colors(&message).map(|c| c.primary),
+			Some(0x00ff00)
+		);
 		assert!(state.request_author_members(&[user]).is_none());
 		assert_eq!(
 			state.member_search[0].request.as_ref().unwrap().query,
@@ -742,7 +740,6 @@ fn demo_check_updates() {
 /// One offline debug path through the shipped Wasm, reducer, and egui rows.
 #[cfg(feature = "demo")]
 fn demo_check_extensions() {
-	let _ = extensions::demo_check_examples().expect("starter packages activate with consent");
 	let mut state = test_support::demo_state();
 	state.set_preserve_deleted_messages(true);
 	let channel = state.selected.expect("demo conversation");
@@ -1108,9 +1105,9 @@ struct Desktop {
 	/// messages the timeline never loaded.
 	audio_in_timeline: bool,
 	video: video::Video,
-	/// Synthetic stream/camera textures the demo view borrows by id.
+	#[cfg(feature = "demo")]
 	_demo_textures: Vec<egui::TextureHandle>,
-	/// Offline fixture flags start (and optionally pause) the demo attachment without input.
+	#[cfg(feature = "demo")]
 	demo_video_autoplay: Option<bool>,
 	notifications: platform::notifications::Notifications,
 	notification_runtime: notification_runtime::Runtime,
@@ -1794,7 +1791,10 @@ impl Desktop {
 		{
 			ui::design::set_variant(ui::design::Variant::from_key(&variant).unwrap_or_default());
 		}
-		let initial_appearance = if demo && std::env::args().any(|arg| arg == "--demo-light") {
+		let initial_appearance = if cfg!(feature = "demo")
+			&& demo
+			&& std::env::args().any(|arg| arg == "--demo-light")
+		{
 			egui::ThemePreference::Light
 		} else if !demo
 			&& let Some(store) = &local_store
@@ -2080,8 +2080,7 @@ impl Desktop {
 				messaging.voice_latency.push(Duration::from_millis(millis));
 			}
 		}
-		// Fixture video textures the view borrows by id; the desktop keeps them alive.
-		#[cfg_attr(not(feature = "demo"), allow(unused_mut))]
+		#[cfg(feature = "demo")]
 		let mut demo_textures: Vec<egui::TextureHandle> = Vec::new();
 		if !demo {
 			messaging.custom_font.busy = cache.as_ref().is_some_and(|cache| {
@@ -2301,8 +2300,9 @@ impl Desktop {
 			},
 			version: env!("CARGO_PKG_VERSION"),
 		};
-		messaging.notification_test_available =
-			demo && std::env::args().any(|arg| arg == "--demo-system-notifications");
+		messaging.notification_test_available = cfg!(feature = "demo")
+			&& demo
+			&& std::env::args().any(|arg| arg == "--demo-system-notifications");
 		if messaging.notification_test_available {
 			state.status = "Offline fixture · explicit system notification test";
 		}
@@ -2562,12 +2562,14 @@ impl Desktop {
 			state.history_targeted = true;
 			state.status = "Offline fixture · unread strip and older-messages bar shown";
 		}
-		#[cfg_attr(not(feature = "demo"), allow(unused_mut))]
-		let mut sign_in_panels = false;
-		#[cfg_attr(not(feature = "demo"), allow(unused_mut))]
-		let mut sign_in_forget = None;
-		#[cfg_attr(not(feature = "demo"), allow(unused_mut))]
+		#[cfg(feature = "demo")]
+		let (mut sign_in_panels, mut sign_in_forget) = (false, None);
+		#[cfg(not(feature = "demo"))]
+		let (sign_in_panels, sign_in_forget) = (false, None);
+		#[cfg(feature = "demo")]
 		let mut native = native_login::NativeLogin::default();
+		#[cfg(not(feature = "demo"))]
+		let native = native_login::NativeLogin::default();
 		#[cfg(feature = "demo")]
 		if demo && std::env::args().any(|arg| arg == "--demo-join-server") {
 			if demo_loading {
@@ -2773,7 +2775,9 @@ impl Desktop {
 			soundboard: soundboard::SoundboardHost::default(),
 			audio_in_timeline: false,
 			video: video::Video::default(),
+			#[cfg(feature = "demo")]
 			_demo_textures: demo_textures,
+			#[cfg(feature = "demo")]
 			demo_video_autoplay: if std::env::args().any(|arg| arg == "--demo-video-paused") {
 				Some(true)
 			} else if std::env::args().any(|arg| arg == "--demo-video-playing") {
@@ -4003,30 +4007,26 @@ impl Desktop {
 			if available
 				&& let Some(source) = self.uploads.take_source(self.state.generation, channel)
 			{
-				let (progress, receive) =
-					tokio::sync::watch::channel(discord_api::upload::Status::Preparing);
-				let (cancel, _) = tokio::sync::watch::channel(false);
-				if self.uploads.begin_upload(receive, cancel.clone()).is_ok() {
-					self.uploads.sends(&nonce);
-					let request = uploads::UploadRequest {
-						command,
-						source,
-						progress,
-						cancel,
-					};
-					self.messaging.attachment = None;
-					if let Err(error) = self.connection.as_ref().unwrap().uploads.try_send(request)
-					{
-						let request = error.into_inner();
-						request
-							.progress
-							.send_replace(discord_api::upload::Status::Failed(
-								"Upload queue full; reselect the file",
-							));
-						self.state.command_rejected(request.command);
+				if let Some(command) =
+					self.dispatch_staged_upload(command, source, |uploads, receive, cancel| {
+						if uploads.begin_upload(receive, cancel).is_ok() {
+							uploads.sends(&nonce);
+							true
+						} else {
+							false
+						}
+					}) {
+					let failure =
+						"File not sent; check the connection and attachment, then send again";
+					if self.state.return_unsent(command, failure) {
+						self.messaging.draft_changes.push(channel);
 					}
+					self.messaging
+						.toasts
+						.push(ui::design::Level::Error, failure);
 					return;
 				}
+				return;
 			}
 			// Nothing left the client: keep the caption, reply and staged files for a retry.
 			let failure = "File not sent; check the connection and attachment, then send again";
@@ -4057,30 +4057,13 @@ impl Desktop {
 				&& self.connection.is_some();
 			if available
 				&& let Some(source) = self.uploads.take_source(self.state.generation, parent)
+				&& self
+					.dispatch_staged_upload(command, source, |uploads, receive, cancel| {
+						uploads.begin_upload(receive, cancel).is_ok()
+					})
+					.is_none()
 			{
-				let (progress, receive) =
-					tokio::sync::watch::channel(discord_api::upload::Status::Preparing);
-				let (cancel, _) = tokio::sync::watch::channel(false);
-				if self.uploads.begin_upload(receive, cancel.clone()).is_ok() {
-					let request = uploads::UploadRequest {
-						command,
-						source,
-						progress,
-						cancel,
-					};
-					self.messaging.attachment = None;
-					if let Err(error) = self.connection.as_ref().unwrap().uploads.try_send(request)
-					{
-						let request = error.into_inner();
-						request
-							.progress
-							.send_replace(discord_api::upload::Status::Failed(
-								"Upload queue full; reselect the file",
-							));
-						self.state.command_rejected(request.command);
-					}
-					return;
-				}
+				return;
 			}
 			self.state.apply_post(
 				parent,
@@ -5292,6 +5275,219 @@ impl Desktop {
 			platform::memory::release_freed_memory();
 		}
 	}
+	fn cancel_pickers(&mut self) {
+		self.role_icon_scope = None;
+		for picker in [
+			&self.role_icon,
+			&self.group_icon,
+			&self.create_server_icon,
+			&self.profile_avatar,
+			&self.profile_banner,
+			&self.server_profile_avatar,
+			&self.server_profile_banner,
+			&self.server_icon,
+		] {
+			picker.cancel();
+		}
+		self.emoji_upload.cancel();
+		self.sticker_upload.cancel();
+	}
+	fn poll_image_pickers(&mut self, ctx: &egui::Context) {
+		if let Some((scope, result)) = self.group_icon.poll(&self.state) {
+			self.messaging.accept_group_icon(ctx, scope, result);
+		}
+		if let Some((scope, result)) = self
+			.create_server_icon
+			.poll_scoped(self.state.generation, |_| true)
+		{
+			self.messaging.accept_create_server_icon(ctx, scope, result);
+		}
+		let own = self.state.user.as_ref().map(|u| u.id);
+		if let Some((scope, result)) = self
+			.profile_avatar
+			.poll_scoped(self.state.generation, |user| own == Some(user))
+		{
+			self.messaging.accept_profile_picture(ctx, scope, result);
+		}
+		if let Some((scope, result)) = self
+			.profile_banner
+			.poll_scoped(self.state.generation, |user| own == Some(user))
+		{
+			self.messaging.accept_profile_banner(ctx, scope, result);
+		}
+		if let Some((scope, result)) = self
+			.server_profile_avatar
+			.poll_scoped(self.state.generation, |guild| {
+				self.state.guild(guild).is_some()
+			}) {
+			self.messaging
+				.accept_server_profile_avatar(ctx, scope, result);
+		}
+		if let Some((scope, result)) = self
+			.server_profile_banner
+			.poll_scoped(self.state.generation, |guild| {
+				self.state.guild(guild).is_some()
+			}) {
+			self.messaging
+				.accept_server_profile_banner(ctx, scope, result);
+		}
+		if let Some((scope, result)) = self.server_icon.poll_server(&self.state) {
+			self.messaging.accept_server_icon(ctx, scope, result);
+		}
+		if let Some((_, result)) = self.role_icon.poll_scoped(self.state.generation, |guild| {
+			self.role_icon_scope.is_some_and(|scope| {
+				scope.1 == guild
+					&& self.state.server_admin.guild == Some(guild)
+					&& self.state.can_edit_role_icon(guild, scope.2)
+			})
+		}) && let Some(scope) = self.role_icon_scope.take()
+		{
+			self.messaging.accept_server_role_icon(ctx, scope, result);
+		}
+		if let Some((scope, result)) = self.emoji_upload.poll(self.state.generation, |guild| {
+			self.state.server_admin.guild == Some(guild) && self.state.can_create_guild_emoji(guild)
+		}) {
+			self.messaging.accept_server_emojis(ctx, scope, result);
+		}
+		if let Some((scope, result)) = self.sticker_upload.poll(self.state.generation, |guild| {
+			self.state.server_admin.guild == Some(guild)
+				&& self.state.can_create_guild_sticker(guild)
+		}) {
+			self.messaging.accept_server_sticker(ctx, scope, result);
+		}
+	}
+	fn poll_image_picker_requests(&mut self, ctx: &egui::Context) {
+		let generation = self.state.generation;
+		let runtime = self.runtime.handle();
+		let window = &self.window;
+		macro_rules! start_picker {
+			($take:expr, $accept:ident, $picker:ident, $valid:expr, $err:expr, $title:expr, $edge:expr) => {
+				if let Some(scope) = $take {
+					let result = if scope.0 != generation || !$valid(scope) {
+						Err($err)
+					} else if let Some(edge) = $edge {
+						self.$picker
+							.start(scope, runtime, ctx, window.clone(), $title, edge)
+					} else {
+						self.$picker
+							.start_banner(scope, runtime, ctx, window.clone(), $title)
+					};
+					if let Err(error) = result {
+						self.messaging.$accept(ctx, scope, Err(error));
+					}
+				}
+			};
+		}
+		let own = self.state.user.as_ref().map(|u| u.id);
+		start_picker!(
+			self.messaging.take_profile_picture_request(),
+			accept_profile_picture,
+			profile_avatar,
+			|scope: (u64, model::Id, u64)| own == Some(scope.1),
+			"Sign in before changing your profile picture",
+			"Choose profile picture",
+			Some(256)
+		);
+		start_picker!(
+			self.messaging.take_profile_banner_request(),
+			accept_profile_banner,
+			profile_banner,
+			|scope: (u64, model::Id, u64)| own == Some(scope.1),
+			"Sign in before changing your profile banner",
+			"Choose profile banner",
+			None::<u32>
+		);
+		start_picker!(
+			self.messaging.take_server_profile_avatar_request(),
+			accept_server_profile_avatar,
+			server_profile_avatar,
+			|scope: (u64, model::Id, u64)| self.state.guild(scope.1).is_some(),
+			"This server is no longer available",
+			"Choose server avatar",
+			Some(256)
+		);
+		start_picker!(
+			self.messaging.take_server_profile_banner_request(),
+			accept_server_profile_banner,
+			server_profile_banner,
+			|scope: (u64, model::Id, u64)| self.state.guild(scope.1).is_some(),
+			"This server is no longer available",
+			"Choose server banner",
+			None::<u32>
+		);
+		start_picker!(
+			self.messaging.take_group_icon_request(),
+			accept_group_icon,
+			group_icon,
+			|scope: (u64, model::Id, u64)| self.state.is_group_dm(scope.1),
+			"This group is no longer available",
+			"Choose group icon",
+			Some(256)
+		);
+		start_picker!(
+			self.messaging.take_create_server_icon_request(),
+			accept_create_server_icon,
+			create_server_icon,
+			|scope: (u64, model::Id, u64)| scope.1 == model::Id(0),
+			"This server draft is no longer available",
+			"Choose server icon",
+			Some(256)
+		);
+		if let Some(scope) = self.messaging.take_server_role_icon_request() {
+			let result =
+				if scope.0 != generation || !self.state.can_edit_role_icon(scope.1, scope.2) {
+					Err("You can no longer change this role icon")
+				} else {
+					self.role_icon.start(
+						(scope.0, scope.1, scope.3),
+						runtime,
+						ctx,
+						window.clone(),
+						"Choose role icon",
+						128,
+					)
+				};
+			match result {
+				Ok(()) => self.role_icon_scope = Some(scope),
+				Err(error) => self
+					.messaging
+					.accept_server_role_icon(ctx, scope, Err(error)),
+			}
+		}
+		start_picker!(
+			self.messaging.take_server_icon_request(),
+			accept_server_icon,
+			server_icon,
+			|scope: (u64, model::Id, u64)| self.state.can_manage_guild(scope.1),
+			"You can no longer manage this server",
+			"Choose server icon",
+			Some(512)
+		);
+		if let Some((req_gen, guild, request, paths)) = self.messaging.take_server_emoji_request() {
+			let scope = (req_gen, guild, request);
+			let result = if req_gen != generation || !self.state.can_create_guild_emoji(guild) {
+				Err("You can no longer upload emoji to this server")
+			} else {
+				self.emoji_upload
+					.start(scope, paths, runtime, ctx, window.clone())
+			};
+			if let Err(error) = result {
+				self.messaging.accept_server_emojis(ctx, scope, Err(error));
+			}
+		}
+		if let Some((req_gen, guild, request)) = self.messaging.take_server_sticker_request() {
+			let scope = (req_gen, guild, request);
+			let result = if req_gen != generation || !self.state.can_create_guild_sticker(guild) {
+				Err("You can no longer upload stickers to this server")
+			} else {
+				self.sticker_upload
+					.start(scope, runtime, ctx, window.clone())
+			};
+			if let Err(error) = result {
+				self.messaging.accept_server_sticker(ctx, scope, Err(error));
+			}
+		}
+	}
 	fn poll_avatars(&mut self, ctx: &egui::Context) {
 		if let Some(cleanup) = &self.avatar_cleanup {
 			match cleanup.try_recv() {
@@ -6008,8 +6204,6 @@ impl Desktop {
 			{
 				self.command(command);
 			}
-			// ponytail: accepted navigation removals clear account-wide history;
-			// add scoped disk deletion if channel churn makes refetch cost significant.
 			if invalidate || !removed_channels.is_empty() {
 				self.queue_cache(cache::Operation::ClearHistory);
 			}
@@ -6598,15 +6792,12 @@ impl eframe::App for Desktop {
 			);
 		}
 	}
-	/// One UI frame: pumps workers, expires challenges, renders and drains commands.
-	/// Playing video and animated artwork update their textures in place and present
-	/// the last pass's shapes again: no layout or tessellation per frame.
 	fn paint_only(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) -> bool {
-		// The demo's pending automatic pause is decided in the ui pass.
-		if self.demo_video_autoplay.is_some()
-			|| !self.video.paint_only(self.messaging.video(), ctx)
-			|| !self.voice.paint_only(ctx)
-		{
+		#[cfg(feature = "demo")]
+		if self.demo_video_autoplay.is_some() {
+			return false;
+		}
+		if !self.video.paint_only(self.messaging.video(), ctx) || !self.voice.paint_only(ctx) {
 			return false;
 		}
 		let (ok, next) = self
@@ -6667,8 +6858,7 @@ impl eframe::App for Desktop {
 		let viewed_guild = self.messaging.viewed_guild(&self.state);
 		self.state.set_viewed_guild(viewed_guild);
 		if let Some(connection) = &mut self.connection {
-			// shortcut: the timeout is read once per connection; a change made on another
-			// device is picked up on the next connect, not live.
+			// Read once per connection; changes from other devices apply on reconnect.
 			if connection.idle_timeout.has_changed().unwrap_or(false) {
 				if let Some(secs) = *connection.idle_timeout.borrow_and_update() {
 					connection.idle_timeout_synced = Some(secs);
@@ -7352,71 +7542,7 @@ impl eframe::App for Desktop {
 			ctx.send_viewport_cmd(egui::ViewportCommand::Close);
 		}
 		self.poll_avatars(&ctx);
-		if let Some((scope, result)) = self.group_icon.poll(&self.state) {
-			self.messaging.accept_group_icon(&ctx, scope, result);
-		}
-		if let Some((scope, result)) = self
-			.create_server_icon
-			.poll_scoped(self.state.generation, |_| true)
-		{
-			self.messaging
-				.accept_create_server_icon(&ctx, scope, result);
-		}
-		if let Some((scope, result)) = self
-			.profile_avatar
-			.poll_scoped(self.state.generation, |user| {
-				self.state.user.as_ref().is_some_and(|own| own.id == user)
-			}) {
-			self.messaging.accept_profile_picture(&ctx, scope, result);
-		}
-		if let Some((scope, result)) = self
-			.profile_banner
-			.poll_scoped(self.state.generation, |user| {
-				self.state.user.as_ref().is_some_and(|own| own.id == user)
-			}) {
-			self.messaging.accept_profile_banner(&ctx, scope, result);
-		}
-		if let Some((scope, result)) = self
-			.server_profile_avatar
-			.poll_scoped(self.state.generation, |guild| {
-				self.state.guild(guild).is_some()
-			}) {
-			self.messaging
-				.accept_server_profile_avatar(&ctx, scope, result);
-		}
-		if let Some((scope, result)) = self
-			.server_profile_banner
-			.poll_scoped(self.state.generation, |guild| {
-				self.state.guild(guild).is_some()
-			}) {
-			self.messaging
-				.accept_server_profile_banner(&ctx, scope, result);
-		}
-		if let Some((scope, result)) = self.server_icon.poll_server(&self.state) {
-			self.messaging.accept_server_icon(&ctx, scope, result);
-		}
-		if let Some((_, result)) = self.role_icon.poll_scoped(self.state.generation, |guild| {
-			self.role_icon_scope.is_some_and(|scope| {
-				scope.1 == guild
-					&& self.state.server_admin.guild == Some(guild)
-					&& self.state.can_edit_role_icon(guild, scope.2)
-			})
-		}) && let Some(scope) = self.role_icon_scope.take()
-		{
-			self.messaging.accept_server_role_icon(&ctx, scope, result);
-		}
-
-		if let Some((scope, result)) = self.emoji_upload.poll(self.state.generation, |guild| {
-			self.state.server_admin.guild == Some(guild) && self.state.can_create_guild_emoji(guild)
-		}) {
-			self.messaging.accept_server_emojis(&ctx, scope, result);
-		}
-		if let Some((scope, result)) = self.sticker_upload.poll(self.state.generation, |guild| {
-			self.state.server_admin.guild == Some(guild)
-				&& self.state.can_create_guild_sticker(guild)
-		}) {
-			self.messaging.accept_server_sticker(&ctx, scope, result);
-		}
+		self.poll_image_pickers(&ctx);
 		self.messaging.voice_available = true;
 		if close_requested
 			&& !self.close_approved
@@ -7601,6 +7727,7 @@ impl eframe::App for Desktop {
 						audio_attachment_rendered(&self.state, *channel, *id, attachment)
 					});
 			let player = self.messaging.video();
+			#[cfg(feature = "demo")]
 			if self.state.demo
 				&& let Some(pause) = self.demo_video_autoplay
 				&& let Some(message) = self.state.timeline.get(model::Id(601))
@@ -7829,207 +7956,7 @@ impl eframe::App for Desktop {
 				self.state.status = error;
 			}
 
-			if let Some(scope) = self.messaging.take_profile_picture_request() {
-				let result = if scope.0 != self.state.generation
-					|| !self
-						.state
-						.user
-						.as_ref()
-						.is_some_and(|own| own.id == scope.1)
-				{
-					Err("Sign in before changing your profile picture")
-				} else {
-					self.profile_avatar.start(
-						scope,
-						self.runtime.handle(),
-						&ctx,
-						self.window.clone(),
-						"Choose profile picture",
-						256,
-					)
-				};
-				if let Err(error) = result {
-					self.messaging
-						.accept_profile_picture(&ctx, scope, Err(error));
-				}
-			}
-			if let Some(scope) = self.messaging.take_profile_banner_request() {
-				let result = if scope.0 != self.state.generation
-					|| !self
-						.state
-						.user
-						.as_ref()
-						.is_some_and(|own| own.id == scope.1)
-				{
-					Err("Sign in before changing your profile banner")
-				} else {
-					self.profile_banner.start_banner(
-						scope,
-						self.runtime.handle(),
-						&ctx,
-						self.window.clone(),
-						"Choose profile banner",
-					)
-				};
-				if let Err(error) = result {
-					self.messaging
-						.accept_profile_banner(&ctx, scope, Err(error));
-				}
-			}
-			if let Some(scope) = self.messaging.take_server_profile_avatar_request() {
-				let result =
-					if scope.0 != self.state.generation || self.state.guild(scope.1).is_none() {
-						Err("This server is no longer available")
-					} else {
-						self.server_profile_avatar.start(
-							scope,
-							self.runtime.handle(),
-							&ctx,
-							self.window.clone(),
-							"Choose server avatar",
-							256,
-						)
-					};
-				if let Err(error) = result {
-					self.messaging
-						.accept_server_profile_avatar(&ctx, scope, Err(error));
-				}
-			}
-			if let Some(scope) = self.messaging.take_server_profile_banner_request() {
-				let result =
-					if scope.0 != self.state.generation || self.state.guild(scope.1).is_none() {
-						Err("This server is no longer available")
-					} else {
-						self.server_profile_banner.start_banner(
-							scope,
-							self.runtime.handle(),
-							&ctx,
-							self.window.clone(),
-							"Choose server banner",
-						)
-					};
-				if let Err(error) = result {
-					self.messaging
-						.accept_server_profile_banner(&ctx, scope, Err(error));
-				}
-			}
-			if let Some(scope) = self.messaging.take_group_icon_request() {
-				let result = if scope.0 != self.state.generation || !self.state.is_group_dm(scope.1)
-				{
-					Err("This group is no longer available")
-				} else {
-					self.group_icon.start(
-						scope,
-						self.runtime.handle(),
-						&ctx,
-						self.window.clone(),
-						"Choose group icon",
-						256,
-					)
-				};
-				if let Err(error) = result {
-					self.messaging.accept_group_icon(&ctx, scope, Err(error));
-				}
-			}
-			if let Some(scope) = self.messaging.take_create_server_icon_request() {
-				let result = if scope.0 != self.state.generation || scope.1 != model::Id(0) {
-					Err("This server draft is no longer available")
-				} else {
-					self.create_server_icon.start(
-						scope,
-						self.runtime.handle(),
-						&ctx,
-						self.window.clone(),
-						"Choose server icon",
-						256,
-					)
-				};
-				if let Err(error) = result {
-					self.messaging
-						.accept_create_server_icon(&ctx, scope, Err(error));
-				}
-			}
-			if let Some(scope) = self.messaging.take_server_role_icon_request() {
-				let result = if scope.0 != self.state.generation
-					|| !self.state.can_edit_role_icon(scope.1, scope.2)
-				{
-					Err("You can no longer change this role icon")
-				} else {
-					self.role_icon.start(
-						(scope.0, scope.1, scope.3),
-						self.runtime.handle(),
-						&ctx,
-						self.window.clone(),
-						"Choose role icon",
-						128,
-					)
-				};
-				match result {
-					Ok(()) => self.role_icon_scope = Some(scope),
-					Err(error) => self
-						.messaging
-						.accept_server_role_icon(&ctx, scope, Err(error)),
-				}
-			}
-			if let Some(scope) = self.messaging.take_server_icon_request() {
-				let result =
-					if scope.0 != self.state.generation || !self.state.can_manage_guild(scope.1) {
-						Err("You can no longer manage this server")
-					} else {
-						self.server_icon.start(
-							scope,
-							self.runtime.handle(),
-							&ctx,
-							self.window.clone(),
-							"Choose server icon",
-							512,
-						)
-					};
-				if let Err(error) = result {
-					self.messaging.accept_server_icon(&ctx, scope, Err(error));
-				}
-			}
-			if let Some((generation, guild, request, paths)) =
-				self.messaging.take_server_emoji_request()
-			{
-				let scope = (generation, guild, request);
-				let result = if generation != self.state.generation
-					|| !self.state.can_create_guild_emoji(guild)
-				{
-					Err("You can no longer upload emoji to this server")
-				} else {
-					self.emoji_upload.start(
-						scope,
-						paths,
-						self.runtime.handle(),
-						&ctx,
-						self.window.clone(),
-					)
-				};
-				if let Err(error) = result {
-					self.messaging.accept_server_emojis(&ctx, scope, Err(error));
-				}
-			}
-			if let Some((generation, guild, request)) = self.messaging.take_server_sticker_request()
-			{
-				let scope = (generation, guild, request);
-				let result = if generation != self.state.generation
-					|| !self.state.can_create_guild_sticker(guild)
-				{
-					Err("You can no longer upload stickers to this server")
-				} else {
-					self.sticker_upload.start(
-						scope,
-						self.runtime.handle(),
-						&ctx,
-						self.window.clone(),
-					)
-				};
-				if let Err(error) = result {
-					self.messaging
-						.accept_server_sticker(&ctx, scope, Err(error));
-				}
-			}
+			self.poll_image_picker_requests(&ctx);
 			for key in self.messaging.take_avatar_requests() {
 				let animate = self.messaging.wants_avatar_animation(&key);
 				if !self

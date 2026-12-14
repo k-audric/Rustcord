@@ -136,7 +136,7 @@ impl JoinDialog {
 			..Self::default()
 		};
 	}
-	#[cfg_attr(not(any(test, feature = "demo")), allow(dead_code))]
+	#[cfg(any(test, feature = "demo"))]
 	pub fn open(&mut self, generation: u64) {
 		self.open_with(generation, String::new());
 	}

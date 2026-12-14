@@ -95,7 +95,90 @@ impl Codec {
 	}
 }
 
-fn start_code(frame: &[u8], mut at: usize) -> Option<(usize, usize)> {
+#[derive(Clone, Copy)]
+pub(crate) enum AnnexBError {
+	NotAnnexB,
+	TooManyNals,
+}
+
+/// Split an Annex-B frame starting at byte 0 into `(payload_start, payload_end)` spans.
+pub(crate) fn annex_b_spans(
+	frame: &[u8],
+	max_nals: usize,
+) -> Result<Vec<(usize, usize)>, AnnexBError> {
+	let mut starts = Vec::new();
+	let mut at = 0;
+	while let Some((offset, size)) = start_code(frame, at) {
+		if starts.len() >= max_nals {
+			return Err(AnnexBError::TooManyNals);
+		}
+		starts.push((offset, offset + size));
+		at = offset + size;
+	}
+	if starts.first().is_none_or(|&(offset, _)| offset != 0) {
+		return Err(AnnexBError::NotAnnexB);
+	}
+	Ok(starts
+		.iter()
+		.enumerate()
+		.map(|(index, &(_, start))| {
+			let end = starts.get(index + 1).map_or(frame.len(), |&(next, _)| next);
+			(start, end)
+		})
+		.collect())
+}
+
+fn h264_rtp_header(sequence: u16, timestamp: u32, ssrc: u32, marker: bool) -> [u8; 12] {
+	let mut header = [0; 12];
+	header[0] = 0x80;
+	header[1] = 101 | if marker { 0x80 } else { 0 };
+	header[2..4].copy_from_slice(&sequence.to_be_bytes());
+	header[4..8].copy_from_slice(&timestamp.to_be_bytes());
+	header[8..12].copy_from_slice(&ssrc.to_be_bytes());
+	header
+}
+
+pub(crate) fn packetize_h264_nals(
+	nals: &[&[u8]],
+	max_payload: usize,
+	sequence: &mut u16,
+	timestamp: u32,
+	ssrc: u32,
+	mut emit: impl FnMut([u8; 12], &[u8]) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+	for (index, nal) in nals.iter().enumerate() {
+		if nal.is_empty() {
+			continue;
+		}
+		let last_nal = index + 1 == nals.len();
+		if nal.len() <= max_payload {
+			let header = h264_rtp_header(*sequence, timestamp, ssrc, last_nal);
+			emit(header, nal)?;
+			*sequence = sequence.wrapping_add(1);
+			continue;
+		}
+		if nal.len() < 2 {
+			return Err("Invalid H264 NAL unit");
+		}
+		let indicator = (nal[0] & 0xe0) | 28;
+		let kind = nal[0] & 0x1f;
+		let chunks = nal[1..].chunks(max_payload - 2);
+		let count = chunks.len();
+		for (i, chunk) in chunks.enumerate() {
+			let mut payload = Vec::with_capacity(chunk.len() + 2);
+			payload.push(indicator);
+			payload
+				.push(kind | if i == 0 { 0x80 } else { 0 } | if i + 1 == count { 0x40 } else { 0 });
+			payload.extend_from_slice(chunk);
+			let header = h264_rtp_header(*sequence, timestamp, ssrc, last_nal && i + 1 == count);
+			emit(header, &payload)?;
+			*sequence = sequence.wrapping_add(1);
+		}
+	}
+	Ok(())
+}
+
+pub(crate) fn start_code(frame: &[u8], mut at: usize) -> Option<(usize, usize)> {
 	while at + 3 <= frame.len() {
 		if frame[at..].starts_with(&[0, 0, 0, 1]) {
 			return Some((at, 4));

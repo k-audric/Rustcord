@@ -1,23 +1,14 @@
-use crate::MessagingUi;
+use crate::{MessagingUi, extension_actions::id};
 use client_core::{Command, State};
 use extensions::AppAction;
-use model::{
-	Id,
-	voice_settings::{InputProfile, NoiseSuppression},
-};
-
-fn id(value: &str) -> Result<Id, String> {
-	value
-		.parse::<u64>()
-		.ok()
-		.filter(|value| *value != 0)
-		.map(Id)
-		.ok_or_else(|| "Invalid identifier".into())
-}
+use model::voice_settings::{InputProfile, NoiseSuppression};
 
 fn queue(command: Option<Command>, commands: &mut Vec<Command>) -> Result<(), String> {
-	commands.push(command.ok_or("This action is no longer available; refresh the app data")?);
-	Ok(())
+	crate::extension_actions::queue(
+		command,
+		commands,
+		"This action is no longer available; refresh the app data",
+	)
 }
 
 impl MessagingUi {

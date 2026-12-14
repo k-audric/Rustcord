@@ -10,32 +10,10 @@ pub(crate) fn normalize(frame: &[u8]) -> Result<Cow<'_, [u8]>, &'static str> {
 	if frame.len() > MAX_FRAME {
 		return Err(INVALID);
 	}
-	let mut starts = Vec::new();
-	let mut at = 0;
-	while at + 3 <= frame.len() {
-		let size = if frame[at..].starts_with(&[0, 0, 0, 1]) {
-			4
-		} else if frame[at..].starts_with(&[0, 0, 1]) {
-			3
-		} else {
-			at += 1;
-			continue;
-		};
-		if starts.len() == 2048 {
-			return Err(INVALID);
-		}
-		starts.push((at, at + size));
-		at += size;
-	}
-	if starts.first().is_none_or(|&(start, _)| start != 0) {
-		return Err(INVALID);
-	}
+	let spans = crate::video_codec::annex_b_spans(frame, 2048).map_err(|_| INVALID)?;
 	let mut output = Vec::new();
 	let mut copied = 0;
-	for (index, &(_, start)) in starts.iter().enumerate() {
-		let end = starts
-			.get(index + 1)
-			.map_or(frame.len(), |&(start, _)| start);
+	for (start, end) in spans {
 		let nal = &frame[start..end];
 		if nal.is_empty() || nal[0] & 0x80 != 0 || !(1..=23).contains(&(nal[0] & 31)) {
 			return Err(INVALID);

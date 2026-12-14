@@ -106,11 +106,11 @@ pub(super) struct Editor {
 }
 
 impl MessagingUi {
-	/// Select the engagement page in the offline preview harness.
+	#[cfg(feature = "demo")]
 	pub fn preview_server_engagement(&mut self) {
 		self.server_settings.page = Page::Engagement;
 	}
-	/// Select the safety page in the offline preview harness.
+	#[cfg(feature = "demo")]
 	pub fn preview_server_safety(&mut self) {
 		self.server_settings.page = Page::Safety;
 	}

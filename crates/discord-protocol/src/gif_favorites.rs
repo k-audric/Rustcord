@@ -2,11 +2,10 @@
 //! The emoji frecency subtrees ride along for [`crate::emoji_frecency`].
 use crate::{
 	DecodeError,
-	guild_folders::{fields, message},
+	guild_folders::{decode_data_version, decode_settings_envelope, fields, message},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use model::{Gif, MAX_GIF_FAVORITES};
-use serde::Deserialize;
 use std::collections::HashSet;
 
 pub const MAX_RESPONSE: usize = 6 * 1024 * 1024;
@@ -19,13 +18,6 @@ pub struct Decoded {
 	/// Raw `emoji_frecency` (6) and `emoji_reaction_frecency` (13) subtrees; `None` when
 	/// present but unreadable, so a save never replaces what could not be read.
 	pub(crate) emoji: [Option<Vec<u8>>; 2],
-}
-
-#[derive(Deserialize)]
-struct Response {
-	settings: String,
-	#[serde(default)]
-	out_of_date: bool,
 }
 
 struct Entry<'a> {
@@ -94,16 +86,7 @@ fn entry(bytes: &[u8]) -> Result<Entry<'_>, DecodeError> {
 }
 
 pub fn decode_response(bytes: &[u8]) -> Result<Decoded, DecodeError> {
-	if bytes.len() > MAX_RESPONSE {
-		return Err(DecodeError);
-	}
-	let response: Response = serde_json::from_slice(bytes).map_err(|_| DecodeError)?;
-	if response.out_of_date {
-		return Err(DecodeError);
-	}
-	let wire = STANDARD
-		.decode(response.settings)
-		.map_err(|_| DecodeError)?;
+	let wire = decode_settings_envelope(bytes, MAX_RESPONSE)?;
 	let mut version = None;
 	let mut subtree = None;
 	let mut emoji = [Some(Vec::new()), Some(Vec::new())];
@@ -111,17 +94,7 @@ pub fn decode_response(bytes: &[u8]) -> Result<Decoded, DecodeError> {
 	for field in fields(&wire)? {
 		match field.number {
 			1 if version.is_none() => {
-				let mut data_version = None;
-				for field in fields(field.message()?)? {
-					if field.number == 3 {
-						if data_version.is_some() {
-							return Err(DecodeError);
-						}
-						data_version =
-							Some(u32::try_from(field.integer()?).map_err(|_| DecodeError)?);
-					}
-				}
-				version = Some(data_version.unwrap_or(0));
+				version = Some(decode_data_version(field.message()?)?);
 			}
 			2 if subtree.is_none() => {
 				let value = field.message()?;

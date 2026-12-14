@@ -177,9 +177,6 @@ impl State {
 			.is_some_and(|c| c.guild == Some(guild) && c.kind != 4)
 			&& (self.can_manage_channel(channel) || self.can_open_invite_settings(guild))
 	}
-	pub fn can_revoke_guild_invite(&self, guild: Id, code: &str) -> bool {
-		self.can_revoke_channel_invite(guild, None, code)
-	}
 	pub fn can_revoke_channel_invite(&self, guild: Id, channel: Option<Id>, code: &str) -> bool {
 		let allowed = channel.map_or_else(
 			|| self.can_open_invite_settings(guild),
@@ -1385,7 +1382,7 @@ mod invite_tests {
 	fn invites_stale_requests_and_permission_loss_do_not_restore_codes() {
 		{
 			let mut state = state();
-			assert!(!state.can_revoke_guild_invite(Id(2), "unknown"));
+			assert!(!state.can_revoke_channel_invite(Id(2), None, "unknown"));
 			let Command::ServerAdmin { guild, request, .. } = state
 				.request_server_admin(Id(2), Action::Invites(InviteAction::Load { channel: None }))
 				.unwrap()

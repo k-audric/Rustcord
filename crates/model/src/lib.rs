@@ -1008,29 +1008,54 @@ pub struct MemberPresence {
 	pub clients: ClientPlatforms,
 }
 
+fn valid_presence_status(status: Option<&str>) -> bool {
+	status.is_none_or(|status| matches!(status, "online" | "idle" | "dnd" | "offline"))
+}
+
+fn valid_presence_fields(
+	user_id: Id,
+	status: Option<&str>,
+	custom_status: Option<&str>,
+	activities: &[RichActivity],
+) -> bool {
+	user_id.0 != 0
+		&& valid_presence_status(status)
+		&& custom_status.is_none_or(valid_presence_text)
+		&& activities.len() <= MAX_RICH_ACTIVITIES
+		&& activities.iter().all(RichActivity::valid)
+}
+
+fn presence_heap_bytes(
+	status: Option<&String>,
+	custom_status: Option<&String>,
+	activities: &[RichActivity],
+	activities_capacity: usize,
+) -> usize {
+	status.map_or(0, String::capacity)
+		+ custom_status.map_or(0, String::capacity)
+		+ activities_capacity * size_of::<RichActivity>()
+		+ activities
+			.iter()
+			.map(RichActivity::heap_bytes)
+			.sum::<usize>()
+}
+
 impl MemberPresence {
 	pub fn valid(&self) -> bool {
-		self.user.0 != 0
-			&& self
-				.status
-				.as_deref()
-				.is_none_or(|status| matches!(status, "online" | "idle" | "dnd" | "offline"))
-			&& self
-				.custom_status
-				.as_deref()
-				.is_none_or(valid_presence_text)
-			&& self.activities.len() <= MAX_RICH_ACTIVITIES
-			&& self.activities.iter().all(RichActivity::valid)
+		valid_presence_fields(
+			self.user,
+			self.status.as_deref(),
+			self.custom_status.as_deref(),
+			&self.activities,
+		)
 	}
 	pub fn heap_bytes(&self) -> usize {
-		self.status.as_ref().map_or(0, String::capacity)
-			+ self.custom_status.as_ref().map_or(0, String::capacity)
-			+ self.activities.capacity() * size_of::<RichActivity>()
-			+ self
-				.activities
-				.iter()
-				.map(RichActivity::heap_bytes)
-				.sum::<usize>()
+		presence_heap_bytes(
+			self.status.as_ref(),
+			self.custom_status.as_ref(),
+			&self.activities,
+			self.activities.capacity(),
+		)
 	}
 }
 
@@ -1048,25 +1073,16 @@ pub struct Member {
 }
 impl Member {
 	pub fn valid(&self) -> bool {
-		self.user.id.0 != 0
-			&& self
-				.status
-				.as_deref()
-				.is_none_or(|status| matches!(status, "online" | "idle" | "dnd" | "offline"))
-			&& self
-				.custom_status
-				.as_deref()
-				.is_none_or(valid_presence_text)
-			&& self.activities.len() <= MAX_RICH_ACTIVITIES
-			&& self.activities.iter().all(RichActivity::valid)
+		valid_presence_fields(
+			self.user.id,
+			self.status.as_deref(),
+			self.custom_status.as_deref(),
+			&self.activities,
+		)
 	}
 	/// Drops presence details this client cannot show, keeping the member row itself.
 	pub fn sanitize_presence(&mut self) {
-		if self
-			.status
-			.as_deref()
-			.is_some_and(|status| !matches!(status, "online" | "idle" | "dnd" | "offline"))
-		{
+		if !valid_presence_status(self.status.as_deref()) {
 			self.status = None;
 		}
 		if self
@@ -1084,14 +1100,12 @@ impl Member {
 			+ self.roles.capacity() * size_of::<Id>()
 			+ self.user.heap_bytes()
 			+ self.nick.as_ref().map_or(0, String::capacity)
-			+ self.status.as_ref().map_or(0, String::capacity)
-			+ self.custom_status.as_ref().map_or(0, String::capacity)
-			+ self.activities.capacity() * size_of::<RichActivity>()
-			+ self
-				.activities
-				.iter()
-				.map(RichActivity::heap_bytes)
-				.sum::<usize>()
+			+ presence_heap_bytes(
+				self.status.as_ref(),
+				self.custom_status.as_ref(),
+				&self.activities,
+				self.activities.capacity(),
+			)
 	}
 }
 #[derive(Clone)]

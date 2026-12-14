@@ -107,17 +107,7 @@ impl Desktop {
 			self.credential_status = "Connecting to Discord…";
 			return;
 		}
-		self.role_icon.cancel();
-		self.role_icon_scope = None;
-		self.group_icon.cancel();
-		self.create_server_icon.cancel();
-		self.profile_avatar.cancel();
-		self.profile_banner.cancel();
-		self.server_profile_avatar.cancel();
-		self.server_profile_banner.cancel();
-		self.server_icon.cancel();
-		self.emoji_upload.cancel();
-		self.sticker_upload.cancel();
+		self.cancel_pickers();
 		if let Some(store) = &mut self.store {
 			store.cancel_load();
 		}
@@ -187,17 +177,7 @@ impl Desktop {
 		self.notification_runtime.clear(&self.window);
 		self.messaging.image_share_requested = None;
 		let extension_logout = self.extensions.logout(ctx);
-		self.role_icon.cancel();
-		self.role_icon_scope = None;
-		self.group_icon.cancel();
-		self.create_server_icon.cancel();
-		self.profile_avatar.cancel();
-		self.profile_banner.cancel();
-		self.server_profile_avatar.cancel();
-		self.server_profile_banner.cancel();
-		self.server_icon.cancel();
-		self.emoji_upload.cancel();
-		self.sticker_upload.cancel();
+		self.cancel_pickers();
 		self.notifications.clear();
 		self.uploads.cancel();
 		self.uploads.forget_parked();

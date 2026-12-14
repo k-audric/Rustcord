@@ -7,6 +7,7 @@
 //! disables the form, so neither can answer the other's challenge or sign in a different
 //! account behind it.
 use super::*;
+use crate::connection::AbortTask;
 use client_core::captcha::{Challenge, Solved};
 use discord_api::login::{Exchange, LoginApi, LoginError, MfaChallenge, MfaMethod, Step};
 use discord_gateway::remote_auth::{Account, Progress, RemoteAuth, Stop};
@@ -27,13 +28,6 @@ const SECRET_BYTES: usize = 512;
 /// Shown in fixture builds, where Discord is never contacted.
 #[cfg(feature = "demo")]
 const FIXTURE_CODE: &str = "https://discord.com/ra/synthetic-fixture-not-a-sign-in-code";
-
-struct AbortTask(tokio::task::JoinHandle<()>);
-impl Drop for AbortTask {
-	fn drop(&mut self) {
-		self.0.abort();
-	}
-}
 
 enum Request {
 	Login {

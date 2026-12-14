@@ -715,8 +715,7 @@ impl CjkScan {
 		if self.checked.capacity() == 0 {
 			self.checked.reserve_exact(CHECKED_JOBS);
 		}
-		// ponytail: clear the fixed cache at capacity; unusually busy views rely on the
-		// traversal cursor and rollover fingerprint so continuation still converges.
+		// Clear at capacity; the cursor and rollover hash keep continuation converging.
 		let index = if self.checked.len() == CHECKED_JOBS {
 			self.checked.clear();
 			self.rolled_over = true;

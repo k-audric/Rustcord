@@ -1,4 +1,4 @@
-use crate::{DiscordApi, Failure};
+use crate::{DiscordApi, Failure, reconcile_failure, write_failure};
 use client_core::server_admin::Event;
 use discord_protocol::server_admin::{self as wire, MAX_WIRE};
 use model::{
@@ -609,21 +609,6 @@ fn sticker_multipart(
 	}
 	Ok((format!("multipart/form-data; boundary={boundary}"), body))
 }
-fn write_failure(failure: Failure) -> Failure {
-	if failure == Failure::Capacity {
-		Failure::Ambiguous
-	} else {
-		failure
-	}
-}
-fn reconcile_failure(failure: Failure) -> Failure {
-	if failure.ends_session() {
-		failure
-	} else {
-		Failure::Ambiguous
-	}
-}
-
 #[cfg(test)]
 mod sticker_tests {
 	use super::*;
@@ -632,10 +617,7 @@ mod sticker_tests {
 	async fn voice_moderation_http_sends_only_requested_member_change() {
 		use crate::SessionSecret;
 		use std::{sync::Arc, time::Duration};
-		use tokio::{
-			io::{AsyncReadExt, AsyncWriteExt},
-			net::TcpListener,
-		};
+		use tokio::net::TcpListener;
 		tokio::time::timeout(Duration::from_secs(10), async {
 			let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
 			let mut api = DiscordApi::new(Arc::new(
@@ -654,51 +636,13 @@ mod sticker_tests {
 						json!({"user":{"id":"8"},"mute":false}),
 					),
 				] {
-					let (mut stream, _) = listener.accept().await.unwrap();
-					let mut bytes = Vec::new();
-					let end = loop {
-						let mut chunk = [0; 4096];
-						let n = stream.read(&mut chunk).await.unwrap();
-						assert!(n > 0);
-						bytes.extend_from_slice(&chunk[..n]);
-						assert!(bytes.len() <= 16_384);
-						if let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
-							break end + 4;
-						}
-					};
-					let headers = std::str::from_utf8(&bytes[..end]).unwrap();
-					assert!(headers.starts_with("PATCH /guilds/2/members/7 HTTP/1.1\r\n"));
-					let length = headers
-						.lines()
-						.find_map(|line| {
-							let (name, value) = line.split_once(':')?;
-							name.eq_ignore_ascii_case("content-length")
-								.then(|| value.trim().parse::<usize>().unwrap())
-						})
-						.unwrap();
-					assert!(length < 128);
-					while bytes.len() < end + length {
-						let mut chunk = [0; 128];
-						let n = stream.read(&mut chunk).await.unwrap();
-						assert!(n > 0);
-						bytes.extend_from_slice(&chunk[..n]);
-					}
-					assert_eq!(
-						serde_json::from_slice::<serde_json::Value>(&bytes[end..end + length])
-							.unwrap(),
-						expected
+					let (mut stream, req) = crate::test_http::accept(&listener).await;
+					assert!(
+						req.headers
+							.starts_with("PATCH /guilds/2/members/7 HTTP/1.1")
 					);
-					let body = reply.to_string();
-					stream
-						.write_all(
-							format!(
-								"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-								body.len()
-							)
-							.as_bytes(),
-						)
-						.await
-						.unwrap();
+					assert_eq!(req.json(), expected);
+					crate::test_http::reply(&mut stream, "200 OK", "", &reply.to_string()).await;
 				}
 			});
 			for change in [
