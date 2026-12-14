@@ -86,3 +86,17 @@ pub(super) fn name(
 	}
 	response
 }
+
+pub(crate) fn trailing_text_width(ui: &Ui, text: &str, size: f32) -> f32 {
+	ui.spacing().item_spacing.x
+		+ ui.painter()
+			.layout_no_wrap(
+				text.to_owned(),
+				egui::FontId::proportional(size),
+				Color32::TRANSPARENT,
+			)
+			.size()
+			.x
+			.ceil()
+		+ 1.0
+}
