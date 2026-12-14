@@ -66,12 +66,17 @@ pub(crate) fn label(
 			ui, text, font, colors, background, fallback, width, &spans,
 		);
 		let (Some(atlas), false) = (atlas, spans.is_empty()) else {
-			return ui.add(
+			let elided = galley.elided;
+			let mut response = ui.add(
 				egui::Label::new(galley)
 					.truncate()
 					.selectable(false)
 					.sense(sense),
 			);
+			if elided {
+				response = response.on_hover_text(text);
+			}
+			return response;
 		};
 		let interactive = sense != egui::Sense::hover();
 		let (pos, galley, mut response) = egui::Label::new(galley)

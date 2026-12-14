@@ -957,6 +957,10 @@ fn starter_row(
 						egui::Layout::left_to_right(egui::Align::Center),
 						|ui| {
 							ui.spacing_mut().item_spacing.x = 8.0;
+							let time = timestamp(message.id);
+							let time_text = crate::local_time::header(time);
+							let trailing =
+								crate::account_badge::trailing_text_width(ui, &time_text, 12.0);
 							crate::account_badge::name(
 								ui,
 								&message.author,
@@ -968,13 +972,13 @@ fn starter_row(
 									colors.chat,
 								),
 								egui::Sense::hover(),
-								0.0,
+								trailing,
 							);
-							let time = timestamp(message.id);
-							ui.label(
-								RichText::new(crate::local_time::header(time))
-									.size(12.0)
-									.color(colors.muted),
+							ui.add(
+								egui::Label::new(
+									RichText::new(time_text).size(12.0).color(colors.muted),
+								)
+								.truncate(),
 							)
 							.on_hover_text_with(|| crate::local_time::full(time));
 						},
@@ -3920,6 +3924,7 @@ impl TimelineView {
 			&& !ui.input(|input| input.is_scrolling())
 			&& ui.ctx().dragged_id().is_none();
 		let output = scroll.show_viewport(ui, |ui, viewport| {
+			let row_width = viewport.width().max(1.0);
 			ui.spacing_mut().item_spacing.y = 0.0;
 			if welcome && let Some(channel) = state.selected.and_then(|id| state.channel(id)) {
 				channel_welcome(ui, channel, viewport.height() - end_padding);
@@ -3955,7 +3960,7 @@ impl TimelineView {
 					.max_rect(egui::Rect::from_min_size(
 						origin,
 						egui::vec2(
-							ui.available_width(),
+							row_width,
 							(top + viewport.height() + overscan).max(ui.available_height()),
 						),
 					)),
@@ -4013,17 +4018,21 @@ impl TimelineView {
 					&& let Some(intro) = intro.as_ref()
 				{
 					let response = ui
-						.scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| match intro {
-							Intro::Direct(user) => {
-								intro_action = dm_intro(ui, user, state, avatars, profile, width)
-									.or(intro_action.take());
-							}
-							Intro::Channel { name, kind, post } => {
-								channel_intro(ui, name, *kind, *post, width);
-							}
-							Intro::Group(id) => {
-								if let Some(channel) = state.channel(*id) {
-									group_intro(ui, channel, state, avatars, width);
+						.scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
+							ui.set_max_width(row_width);
+							match intro {
+								Intro::Direct(user) => {
+									intro_action =
+										dm_intro(ui, user, state, avatars, profile, row_width)
+											.or(intro_action.take());
+								}
+								Intro::Channel { name, kind, post } => {
+									channel_intro(ui, name, *kind, *post, row_width);
+								}
+								Intro::Group(id) => {
+									if let Some(channel) = state.channel(*id) {
+										group_intro(ui, channel, state, avatars, row_width);
+									}
 								}
 							}
 						})
@@ -4036,7 +4045,8 @@ impl TimelineView {
 				{
 					let response = ui
 						.scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
-							starter_row(ui, starter, state, avatars, width);
+							ui.set_max_width(row_width);
+							starter_row(ui, starter, state, avatars, row_width);
 						})
 						.response;
 					measurements.push((
@@ -4107,7 +4117,9 @@ impl TimelineView {
 					.is_none_or(|previous| timestamp(previous.id).date() != timestamp(id).date());
 				// Snowflakes rank rows as shown, so a selection outlives its rows' layout.
 				let order = |index| egui::text_selection::SelectionOrder { item: id.0, index };
+				let row_left = ui.cursor().left();
 				let response = ui.scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
+					ui.set_max_width(row_width);
 					if new_day {
 						let date = timestamp(id);
 						divider(
@@ -4721,6 +4733,18 @@ impl TimelineView {
 											egui::Layout::left_to_right(egui::Align::Center),
 											|ui| {
 												ui.spacing_mut().item_spacing.x = 8.0;
+												let time = timestamp(id);
+												let time_text = crate::local_time::header(time);
+												let bookmarked = self.bookmarked_ids.contains(&id);
+												let star_reserve = if bookmarked {
+													ui.spacing().item_spacing.x + 13.0
+												} else {
+													0.0
+												};
+												let trailing =
+													crate::account_badge::trailing_text_width(
+														ui, &time_text, 12.0,
+													) + star_reserve;
 												let author = crate::name_styles::in_row(
 													name_hover == Some(message.id),
 													|| {
@@ -4735,7 +4759,7 @@ impl TimelineView {
 																colors.chat,
 															),
 															egui::Sense::click(),
-															48.0,
+															trailing,
 														)
 													},
 												)
@@ -4763,20 +4787,20 @@ impl TimelineView {
 													&message.author,
 												);
 												surface.keep(&author);
-												let time = timestamp(id);
 												let time = ui
-													.label(
-														RichText::new(crate::local_time::header(
-															time,
-														))
-														.size(12.0)
-														.color(colors.muted),
+													.add(
+														egui::Label::new(
+															RichText::new(time_text)
+																.size(12.0)
+																.color(colors.muted),
+														)
+														.truncate(),
 													)
 													.on_hover_text_with(|| {
 														crate::local_time::full(time)
 													});
 												surface.exclude(time.rect);
-												if self.bookmarked_ids.contains(&id) {
+												if bookmarked {
 													let (star_rect, star) = ui.allocate_exact_size(
 														egui::Vec2::splat(13.0),
 														egui::Sense::hover(),
@@ -5435,7 +5459,10 @@ impl TimelineView {
 							surface.cover(cover);
 							surface.finish(ui);
 						});
-					let rect = row.response.rect;
+					let rect = row
+						.response
+						.rect
+						.with_max_x(row.response.rect.max.x.min(row_left + row_width));
 					// Group-start toolbars float into the gap above unless a divider sits right above them.
 					let min_toolbar_top =
 						ui.clip_rect().top() + if self.unread_banner_shown { 30.0 } else { 2.0 };
@@ -6165,6 +6192,7 @@ impl TimelineView {
 					continue;
 				}
 				let response = ui.push_id(("pending", &pending.nonce), |ui| {
+					ui.set_max_width(row_width);
 					crate::pending::show(
 						ui,
 						pending,
@@ -12761,6 +12789,141 @@ mod tests {
 		let blocked_label = crate::i18n::translate("timeline-show-with-scroll-message-blocked");
 		assert!(texts.iter().any(|(text, _)| text == &blocked_label));
 		assert!(!texts.iter().any(|(text, _)| text.contains("@Sammy")));
+	}
+
+	#[test]
+	fn narrow_timeline_truncates_author_without_widening_rows() {
+		fn collect_texts(shape: &egui::Shape, out: &mut Vec<(String, f32, f32, bool)>) {
+			match shape {
+				egui::Shape::Text(text) => {
+					out.push((
+						text.galley.job.text.clone(),
+						text.pos.x,
+						text.galley.size().x,
+						text.galley.elided,
+					));
+				}
+				egui::Shape::Vec(shapes) => {
+					for shape in shapes {
+						collect_texts(shape, out);
+					}
+				}
+				_ => {}
+			}
+		}
+		let snowflake = |secs: u64, seq: u64| Id((((secs - 1_420_070_400) * 1000) << 22) | seq);
+		let day1 = 1_764_676_800u64;
+		let day2 = 1_765_281_600u64;
+		let mut state = channel_messages(21, 0);
+		let mut m1 = text_message(1);
+		let m1_id = snowflake(day1, 1);
+		m1.id = m1_id;
+		m1.channel = Id(21);
+		m1.author.id = Id(101);
+		m1.author.name = "Long Synthetic Display Name Beyond Narrow Pane Width".into();
+		m1.content = "Short line".into();
+		state.timeline.insert(m1, false, false).unwrap();
+
+		let mut m2 = text_message(2);
+		let m2_id = snowflake(day1 + 60, 2);
+		m2.id = m2_id;
+		m2.channel = Id(21);
+		m2.author.id = Id(102);
+		m2.author.name = "Short".into();
+		m2.content =
+			"wrapping body sentence that should keep its right margin even after a long display name above it"
+				.into();
+		state.timeline.insert(m2, false, false).unwrap();
+
+		let mut m3 = text_message(3);
+		let m3_id = snowflake(day2, 3);
+		m3.id = m3_id;
+		m3.channel = Id(21);
+		m3.author.id = Id(103);
+		m3.author.name = "Another Very Long Display Name For Voice Side Panel".into();
+		m3.content = "Later line".into();
+		state.timeline.insert(m3, false, false).unwrap();
+		state.channels[0].last_message = Some(m3_id);
+
+		let ctx = egui::Context::default();
+		crate::design::apply(&ctx);
+		let mut view = TimelineView::default();
+		view.bookmarked_ids.insert(m1_id);
+		let mut avatars = crate::avatars::Avatars::default();
+		let mut profile = crate::profiles::ProfileSession::default();
+		let mut texts = Vec::new();
+		for frame in 0..4 {
+			let output = ctx.run_ui(
+				egui::RawInput {
+					focused: true,
+					screen_rect: Some(egui::Rect::from_min_size(
+						egui::Pos2::ZERO,
+						egui::vec2(360.0, 600.0),
+					)),
+					time: Some(f64::from(frame) / 60.0),
+					..Default::default()
+				},
+				|ui| {
+					view.show(
+						ui,
+						&mut state,
+						&mut None,
+						&mut None,
+						(&mut avatars, &mut profile),
+						None,
+					);
+				},
+			);
+			texts.clear();
+			for shape in &output.shapes {
+				if shape.clip_rect.is_positive() {
+					collect_texts(&shape.shape, &mut texts);
+				}
+			}
+			output.drop_without_applying_deltas();
+		}
+
+		let right_limit = 360.0 - 16.0 + 1.0;
+		for (label, x, w, _) in &texts {
+			assert!(
+				x + w <= right_limit,
+				"text {label:?} overflowed narrow timeline at x={x}, w={w}, right_limit={right_limit}"
+			);
+		}
+		let author1 = texts
+			.iter()
+			.find(|(text, _, _, _)| text == "Long Synthetic Display Name Beyond Narrow Pane Width")
+			.expect("first author label should be rendered");
+		assert!(
+			author1.3,
+			"first author label should be elided: {author1:?}"
+		);
+
+		let ts1_text = crate::local_time::header(timestamp(m1_id));
+		let ts1 = texts
+			.iter()
+			.find(|(text, _, _, _)| text == &ts1_text)
+			.expect("first timestamp should be rendered");
+		assert!(!ts1.3, "first timestamp should not be elided: {ts1:?}");
+
+		let d1 = timestamp(m1_id);
+		let d3 = timestamp(m3_id);
+		let div1_text = format!("{} {}, {}", d1.month(), d1.day(), d1.year());
+		let div3_text = format!("{} {}, {}", d3.month(), d3.day(), d3.year());
+		let div1 = texts
+			.iter()
+			.find(|(text, _, _, _)| text == &div1_text)
+			.expect("first date divider should be rendered");
+		let div3 = texts
+			.iter()
+			.find(|(text, _, _, _)| text == &div3_text)
+			.expect("second date divider should be rendered");
+		let c1 = div1.1 + div1.2 * 0.5;
+		let c3 = div3.1 + div3.2 * 0.5;
+		assert!(
+			(c1 - c3).abs() <= 1.0,
+			"date dividers drifted horizontally: c1={c1}, c3={c3}"
+		);
 	}
 }
 

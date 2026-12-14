@@ -190,6 +190,15 @@ pub fn show(
 							egui::Layout::left_to_right(egui::Align::Center),
 							|ui| {
 								ui.spacing_mut().item_spacing.x = 8.0;
+								let time_text = crate::local_time::header(sent_at);
+								let status_reserve = if failed {
+									crate::account_badge::trailing_text_width(ui, &status, 12.0)
+								} else {
+									0.0
+								};
+								let trailing =
+									crate::account_badge::trailing_text_width(ui, &time_text, 12.0)
+										+ status_reserve;
 								if let Some(user) = &state.user {
 									crate::account_badge::name(
 										ui,
@@ -198,32 +207,43 @@ pub fn show(
 										author_size,
 										(colors.text_strong, author_colors, colors.chat),
 										egui::Sense::hover(),
-										48.0,
+										trailing,
 									);
 								} else {
-									ui.label(
-										design::medium(
-											ui,
-											crate::i18n::translate("pending-show-you"),
-											author_size,
-										)
-										.color(colors.text_strong),
-									);
+									let width = (ui.available_width() - trailing).max(0.0);
+									ui.scope(|ui| {
+										ui.set_max_width(width);
+										ui.add(
+											egui::Label::new(
+												design::medium(
+													ui,
+													crate::i18n::translate("pending-show-you"),
+													author_size,
+												)
+												.color(colors.text_strong),
+											)
+											.truncate(),
+										);
+									});
 								}
-								ui.label(
-									RichText::new(crate::local_time::header(sent_at))
-										.size(12.0)
-										.color(colors.muted),
+								ui.add(
+									egui::Label::new(
+										RichText::new(time_text).size(12.0).color(colors.muted),
+									)
+									.truncate(),
 								)
 								.on_hover_text_with(|| crate::local_time::full(sent_at));
 								if failed {
-									ui.label(RichText::new(&status).size(12.0).color(
-										if pending.delivery == Delivery::Rejected {
-											colors.danger
-										} else {
-											colors.muted
-										},
-									));
+									ui.add(
+										egui::Label::new(RichText::new(&status).size(12.0).color(
+											if pending.delivery == Delivery::Rejected {
+												colors.danger
+											} else {
+												colors.muted
+											},
+										))
+										.truncate(),
+									);
 								}
 							},
 						);

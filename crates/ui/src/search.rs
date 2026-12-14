@@ -1924,6 +1924,23 @@ impl SearchUi {
 									egui::Layout::left_to_right(egui::Align::Center),
 									|ui| {
 										ui.spacing_mut().item_spacing.x = 8.0;
+										let timestamp_text = (hit.id.0 >= (1 << 22))
+											.then(|| {
+												let seconds =
+													((hit.id.0 >> 22) + 1_420_070_400_000) / 1000;
+												time::OffsetDateTime::from_unix_timestamp(
+													seconds as i64,
+												)
+												.ok()
+												.map(sent_at)
+											})
+											.flatten();
+										let trailing =
+											timestamp_text.as_deref().map_or(0.0, |text| {
+												crate::account_badge::trailing_text_width(
+													ui, text, 11.0,
+												)
+											});
 										crate::name_styles::in_row(
 											background
 												.as_ref()
@@ -1945,24 +1962,19 @@ impl SearchUi {
 														colors.base,
 													),
 													egui::Sense::hover(),
-													88.0,
+													trailing,
 												)
 											},
 										);
-										// Fixture IDs do not encode a real creation timestamp.
-										if hit.id.0 >= (1 << 22) {
-											let seconds =
-												((hit.id.0 >> 22) + 1_420_070_400_000) / 1000;
-											if let Ok(utc) =
-												time::OffsetDateTime::from_unix_timestamp(
-													seconds as i64,
-												) {
-												ui.label(
-													RichText::new(sent_at(utc))
+										if let Some(text) = timestamp_text {
+											ui.add(
+												egui::Label::new(
+													RichText::new(text)
 														.size(11.0)
 														.color(colors.muted),
-												);
-											}
+												)
+												.truncate(),
+											);
 										}
 									},
 								);
