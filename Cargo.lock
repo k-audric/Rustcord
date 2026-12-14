@@ -1051,7 +1051,7 @@ dependencies = [
 
 [[package]]
 name = "client-core"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "getrandom 0.4.3",
  "iana-time-zone",
@@ -1506,7 +1506,7 @@ dependencies = [
 
 [[package]]
 name = "deepfilternet"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "bytemuck",
  "realfft",
@@ -1553,7 +1553,7 @@ dependencies = [
 
 [[package]]
 name = "diagnostics"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "rustix 1.1.6",
  "serde",
@@ -1608,7 +1608,7 @@ dependencies = [
 
 [[package]]
 name = "discord-api"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "client-core",
@@ -1626,7 +1626,7 @@ dependencies = [
 
 [[package]]
 name = "discord-gateway"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "btls",
  "client-core",
@@ -1645,7 +1645,7 @@ dependencies = [
 
 [[package]]
 name = "discord-protocol"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "base64",
  "model",
@@ -1659,7 +1659,7 @@ dependencies = [
 
 [[package]]
 name = "discord-voice"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "block2 0.6.2",
  "chacha20poly1305",
@@ -2158,7 +2158,7 @@ checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
 name = "extensions"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "rustcord-extension-sdk",
  "serde",
@@ -4005,7 +4005,7 @@ checksum = "11d3d7f243d5c5a8b9bb5d6dd2b1602c0cb0b9db1621bafc7ed66e35ff9fe092"
 
 [[package]]
 name = "local-store"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "diagnostics",
  "dirs",
@@ -4161,7 +4161,7 @@ dependencies = [
 
 [[package]]
 name = "model"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "serde",
  "zeroize",
@@ -5419,7 +5419,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "platform"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "ashpd",
  "block2 0.6.2",
@@ -5965,7 +5965,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "replay-bench"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "client-core",
  "model",
@@ -6085,7 +6085,7 @@ dependencies = [
 
 [[package]]
 name = "rustcord"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "arboard",
  "client-core",
@@ -6459,7 +6459,7 @@ dependencies = [
 
 [[package]]
 name = "session-cache"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "model",
 ]
@@ -7190,7 +7190,7 @@ dependencies = [
 
 [[package]]
 name = "test-support"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "client-core",
  "model",
@@ -7572,7 +7572,7 @@ dependencies = [
 
 [[package]]
 name = "tray-debug"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "egui",
  "image",
@@ -7676,7 +7676,7 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "bytemuck",
  "client-core",
@@ -9238,7 +9238,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "serde_json",
 ]
