@@ -436,12 +436,15 @@ impl MessagingUi {
 	) {
 		let colors = design::palette(ui);
 		let language = self.language;
-		egui::Frame::new()
-			.inner_margin(egui::Margin::symmetric(16, 8))
+		let spacing_y = ui.spacing().item_spacing.y;
+		ui.spacing_mut().item_spacing.y = 0.0;
+		let header = egui::Frame::new()
+			.inner_margin(egui::Margin::symmetric(16, 11))
 			.show(ui, |ui| {
+				ui.set_width(ui.available_width());
+				ui.spacing_mut().interact_size.y = 30.0;
 				ui.horizontal_wrapped(|ui| {
-					ui.set_min_height(32.0);
-					ui.spacing_mut().item_spacing.x = 8.0;
+					ui.spacing_mut().item_spacing = vec2(8.0, spacing_y);
 					icons::inline(ui, Icon::People, 20.0, colors.muted);
 					ui.label(
 						design::semibold(ui, language.text("friends"), 16.0)
@@ -484,9 +487,12 @@ impl MessagingUi {
 					}
 				});
 			});
-		let sep = ui.available_rect_before_wrap();
-		ui.painter()
-			.hline(sep.x_range(), sep.top(), design::hairline(ui));
+		ui.spacing_mut().item_spacing.y = spacing_y;
+		ui.painter().hline(
+			header.response.rect.x_range(),
+			header.response.rect.bottom(),
+			design::hairline(ui),
+		);
 		ui.add_space(1.0);
 		if matches!(self.friends.tab, Tab::Online | Tab::All)
 			&& state.gateway_connected
@@ -1382,5 +1388,134 @@ mod tests {
 			assert_eq!(friends.list, restored);
 			check_cache(&mut friends, &state);
 		}
+	}
+
+	#[test]
+	fn friends_header_is_vertically_centered_unwrapped_and_wrapped() {
+		fn collect(
+			shape: &egui::Shape,
+			width: f32,
+			hairlines: &mut Vec<f32>,
+			pills: &mut Vec<egui::Rect>,
+			texts: &mut Vec<(String, egui::Rect)>,
+		) {
+			match shape {
+				egui::Shape::LineSegment { points: [a, b], .. }
+					if (a.y - b.y).abs() <= 0.5 && (b.x - a.x).abs() >= width - 1.0 =>
+				{
+					hairlines.push(a.y);
+				}
+				egui::Shape::Rect(rect)
+					if rect.fill.a() > 0
+						&& rect.corner_radius == egui::CornerRadius::same(8)
+						&& (rect.rect.height() - 30.0).abs() <= 0.5 =>
+				{
+					pills.push(rect.rect);
+				}
+				egui::Shape::Text(text) => {
+					texts.push((
+						text.galley.text().to_owned(),
+						egui::Rect::from_min_size(text.pos, text.galley.size()),
+					));
+				}
+				egui::Shape::Vec(shapes) => {
+					for inner in shapes {
+						collect(inner, width, hairlines, pills, texts);
+					}
+				}
+				_ => {}
+			}
+		}
+
+		let render = |width: f32| {
+			let ctx = egui::Context::default();
+			design::apply(&ctx);
+			let mut view = MessagingUi::default();
+			let mut state = test_support::friends_demo_state();
+			let mut commands = Vec::new();
+			let output = ctx.run_ui(
+				egui::RawInput {
+					screen_rect: Some(egui::Rect::from_min_size(
+						egui::Pos2::ZERO,
+						egui::vec2(width, 400.0),
+					)),
+					..Default::default()
+				},
+				|ui| {
+					egui::CentralPanel::default()
+						.frame(egui::Frame::new().inner_margin(0))
+						.show(ui, |ui| {
+							view.friends_page(ui, &mut state, &mut commands);
+						});
+				},
+			);
+			let mut hairlines = Vec::new();
+			let mut pills = Vec::new();
+			let mut texts = Vec::new();
+			for shape in &output.shapes {
+				collect(&shape.shape, width, &mut hairlines, &mut pills, &mut texts);
+			}
+			output.drop_without_applying_deltas();
+			assert_eq!(
+				hairlines.len(),
+				1,
+				"expected 1 header hairline at width {width}: {hairlines:?}"
+			);
+			let hairline_y = hairlines[0];
+			pills.retain(|pill| pill.bottom() <= hairline_y + 0.5);
+			assert_eq!(
+				pills.len(),
+				2,
+				"expected 2 filled header pills at width {width}: {pills:?}"
+			);
+			(hairline_y, pills, texts)
+		};
+
+		let (hairline_y, pills, texts) = render(900.0);
+		assert!(
+			(hairline_y - 52.0).abs() <= 0.5,
+			"expected 52px unwrapped friends header, got {hairline_y}"
+		);
+		for pill in &pills {
+			assert!(
+				(pill.top() - (hairline_y - pill.bottom())).abs() <= 0.5,
+				"pill is not vertically centered in 52px header: pill={pill:?}, hairline_y={hairline_y}"
+			);
+		}
+		let find_text = |needle: &str| {
+			texts
+				.iter()
+				.find(|(text, _)| text == needle)
+				.unwrap_or_else(|| panic!("missing text {needle}"))
+				.1
+		};
+		let friends_rect = find_text("Friends");
+		let online_rect = find_text("Online");
+		assert!(
+			(friends_rect.center().y - online_rect.center().y).abs() <= 1.5,
+			"Friends label and Online tab centers misaligned: friends={friends_rect:?}, online={online_rect:?}"
+		);
+		assert!(
+			(friends_rect.center().y - hairline_y * 0.5).abs() <= 1.5,
+			"Friends label is not vertically centered: friends={friends_rect:?}, hairline_y={hairline_y}"
+		);
+
+		let (wrapped_hairline_y, wrapped_pills, _) = render(320.0);
+		assert!(
+			wrapped_hairline_y > 52.0,
+			"expected wrapped header taller than 52px at width 320, got {wrapped_hairline_y}"
+		);
+		let min_top = wrapped_pills
+			.iter()
+			.map(|pill| pill.top())
+			.fold(f32::INFINITY, f32::min);
+		let max_bottom = wrapped_pills
+			.iter()
+			.map(|pill| pill.bottom())
+			.fold(f32::NEG_INFINITY, f32::max);
+		assert!(
+			(min_top - (wrapped_hairline_y - max_bottom)).abs() <= 0.5,
+			"wrapped pills do not have equal top/bottom margins: min_top={min_top}, max_bottom={max_bottom}, hairline_y={wrapped_hairline_y}"
+		);
 	}
 }
