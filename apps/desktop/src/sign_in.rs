@@ -608,13 +608,15 @@ impl Desktop {
 					// The scroll bar belongs on the window's edge, not the form's.
 					.auto_shrink(false)
 					.show(ui, |ui| {
-						let form = if self.sign_in_height > 0.0 {
+						let card = if self.sign_in_height > 0.0 {
 							self.sign_in_height
 						} else {
-							480.0
+							420.0
 						};
-						// A little above the middle, where the eye lands first.
-						ui.add_space(((ui.available_height() - form) * 0.42).max(16.0));
+						ui.add_space(
+							((ui.available_height() - SIGN_IN_HEADER_HEIGHT - card) * 0.5)
+								.max(16.0),
+						);
 						// The QR code sits beside the form when the window has room for both.
 						let wide = self.sign_in_shows_form()
 							&& self.native.wide()
@@ -632,14 +634,15 @@ impl Desktop {
 								egui::vec2(width, 0.0),
 								egui::Layout::top_down(egui::Align::Min),
 								|ui| {
-									self.sign_in_form(ui, wide);
+									let height = self.sign_in_form(ui, wide);
 									#[cfg(feature = "demo")]
 									if self.fixture_only {
 										self.sign_in_preview(ui);
 									}
-									// Centring needs the height this actually took; it is
-									// stable between frames.
-									self.sign_in_height = ui.min_rect().height();
+									if (height - self.sign_in_height).abs() > 0.5 {
+										self.sign_in_height = height;
+										ui.ctx().request_repaint();
+									}
 								},
 							);
 							ui.add_space(24.0);
@@ -655,7 +658,7 @@ impl Desktop {
 	}
 	/// Sign-in: saved accounts first for returning owners, then the card with Discord's own
 	/// login form and QR code. Everything else is a quiet line of links under it.
-	fn sign_in_form(&mut self, ui: &mut egui::Ui, wide: bool) {
+	fn sign_in_form(&mut self, ui: &mut egui::Ui, wide: bool) -> f32 {
 		let ctx = ui.ctx().clone();
 		let returning = !self.messaging.accounts.is_empty();
 		// A new attempt starts clean: the last one's failure no longer applies.
@@ -670,8 +673,8 @@ impl Desktop {
 		}
 		let waiting = self.state.auth == AuthState::Authenticating;
 		let idle = !waiting && !self.forgetting;
-		if self.sign_in_shows_form() {
-			egui::Frame::new()
+		let card_height = if self.sign_in_shows_form() {
+			let card = egui::Frame::new()
 				.fill(ui::design::window_palette(ui).surface)
 				.stroke(ui::design::hairline(ui))
 				.shadow(ui.style().visuals.window_shadow)
@@ -692,6 +695,7 @@ impl Desktop {
 					self.native.close();
 				}
 			}
+			card.response.rect.height()
 		} else {
 			self.sign_in_header(ui);
 			ui.add_space(32.0);
@@ -713,10 +717,12 @@ impl Desktop {
 				}
 				self.native.open = true;
 			}
-		}
+			ui.min_rect().height()
+		};
 		self.sign_in_status(ui);
 		ui.add_space(16.0);
 		self.sign_in_more(ui, &ctx);
+		card_height
 	}
 	/// Discord's hosted login page in a temporary webview, for a sign-in the native form
 	/// cannot finish (a security key, or a step this client does not know).
